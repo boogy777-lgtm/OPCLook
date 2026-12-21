@@ -17,6 +17,7 @@ use crate::constants::{DA_HELPER_EXE_ENV, DA_HELPER_START_TIMEOUT, DA_ROUTE_LIFE
 use crate::net::{AdapterId, AdapterInfo, SubnetSpec};
 pub use opclook_contract::da_route::{DaRouteError, DaRouteStatus, RouteDecision, RoutePlan};
 use opclook_contract::helper_ipc::{PROTOCOL_VERSION, Request, Route};
+#[cfg(any(windows, test))]
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
@@ -250,20 +251,27 @@ enum HelperLaunchError {
 enum HelperIpcError {
     #[error("helper I/O: {0}")]
     Io(String),
+    #[cfg(any(windows, test))]
     #[error("helper protocol: {0}")]
     Protocol(String),
+    #[cfg(any(windows, test))]
     #[error("helper rejected request: {0}")]
     Rejected(String),
+    #[cfg(any(windows, test))]
     #[error("helper pipe closed")]
     Closed,
+    #[cfg(any(windows, test))]
     #[error("helper exchange timed out")]
     TimedOut,
+    #[cfg(any(windows, test))]
     #[error("helper message exceeds limit: {0}")]
     Oversize(&'static str),
+    #[cfg(any(windows, test))]
     #[error("unexpected helper pipe server: expected {expected}, received {actual}")]
     PeerMismatch { expected: u32, actual: u32 },
 }
 
+#[cfg(any(windows, test))]
 #[derive(Debug, Serialize, Deserialize)]
 struct PipeReply {
     ok: bool,
@@ -694,6 +702,7 @@ impl DaRouteManager {
                             process,
                             last_error: Some(error),
                         },
+                        #[cfg(any(windows, test))]
                         Err(error) => {
                             self.helper_state = HelperState::Failed;
                             return Err(DaRouteError::HelperUnavailable(error.to_string()));
@@ -928,6 +937,7 @@ impl HelperClient {
     }
 }
 
+#[cfg(any(windows, test))]
 fn validate_pipe_server(actual_pid: u32, expected_pid: u32) -> Result<(), HelperIpcError> {
     if expected_pid == 0 || actual_pid != expected_pid {
         return Err(HelperIpcError::PeerMismatch {

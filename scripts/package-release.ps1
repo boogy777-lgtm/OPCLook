@@ -24,6 +24,7 @@ function Assert-Win64Binary([string]$Path) {
 }
 
 # The net helper's test build deliberately omits its elevation manifest.
+if (Test-Path Env:OPCLOOK_CHECK_ONLY_SKIP_RESOURCES) { throw "Windows resources are required" }
 if (Test-Path Env:OPCLOOK_HELPER_TEST_NO_MANIFEST) {
     throw "Cannot package a test-only net helper"
 }
@@ -53,7 +54,10 @@ try {
     Copy-Item -LiteralPath "nethelper\nethelper.manifest", "README.md", "LICENSE" -Destination $package
     $docs = Join-Path $package "docs"
     New-Item -ItemType Directory -Path $docs -Force | Out-Null
-    Copy-Item "docs/rune-rust-opc.md", "docs/network-binding.md", "docs/status.md" -Destination $docs
+    Copy-Item -Path 'docs/*.md' -Destination $docs
+    foreach ($section in 'screenshots', 'releases') {
+        Copy-Item -LiteralPath "docs/$section" -Destination $docs -Recurse
+    }
     Write-Host "Windows x64 package ready: $package"
 } finally {
     Pop-Location

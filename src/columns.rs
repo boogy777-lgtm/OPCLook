@@ -94,15 +94,15 @@ impl ColumnId {
 
     pub fn width(self) -> f32 {
         match self {
-            Self::Status => 28.0,
-            Self::FullName => 240.0,
+            Self::Status => 68.0,
+            Self::FullName => 208.0,
             Self::WriteType => 110.0,
             Self::Type => 100.0,
             Self::Value => 170.0,
             Self::Quality => 110.0,
-            Self::Time => 150.0,
+            Self::Time => 196.0,
             Self::Server => 160.0,
-            Self::Description => 180.0,
+            Self::Description => 232.0,
         }
     }
 }

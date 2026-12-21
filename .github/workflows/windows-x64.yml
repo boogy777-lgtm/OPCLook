@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Cargo and rustup use the toolchain pinned in rust-toolchain.toml.
 env:
@@ -29,7 +29,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install project toolchain and verify formatting
         run: |
           rustup target add "$CARGO_BUILD_TARGET"
@@ -69,7 +69,7 @@ jobs:
     env:
       CARGO_BUILD_TARGET: i686-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Cross-build the 32-bit CLI independently of Rune
         shell: bash
         run: |
@@ -81,7 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rune and file dialog dependencies
         run: |
           sudo apt-get update
@@ -95,3 +95,82 @@ jobs:
             bash scripts/ci-annotate.sh "Linux gate failed" gate-output.txt
             exit 1
           fi
+      - name: Render the Rune gallery with isolated sample data
+        env:
+          OPCLOOK_SCREENSHOTS: ${{ runner.temp }}/screenshots
+        run: |
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          cargo test --locked --target "$host" --workspace --exclude opclook-nethelper \
+            --features opclook/ui-snapshots --lib render_desktop_gallery -- --ignored
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Rune-GUI
+          path: ${{ runner.temp }}/screenshots/*.png
+          if-no-files-found: error
+
+  package:
+    # A new release note matching Cargo.toml opts a main commit into publishing.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 100
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Identify a new release
+        id: plan
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --format-version 1 --no-deps --locked
+          if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
+          $version = (($metadata | ConvertFrom-Json).packages | Where-Object name -eq 'opclook').version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a stable version' }
+          $notes = "docs/releases/$version.md"
+          $changed = git diff --name-only --diff-filter=A 'HEAD^' HEAD -- $notes
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to inspect release notes' }
+          if (($changed -contains $notes) -or ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and (Test-Path $notes))) {
+            "version=$version" >> $env:GITHUB_OUTPUT
+          }
+      - name: Build optimized x64 client, ZIP and installer, then verify installation
+        if: steps.plan.outputs.version != ''
+        shell: pwsh
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: ./scripts/build-windows-release.ps1 -Destination "$env:RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.version != ''
+        with:
+          name: Windows-x64
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [windows, linux, cli-win32, package]
+    if: github.ref == 'refs/heads/main' && needs.package.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Windows-x64
+          path: dist
+      - name: Publish the verified build for this commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" \
+            --title "OPCLook $VERSION · Windows x64" --notes-file "docs/releases/$VERSION.md"
+          gh release view "v$VERSION" --json url,assets
