@@ -43,7 +43,7 @@ pub use dialogs::{
     ConnectDialog, ConnectPane, DaHit, Dialogs, MessageDialog, OptionsDialog, PendingWrites,
     UaIdentity, UaSearch, WriteDialog,
 };
-pub use present::{CJK_FONT_ENV, compose_server_name, install_fonts};
+pub use present::compose_server_name;
 pub use state::{
     AddChildrenJob, BottomTab, CsvImportJob, CsvImportRow, CsvImportState, ReconnectState, Row,
     RowQuality, SessionState, SessionView, TreeItem, WriteKind, WriteTypeChoice,
@@ -107,8 +107,6 @@ pub struct App {
     next_key: Option<ItemKey>,
     /// Monotonic id for streaming subnet scans (independent of request ids).
     next_scan: Option<ScanId>,
-    /// Result of the CJK font probe done at startup (A1).
-    pub cjk_font: CjkFont,
     /// Lookup index over `rows` (A4); see `row_index.rs`.
     row_index: row_index::RowIndex,
 }
@@ -180,17 +178,6 @@ pub(super) enum PendingCtx {
 #[cfg(test)]
 type PendingRequest = EnginePendingRequest<PendingCtx>;
 
-/// Whether a font able to draw Chinese text was found at startup.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CjkFont {
-    /// Headless/test construction: fonts were not probed.
-    NotProbed,
-    /// Nothing usable on this machine.
-    Missing,
-    /// Path of the CJK fallback font that was installed.
-    Loaded(String),
-}
-
 fn owner_label(lang: Lang, owner: Owner) -> String {
     match owner {
         Owner::Session(session) => session.to_string(),
@@ -242,41 +229,27 @@ impl App {
         *self.visible_cache.borrow_mut() = None;
     }
 
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let cjk = install_fonts(&cc.egui_ctx);
+    /// Load the persisted model and start the protocol engine. The host owns
+    /// font resolution, window setup and theme selection.
+    pub fn new() -> Self {
         let loaded = Settings::load();
-        crate::ui::apply_style(&cc.egui_ctx, loaded.settings.view.options.theme);
         let mut app = Self::new_inner(loaded.settings);
         for notice in loaded.notices {
             app.report_settings_notice(notice);
         }
         app.journal.info_l(Tr::AppStarted, &[]);
-        app.cjk_font = match cjk {
-            Some(path) => {
-                app.journal.info_l(Tr::CjkFontLoaded, &[&path]);
-                CjkFont::Loaded(path)
-            }
-            None => {
-                if app.lang() == Lang::Zh {
-                    app.journal.warn_l(Tr::CjkFontMissing, &[]);
-                }
-                CjkFont::Missing
-            }
-        };
         app
     }
 
-    /// Headless test constructor: default egui fonts (no font files) and
-    /// default settings (no user config). Does not differ for the binary.
+    /// Headless constructor with private settings and PKI storage.
     #[cfg(feature = "test-support")]
-    pub fn new_test(ctx: &egui::Context) -> Self {
-        Self::new_test_with_settings(ctx, Settings::default())
+    pub fn new_test() -> Self {
+        Self::new_test_with_settings(Settings::default())
     }
 
     /// Headless test constructor with explicit settings (no user config).
     #[cfg(feature = "test-support")]
-    pub fn new_test_with_settings(ctx: &egui::Context, settings: Settings) -> Self {
-        ctx.set_visuals(egui::Visuals::dark());
+    pub fn new_test_with_settings(settings: Settings) -> Self {
         // Headless tests run in one process, in parallel: each test thread gets
         // its own settings directory and the process its own PKI store, never
         // the real `%APPDATA%` and never a directory shared with other tests.
@@ -288,8 +261,8 @@ impl App {
     }
 
     #[cfg(feature = "test-support")]
-    pub fn new_test_with_loaded(ctx: &egui::Context, loaded: crate::settings::Loaded) -> Self {
-        let mut app = Self::new_test_with_settings(ctx, loaded.settings);
+    pub fn new_test_with_loaded(loaded: crate::settings::Loaded) -> Self {
+        let mut app = Self::new_test_with_settings(loaded.settings);
         for notice in loaded.notices {
             app.report_settings_notice(notice);
         }
@@ -310,9 +283,6 @@ impl App {
         self.persist_settings();
         let msg = crate::i18n::fmt(lang, Tr::OptionsSaved, &[]);
         self.status = msg;
-        if lang == Lang::Zh && self.cjk_font == CjkFont::Missing {
-            self.journal.warn_l(Tr::CjkFontMissing, &[]);
-        }
     }
 
     fn new_inner(settings: Settings) -> Self {
@@ -364,7 +334,6 @@ impl App {
             next_session: Some(SessionId::FIRST),
             next_key: Some(ItemKey::FIRST),
             next_scan: Some(ScanId::FIRST),
-            cjk_font: CjkFont::NotProbed,
             row_index: row_index::RowIndex::default(),
         };
         app.dialogs.options.draft = app.settings.view.options.clone();
@@ -715,15 +684,18 @@ impl App {
         }
     }
 
-    pub fn update(&mut self, ui: &mut egui::Ui) {
+    /// Advance the model without waiting for any network operation. A retained
+    /// host invalidates its view only when the model did work. Always process
+    /// every phase: queued replies must win over timeout expiry in this tick.
+    pub fn poll(&mut self) -> bool {
         self.engine
             .set_auto_reconnect(self.settings.view.options.auto_reconnect);
-        self.poll_events();
-        self.tick();
-        self.drain_read_observations();
+        let mut changed = self.poll_events();
+        changed |= self.tick();
+        changed |= self.drain_read_observations();
+        changed |= self.table_view_session != self.active_session;
         self.sync_table_view();
-        crate::ui::draw(self, ui);
-        ui.ctx().request_repaint_after(Duration::from_millis(200));
+        changed
     }
 
     pub(super) fn send(
@@ -1215,9 +1187,8 @@ impl App {
             .iter()
             .flat_map(|adapter| adapter.addresses.iter().map(|address| address.ip))
             .collect();
-        let timeout = std::time::Duration::from_secs(
-            self.settings.view.options.operation_timeout_secs.max(30),
-        );
+        let timeout =
+            Duration::from_secs(self.settings.view.options.operation_timeout_secs.max(30));
         opclook_engine::RouteOptions {
             adapter,
             local_addresses,
@@ -1386,12 +1357,17 @@ fn clamp_options(draft: Options) -> Options {
     draft.clamped()
 }
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.update(ui);
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
     }
+}
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+impl App {
+    /// Persist settings and close all sessions before the host exits. Return
+    /// localized diagnostics so the host can display failures on its own surface.
+    #[must_use]
+    pub fn shutdown(&mut self) -> Vec<String> {
         let save_error = self.save_settings();
         let sessions: Vec<(SessionId, Protocol)> = self
             .sessions
@@ -1403,14 +1379,7 @@ impl eframe::App for App {
         }
         let outcome = self.engine.shutdown();
         self.drain_read_observations();
-        let errors = exit_messages(save_error, self.lang(), outcome);
-        if !errors.is_empty() {
-            rfd::MessageDialog::new()
-                .set_title("OPCLook")
-                .set_description(errors.join("\n"))
-                .set_level(rfd::MessageLevel::Error)
-                .show();
-        }
+        exit_messages(save_error, self.lang(), outcome)
     }
 }
 

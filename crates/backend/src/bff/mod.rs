@@ -1,18 +1,15 @@
-// The native SDK owns Windows DA; other platforms report unsupported.
 #[cfg(windows)]
-#[path = "softing_da.rs"]
 pub mod da;
 #[cfg(not(windows))]
 #[path = "da_unsupported.rs"]
 pub mod da;
 pub mod da_convert;
+#[cfg(any(windows, test))]
+mod da_read;
+#[cfg(any(windows, test))]
+mod da_subscription;
 mod filetime;
 pub mod ole_time;
-pub mod softing_facts;
-#[cfg(windows)]
-mod softing_runtime;
-#[cfg(windows)]
-mod softing_scalar;
 /// Platform-neutral VARIANT type names.
 pub mod da_variant {
     pub use super::vt::vt_name;
@@ -27,9 +24,6 @@ pub mod ua;
 pub mod vt;
 
 pub use model::*;
-
-#[cfg(windows)]
-pub use da::finish_native_sdk;
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;

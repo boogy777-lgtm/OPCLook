@@ -1,7 +1,3 @@
-# OPC DA is a 32-bit COM technology. OPCEnum.exe and most legacy OPC DA
-# servers are registered in the 32-bit (Wow6432Node) registry view only, so a
-# 64-bit process cannot instantiate them, so the client is built as 32-bit.
-# Building the whole client as i686 keeps the legacy path working while the
-# OPC UA path is bitness-agnostic.
 [build]
-target = "i686-pc-windows-msvc"
+# Rune desktop uses the Win64 window ABI. Keep the DA-only client buildable for x86.
+target = "x86_64-pc-windows-msvc"

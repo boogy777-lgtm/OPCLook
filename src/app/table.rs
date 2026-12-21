@@ -140,6 +140,29 @@ impl App {
         }
     }
 
+    /// Share the Engine's read permit and freshness rules with scheduled
+    /// acquisition. A repeated click coalesces into the same pending demand.
+    pub fn refresh_selected_values(&mut self) {
+        use opclook_engine::DemandError;
+        let Some(id) = self.active_session else {
+            return;
+        };
+        let mut failure = None;
+        for key in &self.selected_rows {
+            if let Err(reason) = self.engine.request_refresh(id, *key) {
+                failure = Some(match reason {
+                    DemandError::SessionUnavailable => Tr::ActionSessionNotConnected,
+                    DemandError::ItemNotRegistered => Tr::InvalidItemHandle,
+                    DemandError::UnsupportedFreshness => Tr::AcquisitionUnsupported,
+                });
+            }
+        }
+        if let Some(reason) = failure {
+            self.journal.error_l(reason, &[]);
+            self.status = tr(self.lang(), reason).to_owned();
+        }
+    }
+
     pub fn remove_selected_rows(&mut self) {
         if self.selected_rows.is_empty() {
             return;
@@ -190,33 +213,34 @@ impl App {
         } else {
             keys
         };
-        let existing: std::collections::HashSet<_> = self.rows.iter().map(|row| row.key).collect();
-        keys.retain(|key| existing.contains(key));
-        if keys.is_empty() {
-            return;
-        }
-        let first = self
-            .rows
-            .iter()
-            .find(|r| r.key == keys[0])
-            .map(|r| (r.session, r.value.to_string(), r.canonical_vt));
-        let Some((first_session, first_text, _first_vt)) = first else {
+        let mut unique = std::collections::HashSet::with_capacity(keys.len());
+        keys.retain(|key| unique.insert(*key));
+        let Some(&first) = keys.first() else {
             return;
         };
-        let same_session = self
-            .rows
-            .iter()
-            .filter(|r| keys.contains(&r.key))
-            .all(|r| r.session == first_session);
-        if !same_session {
+        let first = self.row_position(first);
+        let same_server = keys.iter().try_for_each(|&key| {
+            let first = first.ok_or(Tr::InvalidItemHandle)?;
+            let pos = self.row_position(key).ok_or(Tr::InvalidItemHandle)?;
+            if self.rows[pos].session != self.rows[first].session {
+                return Err(Tr::SameServerMsg);
+            }
+            Ok(())
+        });
+        if let Err(reason) = same_server {
             let lang = self.lang();
             self.dialogs.message = Some(MessageDialog {
                 title: tr(lang, Tr::ChangeValueTitle).to_string(),
-                text: tr(lang, Tr::SameServerMsg).to_string(),
+                text: tr(lang, reason).to_string(),
                 details: String::new(),
             });
             return;
         }
+        let Some(pos) = first else {
+            return;
+        };
+        let first_session = self.rows[pos].session;
+        let first_text = self.rows[pos].value.to_string();
         self.dialogs.write.epoch = self.engine.connection_id(first_session);
         self.dialogs.write.context_generation = self
             .session(first_session)
@@ -230,7 +254,10 @@ impl App {
     }
 
     pub fn apply_write(&mut self) {
-        if self.dialogs.write.keys.is_empty() {
+        if !self.dialogs.write.open
+            || self.dialogs.confirm.is_some()
+            || self.dialogs.write.keys.is_empty()
+        {
             return;
         }
         if !write_input_fits(self.dialogs.write.text.len(), self.dialogs.write.keys.len()) {
@@ -245,6 +272,7 @@ impl App {
             .first()
             .and_then(|key| self.rows.iter().find(|row| row.key == *key))
         else {
+            self.dialogs.write.error = Some(tr(self.lang(), Tr::InvalidItemHandle).to_owned());
             return;
         };
         // BEGIN P4 form epoch guard
@@ -260,11 +288,10 @@ impl App {
             return;
         }
         // END P4 form epoch guard
+        let session = first_row.session;
+        let first_name = first_row.display_name.clone();
         let keys = self.dialogs.write.keys.clone();
-        if keys.is_empty() {
-            return;
-        }
-        let request_list = match self.build_write_requests(&keys) {
+        let request_list = match self.build_write_requests(session, &keys) {
             Ok(requests) => requests,
             Err(message) => {
                 self.dialogs.write.error = Some(message);
@@ -286,21 +313,12 @@ impl App {
         // With confirm_write enabled, keep the dialog open and ask explicitly,
         // mirroring the original message before the write is sent.
         if self.settings.view.options.confirm_write {
-            let names: Vec<String> = keys
-                .iter()
-                .filter_map(|key| self.rows.iter().find(|r| r.key == *key))
-                .map(|r| r.display_name.clone())
-                .collect();
-            let value_text = self.dialogs.write.text.clone();
+            let value_text = &self.dialogs.write.text;
             let lang = self.lang();
-            let text = if names.len() == 1 {
-                fmt(lang, Tr::ConfirmWriteOne, &[&names[0], &value_text])
+            let text = if keys.len() == 1 {
+                fmt(lang, Tr::ConfirmWriteOne, &[&first_name, value_text])
             } else {
-                fmt(
-                    lang,
-                    Tr::ConfirmWriteMany,
-                    &[&names.len().to_string(), &value_text],
-                )
+                fmt(lang, Tr::ConfirmWriteMany, &[&keys.len(), value_text])
             };
             self.dialogs.confirm = Some(ConfirmRequest {
                 title: tr(lang, Tr::ConfirmWriteTitle).to_string(),
@@ -314,23 +332,40 @@ impl App {
         self.perform_write(request_list);
     }
 
-    fn build_write_requests(&self, keys: &[ItemKey]) -> Result<PendingWrites, String> {
-        let Some(row) = keys
-            .first()
-            .and_then(|key| self.rows.iter().find(|r| r.key == *key))
-        else {
-            return Err(tr(self.lang(), Tr::NoConnection).to_string());
-        };
-        let session = row.session;
+    /// Resolve the complete target set in request order. The user must never
+    /// authorize a smaller set because a row disappeared during editing.
+    fn write_positions(
+        &mut self,
+        session: SessionId,
+        keys: impl Iterator<Item = ItemKey>,
+    ) -> Result<Vec<usize>, String> {
+        let lang = self.lang();
+        keys.map(|key| {
+            let pos = self
+                .row_position(key)
+                .ok_or_else(|| tr(lang, Tr::InvalidItemHandle).to_owned())?;
+            let row = &self.rows[pos];
+            if row.session != session {
+                return Err(tr(lang, Tr::SameServerMsg).to_owned());
+            }
+            if !row.ua_access_known {
+                return Err(tr(lang, Tr::UaAccessUnknown).to_owned());
+            }
+            if !row.writable {
+                return Err(fmt(lang, Tr::NotWritable, &[&row.display_name]));
+            }
+            Ok(pos)
+        })
+        .collect()
+    }
+
+    fn build_write_requests(
+        &mut self,
+        session: SessionId,
+        keys: &[ItemKey],
+    ) -> Result<PendingWrites, String> {
         let Some(view) = self.session(session) else {
-            return Ok(PendingWrites {
-                session,
-                context_generation: self.dialogs.write.context_generation,
-                epoch: self.dialogs.write.epoch,
-                protocol: Protocol::OpcDa,
-                requests: Vec::new(),
-                type_label: String::new(),
-            });
+            return Err(tr(self.lang(), Tr::NoConnection).to_owned());
         };
         let protocol = view.protocol();
         let choices = write_type_choices(protocol);
@@ -339,14 +374,10 @@ impl App {
             .copied()
             .unwrap_or(choices[0]);
 
-        let mut requests = Vec::new();
-        for key in keys {
-            let Some(row) = self.rows.iter().find(|r| r.key == *key) else {
-                continue;
-            };
-            if !row.writable {
-                return Err(fmt(self.lang(), Tr::NotWritable, &[&row.display_name]));
-            }
+        let positions = self.write_positions(session, keys.iter().copied())?;
+        let mut requests = Vec::with_capacity(positions.len());
+        for pos in positions {
+            let row = &self.rows[pos];
             let value = parse_value(
                 &self.dialogs.write.text,
                 choice.kind,
@@ -354,14 +385,13 @@ impl App {
                 row.data_type.as_deref(),
                 protocol,
                 self.lang(),
-            )
-            .map_err(|err| err)?;
+            )?;
             let type_hint = match protocol {
                 Protocol::OpcDa => choice.vt.or(row.canonical_vt),
                 Protocol::OpcUa => None,
             };
             requests.push(WriteRequest {
-                key: *key,
+                key: row.key,
                 value,
                 type_hint,
             });
@@ -376,7 +406,9 @@ impl App {
         })
     }
 
-    pub(super) fn perform_write(&mut self, pending: PendingWrites) {
+    /// A confirmation can outlive a permission update or row removal.
+    /// Revalidate the snapshot before dispatching any of its requests.
+    fn confirm_write(&mut self, pending: PendingWrites) {
         // BEGIN P4 confirmation epoch guard
         if pending.context_generation.is_none()
             || pending.context_generation
@@ -392,6 +424,24 @@ impl App {
             return;
         }
         // END P4 confirmation epoch guard
+        if let Some(reason) = self.write_unavailable(pending.session, pending.protocol) {
+            self.dialogs.write.error = Some(tr(self.lang(), reason).to_owned());
+            self.journal.error_l(reason, &[]);
+            self.status = tr(self.lang(), reason).to_owned();
+            return;
+        }
+        if let Err(message) =
+            self.write_positions(pending.session, pending.requests.iter().map(|r| r.key))
+        {
+            self.dialogs.write.error = Some(message);
+            return;
+        }
+        self.perform_write(pending);
+    }
+
+    /// The batch has passed preflight. Transport failures after this point
+    /// remain per-request outcomes, including partial successes.
+    pub(super) fn perform_write(&mut self, pending: PendingWrites) {
         let starting_new_batch = self.write_batch.pending == 0;
         let mut count = 0;
         for request in pending.requests {
@@ -425,7 +475,7 @@ impl App {
             return;
         };
         match request.action {
-            ConfirmAction::Write(pending) => self.perform_write(pending),
+            ConfirmAction::Write(pending) => self.confirm_write(pending),
             ConfirmAction::Disconnect(session) => self.disconnect_session(session),
             ConfirmAction::RemoveSession(session) => self.remove_session(session),
         }
@@ -749,5 +799,64 @@ mod write_input_limit_tests {
         assert!(write_input_fits(MAX_WRITE_TEXT_BYTES, max_count));
         assert!(!write_input_fits(MAX_WRITE_TEXT_BYTES, max_count + 1));
         assert!(!write_input_fits(1, usize::MAX));
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "test-support")]
+mod write_preflight_tests {
+    use super::*;
+    use crate::bff::model::EndpointSpec;
+
+    fn batch(confirm: bool) -> (App, ItemKey) {
+        let mut app = App::new_test();
+        app.record_dispatches_for_test();
+        let session = SessionId::FIRST;
+        app.seed_session(session, EndpointSpec::ua("opc.tcp://fixture.invalid"));
+        let a = app.seed_writable_row(session, "ns=2;s=A", "A", Value::I64(1));
+        let b = app.seed_writable_row(session, "ns=2;s=B", "B", Value::I64(2));
+        app.settings.view.options.confirm_write = confirm;
+        app.open_write_dialog(vec![a, b]);
+        app.dialogs.write.text = "5".into();
+        (app, b)
+    }
+
+    #[test]
+    fn missing_target_rejects_the_entire_batch_before_or_after_confirmation() {
+        for confirm in [false, true] {
+            let (mut app, removed) = batch(confirm);
+            if confirm {
+                app.apply_write();
+                assert!(app.dialogs.confirm.is_some());
+            }
+            app.remove_rows(&[removed].into());
+            if confirm {
+                app.confirm_yes();
+            } else {
+                app.apply_write();
+            }
+            assert!(app.dialogs.confirm.is_none());
+            assert!(app.dispatched_for_test().is_empty());
+            assert_eq!(
+                app.dialogs.write.error.as_deref(),
+                Some(tr(app.lang(), Tr::InvalidItemHandle))
+            );
+        }
+    }
+
+    #[test]
+    fn confirmation_rechecks_changed_access_for_every_target() {
+        let (mut app, revoking) = batch(true);
+        app.apply_write();
+        assert!(app.dialogs.confirm.is_some());
+        for row in &mut app.rows {
+            if row.key == revoking {
+                row.writable = false;
+            }
+        }
+        app.confirm_yes();
+        assert!(app.dispatched_for_test().is_empty());
+        assert!(app.dialogs.write.error.is_some());
+        assert!(app.dialogs.write.open);
     }
 }

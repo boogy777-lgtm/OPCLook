@@ -7,8 +7,6 @@
 *.exe
 *.dll
 *.lib
-!native/softing-da/lib/
-!native/softing-da/lib/**
 *.exp
 *.ilk
 *.obj

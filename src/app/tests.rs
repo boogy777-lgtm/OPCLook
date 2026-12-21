@@ -214,8 +214,7 @@ fn branch_node(node_id: &str, name: &str, has_children: bool) -> BrowseNode {
 /// the immediate children.
 #[test]
 fn add_children_handles_branch_with_only_nested_items() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.seed_session(
         crate::bff::model::SessionId::new(1).unwrap(),
         EndpointSpec::da("", "Srv.Test"),
@@ -258,8 +257,7 @@ fn add_children_handles_branch_with_only_nested_items() {
 
 #[test]
 fn add_children_walks_three_levels_and_deduplicates() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.seed_session(
         crate::bff::model::SessionId::new(1).unwrap(),
         EndpointSpec::da("", "Srv.Test"),
@@ -315,8 +313,7 @@ fn add_children_walks_three_levels_and_deduplicates() {
 
 #[test]
 fn add_children_cycles_are_guarded() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.seed_session(
         crate::bff::model::SessionId::new(1).unwrap(),
         EndpointSpec::da("", "Srv.Test"),
@@ -358,8 +355,7 @@ fn add_children_cycles_are_guarded() {
 /// must not be consumed as a page of the add-children job.
 #[test]
 fn add_children_ignores_unrelated_browse_request_id() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.seed_session(
         crate::bff::model::SessionId::new(1).unwrap(),
         EndpointSpec::da("", "Srv.Test"),
@@ -427,8 +423,7 @@ fn add_children_ignores_unrelated_browse_request_id() {
 
 #[test]
 fn add_children_disconnect_cancels_job() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.record_dispatches_for_test();
     app.seed_session(
         crate::bff::model::SessionId::new(1).unwrap(),
@@ -501,8 +496,7 @@ fn add_children_disconnect_cancels_job() {
 /// suppressed, so Engine schedules a one-shot read for confirmed keys.
 #[test]
 fn add_items_reply_reads_confirmed_keys_once() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     let session = crate::bff::model::SessionId::new(1).unwrap();
     app.seed_session(session, EndpointSpec::ua("opc.tcp://127.0.0.1:4840"));
     app.record_dispatches_for_test();
@@ -559,8 +553,7 @@ fn add_items_reply_reads_confirmed_keys_once() {
 
 #[test]
 fn starting_new_job_replaces_previous_for_same_session() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.seed_session(
         crate::bff::model::SessionId::new(1).unwrap(),
         EndpointSpec::da("", "Srv.Test"),
@@ -593,8 +586,7 @@ fn starting_new_job_replaces_previous_for_same_session() {
 #[test]
 fn da_search_preserves_host_for_duplicate_progid() {
     use crate::bff::model::ServerEntry;
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     app.dialogs.connect.da_auto_pending = 2;
     app.dialogs.connect.da_pending = true;
@@ -622,8 +614,7 @@ fn da_search_preserves_host_for_duplicate_progid() {
 
 #[test]
 fn da_search_error_clears_pending_state() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     app.dialogs.connect.da_auto_pending = 1;
     app.dialogs.connect.da_pending = true;
@@ -639,8 +630,7 @@ fn da_search_error_clears_pending_state() {
 #[test]
 fn standalone_lds_results_become_visible() {
     use crate::bff::model::UaNetworkInfo;
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     app.record_dispatches_for_test();
     app.dialogs.connect.ua_lds_host = "127.0.0.1".into();
@@ -669,8 +659,7 @@ fn standalone_lds_results_become_visible() {
 #[test]
 fn security_validation_applies_to_selected_url_only() {
     use crate::bff::model::{UaEndpointInfo, UaSecurityMode, UaSecurityPolicy};
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     app.dialogs.connect.ua_url = "opc.tcp://server-a:4840".to_string();
     app.dialogs.connect.ua_security_policy = UaSecurityPolicy::Basic256Sha256;
@@ -707,8 +696,7 @@ fn start_recorded_auto(app: &mut App) -> (RequestId, RequestId) {
 #[test]
 fn combined_ua_search_preserves_security_variants_at_same_url() {
     use crate::bff::model::{UaEndpointInfo, UaServerInfo};
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     let (host, network) = start_recorded_auto(&mut app);
     let servers = [("None", "None"), ("Basic256Sha256", "SignAndEncrypt")]
@@ -745,8 +733,7 @@ fn combined_ua_search_preserves_security_variants_at_same_url() {
 #[test]
 fn combined_ua_search_shows_a_loopback_server_once_while_running() {
     use crate::bff::model::{UaEndpointInfo, UaServerInfo};
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     let (host, _) = start_recorded_auto(&mut app);
     let server = UaServerInfo {
@@ -775,8 +762,7 @@ fn combined_ua_search_shows_a_loopback_server_once_while_running() {
 #[test]
 fn lds_urls_merge_into_host_result_instead_of_being_dropped() {
     use crate::bff::model::{UaEndpointInfo, UaNetworkInfo, UaServerInfo};
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     let (host, network) = start_recorded_auto(&mut app);
     app.on_event_for_test_with_request(
@@ -828,8 +814,7 @@ fn lds_urls_merge_into_host_result_instead_of_being_dropped() {
 #[test]
 fn different_application_uris_are_never_merged_by_url() {
     use crate::bff::model::{UaEndpointInfo, UaServerInfo};
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     for uri in ["urn:a", "urn:b"] {
         super::search::merge_ua_servers(
@@ -850,14 +835,13 @@ fn different_application_uris_are_never_merged_by_url() {
 
 // ---- Tree helpers shared by the U6 / U7 / A4 tests ----
 
-fn tree_app() -> (egui::Context, App) {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+fn tree_app() -> App {
+    let mut app = App::new_test();
     app.seed_session(
         crate::bff::model::SessionId::new(1).unwrap(),
         EndpointSpec::ua("opc.tcp://127.0.0.1:4840"),
     );
-    (ctx, app)
+    app
 }
 
 fn tree_names(app: &App) -> Vec<(usize, String)> {
@@ -881,7 +865,7 @@ fn item_id_named(app: &App, name: &str) -> u64 {
 
 #[test]
 fn u6_views_event_keeps_the_rest_of_the_tree() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.on_event_for_test_at(
         crate::bff::model::SessionId::new(1).unwrap(),
         EventKind::Browse {
@@ -936,7 +920,7 @@ fn u6_views_event_keeps_the_rest_of_the_tree() {
 
 #[test]
 fn u7_browse_reply_goes_to_the_expanded_instance_of_a_duplicated_node_id() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.on_event_for_test_at(
         crate::bff::model::SessionId::new(1).unwrap(),
         EventKind::Browse {
@@ -996,7 +980,7 @@ fn u7_browse_reply_goes_to_the_expanded_instance_of_a_duplicated_node_id() {
 
 #[test]
 fn u7_reply_for_a_removed_item_is_dropped() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.on_event_for_test_at(
         crate::bff::model::SessionId::new(1).unwrap(),
         EventKind::Browse {
@@ -1028,7 +1012,7 @@ fn u7_reply_for_a_removed_item_is_dropped() {
 
 #[test]
 fn u5_toggling_vars_only_rereads_the_tree_from_the_root() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.on_event_for_test_at(
         crate::bff::model::SessionId::new(1).unwrap(),
         EventKind::Browse {
@@ -1063,7 +1047,7 @@ fn u5_toggling_vars_only_rereads_the_tree_from_the_root() {
 
 #[test]
 fn ua_url_userinfo_is_rejected_before_journal_or_session() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let before = app.sessions.len();
     assert!(!app.connect_endpoint(EndpointSpec::ua("opc.tcp://user:secret@host:4840")));
     assert_eq!(app.sessions.len(), before);
@@ -1146,8 +1130,7 @@ fn pend_discover(app: &mut App, request_id: RequestId, host: &str) {
 
 #[test]
 fn d4_discover_error_releases_only_the_failing_hosts_route() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.engine
         .seed_da_route_for_test(
             crate::bff::model::Owner::Discovery,
@@ -1183,8 +1166,7 @@ fn d4_discover_error_releases_only_the_failing_hosts_route() {
 
 #[test]
 fn d5_closing_the_connect_dialog_releases_discovery_routes() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     app.engine
         .seed_da_route_for_test(
@@ -1230,7 +1212,7 @@ fn open_add_by_name(app: &mut App, session: SessionId, path: &str) {
 
 #[test]
 fn u14_dialog_stays_open_until_the_path_is_resolved() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     open_add_by_name(
         &mut app,
         crate::bff::model::SessionId::new(1).unwrap(),
@@ -1253,7 +1235,7 @@ fn u14_dialog_stays_open_until_the_path_is_resolved() {
 
 #[test]
 fn u14_resolve_error_is_shown_in_the_dialog_and_frees_pending() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     open_add_by_name(
         &mut app,
         crate::bff::model::SessionId::new(1).unwrap(),
@@ -1276,7 +1258,7 @@ fn u14_resolve_error_is_shown_in_the_dialog_and_frees_pending() {
 
 #[test]
 fn u14_empty_target_list_reports_name_not_resolved_in_the_dialog() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     open_add_by_name(
         &mut app,
         crate::bff::model::SessionId::new(1).unwrap(),
@@ -1297,7 +1279,7 @@ fn u14_empty_target_list_reports_name_not_resolved_in_the_dialog() {
 
 #[test]
 fn u14_another_sessions_answer_is_not_consumed() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.seed_session(
         crate::bff::model::SessionId::new(2).unwrap(),
         EndpointSpec::ua("opc.tcp://127.0.0.1:4841"),
@@ -1326,7 +1308,7 @@ fn u14_another_sessions_answer_is_not_consumed() {
 
 #[test]
 fn u14_cancelled_dialog_ignores_the_late_answer() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     open_add_by_name(
         &mut app,
         crate::bff::model::SessionId::new(1).unwrap(),
@@ -1346,7 +1328,7 @@ fn u14_cancelled_dialog_ignores_the_late_answer() {
 
 #[test]
 fn u14_disconnect_frees_a_waiting_dialog_with_an_error() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     open_add_by_name(
         &mut app,
         crate::bff::model::SessionId::new(1).unwrap(),
@@ -1357,71 +1339,29 @@ fn u14_disconnect_frees_a_waiting_dialog_with_an_error() {
     assert!(app.dialogs.add_signal.error.is_some());
 }
 
-// ---- A1: CJK font candidates ----
-
 #[test]
-fn a1_cjk_candidates_cover_windows_fonts_and_honor_the_override() {
-    use super::present::cjk_candidates_with;
-    let names: Vec<String> = cjk_candidates_with(None)
-        .iter()
-        .map(|f| f.path.display().to_string())
-        .collect();
-    assert!(names.iter().any(|p| p.ends_with("msyh.ttc")), "{names:?}");
-    assert!(names.iter().any(|p| p.ends_with("simsun.ttc")), "{names:?}");
-
-    let list = cjk_candidates_with(Some("/fonts/My.ttc#3".to_string()));
-    assert_eq!(list[0].path.display().to_string(), "/fonts/My.ttc");
-    assert_eq!(list[0].index, 3);
-    let plain = cjk_candidates_with(Some("/fonts/Plain.ttf".to_string()));
-    assert_eq!(
-        (plain[0].index, plain[0].path.display().to_string()),
-        (0, "/fonts/Plain.ttf".to_string())
-    );
-    let bad_face = cjk_candidates_with(Some("/fonts/X.ttc#abc".to_string()));
-    assert_eq!(
-        bad_face[0].index, 0,
-        "an unparsable face index falls back to 0"
-    );
+fn polling_without_a_renderer_projects_an_event_once_and_then_goes_idle() {
+    let mut app = App::new_test();
+    assert!(!app.poll());
+    let before = app.journal.entries().len();
+    app.engine.inject_event_for_test(Event {
+        owner: Owner::Discovery,
+        origin: Origin::Unsolicited,
+        kind: EventKind::Log {
+            message: BackendMsg::MdnsNotSupported,
+        },
+    });
+    assert!(app.poll());
+    assert_eq!(app.journal.entries().len(), before + 1);
+    assert!(!app.poll());
 }
 
 #[test]
-fn a1_build_fonts_appends_the_cjk_face_as_a_fallback_only() {
-    use super::present::{FontFile, build_fonts};
-    // A readable file stands in for the font (the bytes are not parsed here).
-    let dir = std::env::temp_dir().join(format!("opclook-fonts-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let fake = dir.join("fake.ttc");
-    std::fs::write(&fake, b"not a real font").expect("write fake font");
-    let missing = dir.join("missing.ttc");
-    let (fonts, loaded) = build_fonts(
-        &[],
-        &[],
-        &[
-            FontFile {
-                path: missing,
-                index: 0,
-            },
-            FontFile {
-                path: fake.clone(),
-                index: 2,
-            },
-        ],
-    );
-    assert_eq!(loaded.as_deref(), Some(fake.display().to_string().as_str()));
-    let data = fonts.font_data.get("cjk").expect("cjk font registered");
-    assert_eq!(data.index, 2);
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        let names = fonts.families.get(&family).expect("family");
-        assert_eq!(
-            names.last().map(String::as_str),
-            Some("cjk"),
-            "fallback is last"
-        );
-    }
-    // No candidate readable: nothing is registered.
-    let (fonts, loaded) = build_fonts(&[], &[], &[]);
-    assert!(loaded.is_none() && !fonts.font_data.contains_key("cjk"));
-    let _ = std::fs::remove_dir_all(&dir);
+fn closing_the_model_persists_edits_without_a_window() {
+    let mut app = App::new_test();
+    app.script_text = String::from("a := b;");
+    assert!(app.shutdown().is_empty());
+    assert_eq!(Settings::load().settings.view.script, app.script_text);
 }
 
 fn journal_lines(app: &App) -> Vec<String> {
@@ -1453,7 +1393,7 @@ fn k1_request_timeout_honours_the_setting_with_floors() {
 
 #[test]
 fn k1_fresh_requests_do_not_expire() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.engine.insert_pending_for_test(
         crate::bff::model::SessionId::new(1).unwrap(),
         RequestId::new(501).unwrap(),
@@ -1471,7 +1411,7 @@ fn k1_fresh_requests_do_not_expire() {
 
 #[test]
 fn k1_unanswered_root_browse_stops_the_spinner_and_reports() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.browse(crate::bff::model::SessionId::new(1).unwrap(), String::new());
     assert!(app.sessions[0].root_loading);
     app.age_pending_requests_for_test(crate::bff::model::SessionId::new(1).unwrap(), 3600);
@@ -1486,7 +1426,7 @@ fn k1_unanswered_root_browse_stops_the_spinner_and_reports() {
 
 #[test]
 fn k1_unanswered_node_expand_resets_only_the_loading_flags() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.on_event_for_test_at(
         crate::bff::model::SessionId::new(1).unwrap(),
         EventKind::Browse {
@@ -1505,7 +1445,7 @@ fn k1_unanswered_node_expand_resets_only_the_loading_flags() {
 
 #[test]
 fn k1_unanswered_read_frees_the_poll_slot_once() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.seed_row(
         crate::bff::model::SessionId::new(1).unwrap(),
         "Tag1",
@@ -1535,7 +1475,7 @@ fn k1_unanswered_read_frees_the_poll_slot_once() {
 
 #[test]
 fn k1_late_reply_after_expiry_is_dropped() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.browse(crate::bff::model::SessionId::new(1).unwrap(), String::new());
     let request =
         app.pending_request_ids_for_test(crate::bff::model::SessionId::new(1).unwrap())[0];
@@ -1554,8 +1494,7 @@ fn k1_late_reply_after_expiry_is_dropped() {
 
 #[test]
 fn k1_unanswered_connect_from_the_dialog_shows_the_error_there() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     let _ = app.connect_from_dialog(EndpointSpec::ua("opc.tcp://127.0.0.1:4840"));
     let session = app.sessions.last().expect("session").id;
     assert_eq!(app.dialogs.connect.connecting, Some(session));
@@ -1577,8 +1516,7 @@ fn k1_unanswered_connect_from_the_dialog_shows_the_error_there() {
 
 #[test]
 fn k1_unanswered_connect_tells_the_worker_to_drop_the_session() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.engine.limit_dispatch_for_test(2);
     assert!(app.connect_from_dialog(EndpointSpec::ua("opc.tcp://127.0.0.1:4840")));
     let session = app.sessions.last().expect("session").id;
@@ -1598,7 +1536,7 @@ fn k1_unanswered_connect_tells_the_worker_to_drop_the_session() {
 
 #[test]
 fn k1_unanswered_resolve_name_unblocks_the_add_signal_dialog() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     open_add_by_name(
         &mut app,
         crate::bff::model::SessionId::new(1).unwrap(),
@@ -1614,7 +1552,7 @@ fn k1_unanswered_resolve_name_unblocks_the_add_signal_dialog() {
 
 #[test]
 fn k1_unanswered_add_items_leaves_the_waiting_state() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.add_items(
         crate::bff::model::SessionId::new(1).unwrap(),
         vec![("ns=2;s=Tag1".to_string(), "Tag1".to_string())],
@@ -1628,7 +1566,7 @@ fn k1_unanswered_add_items_leaves_the_waiting_state() {
 
 #[test]
 fn k1_unanswered_write_completes_the_batch_as_failed() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.seed_row(
         crate::bff::model::SessionId::new(1).unwrap(),
         "Tag1",
@@ -1659,7 +1597,7 @@ fn k1_unanswered_write_completes_the_batch_as_failed() {
 
 #[test]
 fn k1_disconnect_and_subscription_expire_silently() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.send(
         crate::bff::model::SessionId::new(1).unwrap(),
         Protocol::OpcUa,
@@ -1697,7 +1635,7 @@ fn trace_lines(app: &App) -> Vec<String> {
 
 #[test]
 fn k2_trace_is_off_by_default() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.browse(crate::bff::model::SessionId::new(1).unwrap(), String::new());
     let request =
         app.pending_request_ids_for_test(crate::bff::model::SessionId::new(1).unwrap())[0];
@@ -1714,7 +1652,7 @@ fn k2_trace_is_off_by_default() {
 
 #[test]
 fn k2_trace_logs_request_reply_latency_and_dropped_replies() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.settings.view.options.diagnostic_trace = true;
     app.browse(crate::bff::model::SessionId::new(1).unwrap(), String::new());
     let request =
@@ -1798,7 +1736,7 @@ fn write_outcomes_keep_status_and_never_replace_observed_value() {
         (0x4000_1234, false),
         (0x8000_0042, false),
     ] {
-        let (_ctx, mut app) = tree_app();
+        let mut app = tree_app();
         let session = SessionId::FIRST;
         let key = app.seed_row(session, "A", "A", Value::I64(9));
         start_batch(&mut app, &[key]);
@@ -1825,7 +1763,7 @@ fn write_outcomes_keep_status_and_never_replace_observed_value() {
 
 #[test]
 fn write_timeout_is_reported_as_unknown_and_not_retried() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let session = SessionId::FIRST;
     let key = app.seed_row(session, "A", "A", Value::I64(9));
     app.record_dispatches_for_test();
@@ -1858,7 +1796,7 @@ fn write_timeout_is_reported_as_unknown_and_not_retried() {
 
 #[test]
 fn preflight_write_error_is_not_submitted() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let session = SessionId::FIRST;
     let key = app.seed_row(session, "A", "A", Value::I64(9));
     start_batch(&mut app, &[key]);
@@ -1882,7 +1820,7 @@ fn preflight_write_error_is_not_submitted() {
 
 #[test]
 fn a11_overlapping_write_batches_add_up() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let a = app.seed_row(
         crate::bff::model::SessionId::new(1).unwrap(),
         "A",
@@ -1937,7 +1875,7 @@ fn a11_overlapping_write_batches_add_up() {
 
 #[test]
 fn a11_counters_restart_after_a_finished_batch() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let a = app.seed_row(
         crate::bff::model::SessionId::new(1).unwrap(),
         "A",
@@ -1967,7 +1905,7 @@ fn a11_counters_restart_after_a_finished_batch() {
 
 #[test]
 fn a11_writes_lost_with_the_session_complete_the_batch_as_failed() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let a = app.seed_row(
         crate::bff::model::SessionId::new(1).unwrap(),
         "A",
@@ -2000,10 +1938,9 @@ fn has_cyrillic(text: &str) -> bool {
 #[test]
 fn a9_connect_failure_to_an_unreachable_ua_server_is_in_the_interface_language() {
     for lang in [Lang::En, Lang::Zh] {
-        let ctx = egui::Context::default();
         let mut settings = Settings::default();
         settings.set_lang(lang);
-        let mut app = App::new_test_with_settings(&ctx, settings);
+        let mut app = App::new_test_with_settings(settings);
         let journal_before = app.journal.entries().len();
         assert!(app.connect_endpoint(EndpointSpec::ua("opc.tcp://127.0.0.1:1")));
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -2054,10 +1991,9 @@ fn a9_connect_failure_to_an_unreachable_ua_server_is_in_the_interface_language()
 /// arrives as an event (the application, not the worker, picks the wording).
 #[test]
 fn a9_backend_events_are_rendered_in_the_interface_language() {
-    let ctx = egui::Context::default();
     let mut settings = Settings::default();
     settings.set_lang(Lang::En);
-    let mut app = App::new_test_with_settings(&ctx, settings);
+    let mut app = App::new_test_with_settings(settings);
     let before = app.journal.entries().len();
     app.on_event_for_test(EventKind::Log {
         message: BackendMsg::MdnsNotSupported,
@@ -2183,8 +2119,7 @@ fn u15_the_combined_search_sends_exactly_one_loopback_request() {
 
 #[test]
 fn u15_the_combined_search_counts_one_pending_step_per_request() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     app.search_ua_all();
     let d = &app.dialogs.connect;
@@ -2204,8 +2139,7 @@ fn u15_the_combined_search_counts_one_pending_step_per_request() {
 
 #[test]
 fn u15_the_lds_host_is_remembered_and_restored() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     app.dialogs.connect.ua_lds_host = " localhost:4850 ".to_string();
     app.search_ua_network();
@@ -2225,10 +2159,9 @@ fn u15_the_lds_host_is_remembered_and_restored() {
 
 #[test]
 fn u15_a_remote_lds_host_needs_an_adapter_and_a_bad_text_is_reported() {
-    let ctx = egui::Context::default();
     let mut settings = Settings::default();
     settings.set_lang(Lang::En);
-    let mut app = App::new_test_with_settings(&ctx, settings);
+    let mut app = App::new_test_with_settings(settings);
     app.open_connect_dialog();
 
     app.dialogs.connect.ua_lds_host = "lds.plant.local".to_string();
@@ -2280,7 +2213,7 @@ fn u15_lds_texts_exist_in_every_language() {
 /// items the server would not take on any subscription (poll-only).
 #[test]
 fn p1_poll_only_rows_are_polled_while_push_is_active() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.seed_row(
         crate::bff::model::SessionId::new(1).unwrap(),
         "ns=2;s=A",
@@ -2319,7 +2252,7 @@ fn p1_poll_only_rows_are_polled_while_push_is_active() {
 /// P1: a reconnect lets the new session decide again what it can push.
 #[test]
 fn p1_reconnect_clears_poll_only() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let b = app.seed_row(
         crate::bff::model::SessionId::new(1).unwrap(),
         "ns=2;s=B",
@@ -2336,8 +2269,7 @@ fn p1_reconnect_clears_poll_only() {
 
 #[test]
 fn remove_active_session_activates_nearest_right_neighbor() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     for id in 1..=4 {
         app.seed_session(
             crate::bff::model::SessionId::new(id).unwrap(),
@@ -2354,8 +2286,7 @@ fn remove_active_session_activates_nearest_right_neighbor() {
 
 #[test]
 fn session_ids_stop_after_maximum_and_report_exhaustion() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.next_session = Some(crate::bff::model::SessionId::new(u64::MAX).unwrap());
     assert!(app.connect_endpoint(EndpointSpec::ua("opc.tcp://127.0.0.1:4840")));
     assert_eq!(
@@ -2371,7 +2302,7 @@ fn session_ids_stop_after_maximum_and_report_exhaustion() {
 
 #[test]
 fn item_ids_stop_after_maximum_and_keep_earlier_items() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     assert!(ItemKey::new(0).is_none());
     app.next_key = ItemKey::new(u32::MAX);
     app.add_items(
@@ -2391,8 +2322,7 @@ fn item_ids_stop_after_maximum_and_keep_earlier_items() {
 
 #[test]
 fn partial_write_then_closed_worker_finishes_batch() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.seed_session(
         crate::bff::model::SessionId::new(1).unwrap(),
         EndpointSpec::ua("opc.tcp://127.0.0.1:4840"),
@@ -2427,7 +2357,7 @@ fn partial_write_then_closed_worker_finishes_batch() {
 
 #[test]
 fn closed_worker_marks_link_lost_and_finishes_pending_write() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let session = SessionId::new(1).unwrap();
     app.seed_row(session, "Tag1", "Tag1", Value::I64(1));
     let key = app.rows[0].key;
@@ -2473,7 +2403,7 @@ fn closed_worker_marks_link_lost_and_finishes_pending_write() {
 
 #[test]
 fn old_disconnect_preserves_new_connection_write_confirmation() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let session = SessionId::FIRST;
     let endpoint = EndpointSpec::ua("opc.tcp://127.0.0.1:4840");
     app.engine.limit_dispatch_for_test(usize::MAX);
@@ -2556,7 +2486,7 @@ fn old_disconnect_preserves_new_connection_write_confirmation() {
 
 #[test]
 fn stale_connection_push_does_not_change_current_row() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let session = SessionId::new(1).unwrap();
     let key = app.seed_row(session, "tag", "tag", Value::I64(1));
     app.sync_fixture_sessions();
@@ -2590,7 +2520,7 @@ fn stale_connection_push_does_not_change_current_row() {
 
 #[test]
 fn late_unsolicited_data_cannot_revive_a_lost_or_connecting_link() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let session = SessionId::new(1).unwrap();
     let key = app.seed_row(session, "tag", "tag", Value::I64(1));
     app.disconnect_session(session);
@@ -2630,7 +2560,7 @@ fn late_unsolicited_data_cannot_revive_a_lost_or_connecting_link() {
 
 #[test]
 fn exhausted_request_does_not_leave_browse_add_or_search_waiting() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.engine.exhaust_requests_for_test();
     assert!(
         app.browse(crate::bff::model::SessionId::new(1).unwrap(), String::new())
@@ -2650,7 +2580,7 @@ fn exhausted_request_does_not_leave_browse_add_or_search_waiting() {
 
 #[test]
 fn exhausted_reconnect_preserves_pending_and_existing_state() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.engine.limit_dispatch_for_test(1);
     let request = app
         .send(
@@ -2673,7 +2603,7 @@ fn exhausted_reconnect_preserves_pending_and_existing_state() {
 
 #[test]
 fn unsolicited_values_and_read_error_do_not_clear_pending_read_in_ui() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let session = crate::bff::model::SessionId::FIRST;
     app.sync_fixture_sessions();
     app.engine.limit_dispatch_for_test(1);
@@ -2704,8 +2634,7 @@ fn unsolicited_values_and_read_error_do_not_clear_pending_read_in_ui() {
 
 #[test]
 fn ua_search_replacement_preserves_independent_da_pending_and_rejects_stale_reply() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     app.record_dispatches_for_test();
     let da = app
@@ -2766,8 +2695,7 @@ fn ua_search_replacement_preserves_independent_da_pending_and_rejects_stale_repl
 
 #[test]
 fn ua_auto_partial_dispatch_failure_finishes_after_accepted_reply() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     app.engine.limit_dispatch_for_test(1);
     app.dialogs.connect.ua_lds_host = "localhost".into();
@@ -2789,8 +2717,7 @@ fn ua_auto_partial_dispatch_failure_finishes_after_accepted_reply() {
 
 #[test]
 fn ua_auto_timeout_and_single_network_error_clear_search() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     app.record_dispatches_for_test();
     app.search_ua_all();
@@ -2817,8 +2744,7 @@ fn ua_auto_timeout_and_single_network_error_clear_search() {
 
 #[test]
 fn ua_auto_failure_keeps_partial_results_and_single_error_clears_spinner() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     let (host, network) = start_recorded_auto(&mut app);
     app.on_event_for_test_with_request(
@@ -2864,8 +2790,7 @@ fn ua_auto_failure_keeps_partial_results_and_single_error_clears_spinner() {
 
 #[test]
 fn new_da_discovery_keeps_queued_ua_timeout() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     app.record_dispatches_for_test();
     app.dialogs.connect.ua_search_host = "localhost".into();
@@ -2888,8 +2813,7 @@ fn new_da_discovery_keeps_queued_ua_timeout() {
 
 #[test]
 fn new_da_discovery_keeps_independent_ua_search_pending() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.open_connect_dialog();
     app.record_dispatches_for_test();
     app.dialogs.connect.ua_search_host = "localhost".into();
@@ -2950,7 +2874,7 @@ fn session_kind_tracks_endpoint_and_preserves_ua_selection_on_metadata_update() 
 
 #[test]
 fn failed_script_save_reports_error_without_success() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.settings.save_blocked = true;
     app.journal.clear();
     app.save_script();
@@ -2977,7 +2901,7 @@ fn failed_script_save_reports_error_without_success() {
 
 #[test]
 fn startup_network_messages_follow_the_selected_language() {
-    let (_ctx, app) = tree_app();
+    let app = tree_app();
     for lang in Lang::ALL {
         let rendered: Vec<_> = app
             .journal
@@ -2993,7 +2917,7 @@ fn startup_network_messages_follow_the_selected_language() {
 #[test]
 fn exit_messages_include_localized_save_failure_and_shutdown_failure() {
     use opclook_contract::model::{GatewayShutdown, ShutdownOutcome};
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.settings.save_blocked = true;
     let save_error = app.save_settings();
     assert!(save_error.is_some());
@@ -3049,13 +2973,12 @@ fn abnormal_shutdown_messages_are_localized_and_normal_shutdown_is_silent() {
 
 #[test]
 fn row_index_tracks_same_length_replacement() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     let session = SessionId::new(1).unwrap();
     app.seed_session(session, EndpointSpec::ua("opc.tcp://127.0.0.1:4840"));
     let old = app.seed_row(session, "old", "old", Value::Empty);
     assert!(app.has_row_for_item(session, "old"));
-    let mut other = App::new_test(&ctx);
+    let mut other = App::new_test();
     other.seed_session(session, EndpointSpec::ua("opc.tcp://127.0.0.1:4840"));
     other.seed_row(session, "new", "new", Value::Empty);
     let mut replacement = other.rows.pop().unwrap();
@@ -3069,8 +2992,7 @@ fn row_index_tracks_same_length_replacement() {
 
 #[test]
 fn visible_tree_cache_updates_on_toggle() {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     let session = SessionId::new(1).unwrap();
     app.seed_session(session, EndpointSpec::ua("opc.tcp://127.0.0.1:4840"));
     let node = |name: &str| BrowseNode {
@@ -3094,7 +3016,7 @@ fn visible_tree_cache_updates_on_toggle() {
 #[test]
 fn explicit_profiles_do_not_reconfigure_when_global_options_change() {
     use crate::bff::model::AcquisitionConfig;
-    let mut app = App::new_test(&egui::Context::default());
+    let mut app = App::new_test();
     let mut endpoint = EndpointSpec::ua("opc.tcp://127.0.0.1:4840");
     endpoint.acquisition = Some(AcquisitionConfig::ua_default());
     app.seed_session(SessionId::FIRST, endpoint.clone());
@@ -3112,7 +3034,7 @@ fn explicit_profiles_do_not_reconfigure_when_global_options_change() {
 #[test]
 fn same_endpoint_with_different_profiles_creates_distinct_sessions() {
     use crate::bff::model::{AcquisitionConfig, UpdateMode};
-    let mut app = App::new_test(&egui::Context::default());
+    let mut app = App::new_test();
     app.record_dispatches_for_test();
     let mut subscription = EndpointSpec::ua("opc.tcp://127.0.0.1:4840");
     subscription.acquisition = Some(AcquisitionConfig::ua_default());
@@ -3128,9 +3050,8 @@ fn same_endpoint_with_different_profiles_creates_distinct_sessions() {
     assert_eq!(app.sessions[1].endpoint().acquisition, poll.acquisition);
 }
 
-fn profile_fixture() -> (egui::Context, App, EndpointSpec) {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+fn profile_fixture() -> (App, EndpointSpec) {
+    let mut app = App::new_test();
     let mut endpoint = EndpointSpec::ua("opc.tcp://127.0.0.1:4840");
     endpoint.acquisition = Some(crate::bff::model::AcquisitionConfig::ua_default());
     app.seed_session(SessionId::FIRST, endpoint.clone());
@@ -3152,7 +3073,7 @@ fn profile_fixture() -> (egui::Context, App, EndpointSpec) {
             info: BackendMsg::raw("connected"),
         },
     });
-    (ctx, app, endpoint)
+    (app, endpoint)
 }
 
 #[test]
@@ -3161,7 +3082,7 @@ fn profile_save_auto_and_manual_reconnect_keep_distinct_snapshots() {
     let dir = std::env::temp_dir().join(format!("opclook-profile-{}-auto", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let _redirect = crate::settings::thread_dir::redirect(&dir);
-    let (_ctx, mut app, active) = profile_fixture();
+    let (mut app, active) = profile_fixture();
     let session = SessionId::FIRST;
     app.open_acquisition_editor(session);
     app.dialogs.acquisition.draft.as_mut().unwrap().update_mode = UpdateMode::Poll;
@@ -3223,7 +3144,7 @@ fn profile_save_auto_and_manual_reconnect_keep_distinct_snapshots() {
 
 #[test]
 fn profile_rejects_invalid_save_collision_and_stale_epoch() {
-    let (_ctx, mut app, active) = profile_fixture();
+    let (mut app, active) = profile_fixture();
     let session = SessionId::FIRST;
     let epoch = app.engine.connection_id(session);
     let dispatch_count = app.dispatched_for_test().len();
@@ -3283,7 +3204,7 @@ fn profile_reconnect_rejects_old_read_write_and_push_and_reregisters_rows() {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let redirect = crate::settings::thread_dir::redirect(&dir);
-        let (_ctx, mut app, mut endpoint) = profile_fixture();
+        let (mut app, mut endpoint) = profile_fixture();
         // Establish the initial profile using a real new Connect if Poll was requested.
         if initial_mode == UpdateMode::Poll {
             endpoint.acquisition.as_mut().unwrap().update_mode = initial_mode;
@@ -3474,7 +3395,7 @@ fn profile_late_collision_and_capacity_preserve_staged_choice() {
         std::env::temp_dir().join(format!("opclook-profile-{}-collision", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let redirect = crate::settings::thread_dir::redirect(&dir);
-    let (_ctx, mut app, mut candidate) = profile_fixture();
+    let (mut app, mut candidate) = profile_fixture();
     app.open_acquisition_editor(SessionId::FIRST);
     app.dialogs.acquisition.draft.as_mut().unwrap().update_mode = UpdateMode::Poll;
     assert!(app.apply_acquisition_editor(false));
@@ -3520,7 +3441,7 @@ fn profile_connect_dispatch_failure_keeps_saved_candidate() {
     let dir = std::env::temp_dir().join(format!("opclook-profile-{}-dispatch", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let redirect = crate::settings::thread_dir::redirect(&dir);
-    let (_ctx, mut app, active) = profile_fixture();
+    let (mut app, active) = profile_fixture();
     app.open_acquisition_editor(SessionId::FIRST);
     app.dialogs.acquisition.draft.as_mut().unwrap().update_mode = UpdateMode::Poll;
     app.engine.limit_dispatch_for_test(1); // Disconnect succeeds; Connect fails.
@@ -3587,7 +3508,7 @@ fn failed_migration_cannot_open_legacy_profile() {
 
 #[test]
 fn p4_stale_write_form_cannot_cross_connection_epoch() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let session = SessionId::FIRST;
     app.record_dispatches_for_test();
     let endpoint = EndpointSpec::ua("opc.tcp://127.0.0.1:4840");
@@ -3645,7 +3566,7 @@ fn p4_stale_write_form_cannot_cross_connection_epoch() {
 
 #[test]
 fn p4_stale_write_confirmation_cannot_cross_connection_epoch() {
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.record_dispatches_for_test();
     let session = SessionId::FIRST;
     let endpoint = EndpointSpec::ua("opc.tcp://127.0.0.1:4840");
@@ -3704,7 +3625,7 @@ fn p4_stale_write_confirmation_cannot_cross_connection_epoch() {
 #[test]
 fn p4_palette_captures_connection_when_opened() {
     use opclook_contract::actions::ActionId;
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     app.record_dispatches_for_test();
     app.open_command_palette();
     let old = app.dialogs.palette.context_epoch;
@@ -3766,7 +3687,7 @@ fn complete_profile_fixture_browse(app: &mut App) {
 #[test]
 fn read_terminal_missing_is_visible_on_correct_row_once() {
     use crate::journal::JournalMessage;
-    let (_ctx, mut app, _) = profile_fixture();
+    let (mut app, _) = profile_fixture();
     let session = SessionId::FIRST;
     let key = app.seed_row(session, "tag", "Tag", Value::I64(10));
     app.sync_fixture_sessions();
@@ -3834,7 +3755,7 @@ fn read_terminal_missing_is_visible_on_correct_row_once() {
 
 #[test]
 fn removed_row_is_not_restored_by_late_terminal_projection() {
-    let (_ctx, mut app, _) = profile_fixture();
+    let (mut app, _) = profile_fixture();
     let session = SessionId::FIRST;
     let key = app.seed_row(session, "tag", "Tag", Value::I64(10));
     app.sync_fixture_sessions();
@@ -3886,7 +3807,7 @@ fn removed_row_is_not_restored_by_late_terminal_projection() {
 fn early_push_is_applied_only_after_successful_registration() {
     use crate::bff::model::{DataValue, ItemInfo};
     for accepted in [false, true] {
-        let (_ctx, mut app, _) = profile_fixture();
+        let (mut app, _) = profile_fixture();
         let session = SessionId::FIRST;
         assert!(app.add_items(session, vec![("tag".into(), "Tag".into())]));
         let key = app.rows.last().unwrap().key;
@@ -3968,7 +3889,7 @@ fn early_push_is_applied_only_after_successful_registration() {
 fn p2_oversized_action_is_visible_and_never_dispatched() {
     use opclook_contract::actions::ACTION_MAX_BYTES;
     for lang in Lang::ALL {
-        let (_ctx, mut app, _) = profile_fixture();
+        let (mut app, _) = profile_fixture();
         app.settings.set_lang(lang);
         let before = app.dispatched_for_test().len();
         assert!(
@@ -3990,7 +3911,7 @@ fn p2_oversized_action_is_visible_and_never_dispatched() {
 
 #[test]
 fn deferred_add_children_keeps_exact_item_until_read_reply() {
-    let (_ctx, mut app, _) = profile_fixture();
+    let (mut app, _) = profile_fixture();
     let session = SessionId::FIRST;
     complete_profile_fixture_browse(&mut app);
     let key = app.seed_row(session, "tag", "Tag", Value::I64(10));
@@ -4049,7 +3970,7 @@ fn deferred_add_children_keeps_exact_item_until_read_reply() {
 #[test]
 fn ua_recovery_reports_missing_and_metadata_without_claiming_history() {
     use crate::bff::model::{UaRecoveryMode, UaRecoveryState};
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let session = SessionId::FIRST;
     app.add_items(session, vec![("ns=2;s=missing".into(), "missing".into())]);
     let key = app.rows[0].key;
@@ -4098,7 +4019,7 @@ fn ua_recovery_reports_missing_and_metadata_without_claiming_history() {
 #[test]
 fn ua_new_session_rejects_queued_confirmation_and_discards_old_tree_metadata() {
     use crate::bff::model::{UaRecoveryMode, UaRecoveryState};
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let session = SessionId::FIRST;
     app.record_dispatches_for_test();
     let key = app.seed_writable_row(session, "ns=2;s=old", "old", Value::I64(1));
@@ -4155,7 +4076,7 @@ fn ua_new_session_rejects_queued_confirmation_and_discards_old_tree_metadata() {
 fn ua_recovery_invalidates_palette_and_cancels_recursive_browse_without_clearing_text() {
     use crate::bff::model::{UaRecoveryMode, UaRecoveryState};
     use opclook_contract::actions::ActionId;
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let session = SessionId::FIRST;
     app.record_dispatches_for_test();
     app.start_add_children(session, "ns=2;s=old");
@@ -4189,7 +4110,7 @@ fn ua_recovery_invalidates_palette_and_cancels_recursive_browse_without_clearing
 #[test]
 fn ua_recovery_metadata_is_scoped_and_unknown_is_not_read_only() {
     use crate::bff::model::{UaItemMetadata, UaRecoveryMode, UaRecoveryState};
-    let (_ctx, mut app) = tree_app();
+    let mut app = tree_app();
     let session = SessionId::FIRST;
     let key = app.seed_writable_row(session, "ns=2;s=tag", "tag", Value::I64(1));
     app.sync_fixture_sessions();

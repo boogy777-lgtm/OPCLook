@@ -6,9 +6,19 @@ use probe_support::Probe;
 use std::time::{Duration, Instant};
 
 fn main() -> Result<(), String> {
-    let url = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "opc.tcp://milo.digitalpetri.com:62541/milo".to_string());
+    let mut args = std::env::args().skip(1);
+    let url = args
+        .next()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or("missing endpoint URL")?;
+    let item_id = args
+        .next()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or("missing NodeId")?;
+    let other_id = args
+        .next()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or("missing second NodeId")?;
     let session = opclook::bff::model::SessionId::FIRST;
     let probe = Probe::new();
     let mut request = opclook::bff::model::RequestId::FIRST;
@@ -43,11 +53,11 @@ fn main() -> Result<(), String> {
             items: vec![
                 ItemSpec {
                     key: opclook::bff::model::ItemKey::FIRST,
-                    item_id: "i=2259".to_string(),
+                    item_id: item_id.clone(),
                 },
                 ItemSpec {
                     key: opclook::bff::model::ItemKey::new(2).ok_or("invalid item key")?,
-                    item_id: "i=2258".to_string(),
+                    item_id: other_id,
                 },
             ],
         },

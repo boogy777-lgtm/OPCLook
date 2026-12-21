@@ -39,8 +39,7 @@ fn headless_tests_use_private_settings_and_pki() {
     // Part 1: saving settings and constructing the discovery SDK client use
     // private locations. Dispatch one loopback search explicitly: automatic
     // mDNS/LDS/adapter discovery is a separate environment-dependent behavior.
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.settings.set_lang(Lang::En);
     app.settings.save().unwrap();
     let loopback = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("loopback port");
@@ -80,8 +79,7 @@ fn headless_tests_use_private_settings_and_pki() {
         .map(|n| {
             std::thread::spawn(move || {
                 let lang = [Lang::Ru, Lang::En, Lang::Zh][n % 3];
-                let ctx = egui::Context::default();
-                let mut app = App::new_test(&ctx);
+                let mut app = App::new_test();
                 for _ in 0..20 {
                     app.settings.set_lang(lang);
                     app.settings.save().unwrap();

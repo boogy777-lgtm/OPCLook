@@ -1,0 +1,97 @@
+name: OPCLook native checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Cargo and rustup use the toolchain pinned in rust-toolchain.toml.
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install project toolchain and verify formatting
+        run: |
+          rustup target add "$CARGO_BUILD_TARGET"
+          cargo fmt --all -- --check
+      - name: Verify the locked UA client source
+        run: |
+          python docs/testing/test-ua-sdk-source.py
+          cargo metadata --locked --format-version 1 --filter-platform "$CARGO_BUILD_TARGET" > "$RUNNER_TEMP/ua-sdk.json"
+          python docs/testing/ua-sdk-source.py --metadata "$RUNNER_TEMP/ua-sdk.json"
+      - name: Check standalone CLI and layer boundaries
+        run: |
+          cargo build --locked -p opclook-cli
+          python scripts/check-cli-boundary.py "$CARGO_BUILD_TARGET"
+      - name: Isolate native DA callback, COM ownership and WinAPI tests
+        run: bash scripts/ci-isolate-windows-com.sh
+      - name: Shared crates and CLI
+        run: |
+          bash scripts/ci-test.sh "Shared crate or CLI tests failed" --locked \
+            -p opclook-engine -p opclook-backend -p opclook-contract \
+            -p opclook-locale -p opclook-cli -- --skip loopback_tcp_without_opc_ua_is_not_a_scan_result
+      - name: Rune headless, model and integration tests
+        run: bash scripts/ci-test.sh "GUI tests failed" --locked -p opclook --features ui-snapshots
+      - name: Unprivileged net helper tests
+        env:
+          OPCLOOK_HELPER_TEST_NO_MANIFEST: "1"
+        run: cargo test --locked -p opclook-nethelper
+      - name: Build default binaries and verify x64 package with elevated helper
+        shell: pwsh
+        run: ./scripts/package-release.ps1 -Target $env:CARGO_BUILD_TARGET -Configuration debug
+      - name: OPC UA loopback probe (diagnostic)
+        continue-on-error: true
+        run: cargo test --locked -p opclook-backend --lib loopback_tcp_without_opc_ua_is_not_a_scan_result -- --nocapture
+
+  cli-win32:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_TARGET: i686-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cross-build the 32-bit CLI independently of Rune
+        shell: bash
+        run: |
+          rustup target add "$CARGO_BUILD_TARGET"
+          cargo build --locked -p opclook-cli
+          python scripts/check-cli-boundary.py "$CARGO_BUILD_TARGET"
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rune and file dialog dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
+            libvulkan1 mesa-vulkan-drivers fonts-noto-cjk
+      - name: Linux checks, UA loopback and Rune headless tests
+        shell: bash
+        run: |
+          if ! bash scripts/check-linux.sh 2>&1 | tee gate-output.txt; then
+            bash scripts/ci-annotate.sh "Linux gate failed" gate-output.txt
+            exit 1
+          fi

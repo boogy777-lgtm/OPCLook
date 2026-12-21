@@ -1,12 +1,5 @@
-//! Guard against reintroducing hardcoded Russian (and other non-ASCII) UI text
-//! into the first-party UI layer.
-//!
-//! User-visible strings belong in `src/i18n.rs` (the `Tr` dictionary). This test
-//! reads `src/ui.rs` and `src/app.rs` via `include_str!`, strips `//` line and
-//! `/* */` block comments plus every `#[cfg(test)]`-gated item, then scans the
-//! remaining string literals for Cyrillic script and asserts none are left
-//! (except an explicit whitelist of intentional data aliases / symbols).
-
+//! UI copy lives in crates/locale. Inspect production Rust literals recursively,
+//! skipping comments, test modules and explicitly supported input aliases.
 /// String literals that legitimately contain non-ASCII characters. Kept short
 /// and reviewed: language endonyms live in `i18n::Lang::endonym()` (not here),
 /// symbols (● × ↑ ↓ ∞ …) are punctuation not Cyrillic, and the boolean spellings
@@ -253,108 +246,27 @@ fn assert_no_hardcoded_ui_strings(source: &str, path: &str) {
     assert!(
         failures.is_empty(),
         "{path}: production string literal(s) contain hardcoded Cyrillic UI text: {failures:?} \
-         (route them through the `Tr` dictionary in src/i18n.rs)",
+         (route them through the `Tr` dictionary in crates/locale/src/lib.rs)",
     );
 }
 
 #[test]
-fn ui_rs_has_no_hardcoded_cyrillic_ui_strings() {
-    for (name, source) in [
-        ("src/ui/mod.rs", include_str!("../src/ui/mod.rs")),
-        ("src/ui/actions.rs", include_str!("../src/ui/actions.rs")),
-        ("src/ui/colors.rs", include_str!("../src/ui/colors.rs")),
-        ("src/ui/csv.rs", include_str!("../src/ui/csv.rs")),
-        ("src/ui/files.rs", include_str!("../src/ui/files.rs")),
-        ("src/ui/menu.rs", include_str!("../src/ui/menu.rs")),
-        (
-            "src/ui/navigation.rs",
-            include_str!("../src/ui/navigation.rs"),
-        ),
-        ("src/ui/paint.rs", include_str!("../src/ui/paint.rs")),
-        ("src/ui/panels.rs", include_str!("../src/ui/panels.rs")),
-        ("src/ui/servers.rs", include_str!("../src/ui/servers.rs")),
-        (
-            "src/ui/shortcuts.rs",
-            include_str!("../src/ui/shortcuts.rs"),
-        ),
-        ("src/ui/status.rs", include_str!("../src/ui/status.rs")),
-        ("src/ui/table.rs", include_str!("../src/ui/table.rs")),
-        (
-            "src/ui/test_hooks.rs",
-            include_str!("../src/ui/test_hooks.rs"),
-        ),
-        ("src/ui/tree.rs", include_str!("../src/ui/tree.rs")),
-        (
-            "src/ui/dialogs/mod.rs",
-            include_str!("../src/ui/dialogs/mod.rs"),
-        ),
-        (
-            "src/ui/dialogs/about.rs",
-            include_str!("../src/ui/dialogs/about.rs"),
-        ),
-        (
-            "src/ui/dialogs/add_signal.rs",
-            include_str!("../src/ui/dialogs/add_signal.rs"),
-        ),
-        (
-            "src/ui/dialogs/columns.rs",
-            include_str!("../src/ui/dialogs/columns.rs"),
-        ),
-        (
-            "src/ui/dialogs/confirm.rs",
-            include_str!("../src/ui/dialogs/confirm.rs"),
-        ),
-        (
-            "src/ui/dialogs/connect.rs",
-            include_str!("../src/ui/dialogs/connect.rs"),
-        ),
-        (
-            "src/ui/dialogs/csv_import.rs",
-            include_str!("../src/ui/dialogs/csv_import.rs"),
-        ),
-        (
-            "src/ui/dialogs/message.rs",
-            include_str!("../src/ui/dialogs/message.rs"),
-        ),
-        (
-            "src/ui/dialogs/network.rs",
-            include_str!("../src/ui/dialogs/network.rs"),
-        ),
-        (
-            "src/ui/dialogs/options.rs",
-            include_str!("../src/ui/dialogs/options.rs"),
-        ),
-        (
-            "src/ui/dialogs/ua_tree.rs",
-            include_str!("../src/ui/dialogs/ua_tree.rs"),
-        ),
-        (
-            "src/ui/dialogs/write.rs",
-            include_str!("../src/ui/dialogs/write.rs"),
-        ),
-    ] {
-        assert_no_hardcoded_ui_strings(source, name);
-    }
-}
-
-#[test]
-fn app_modules_have_no_hardcoded_cyrillic_ui_strings() {
-    for (name, source) in [
-        ("src/app/mod.rs", include_str!("../src/app/mod.rs")),
-        ("src/app/dialogs.rs", include_str!("../src/app/dialogs.rs")),
-        ("src/app/events.rs", include_str!("../src/app/events.rs")),
-        ("src/app/present.rs", include_str!("../src/app/present.rs")),
-        ("src/app/runtime.rs", include_str!("../src/app/runtime.rs")),
-        ("src/app/search.rs", include_str!("../src/app/search.rs")),
-        (
-            "src/app/sessions.rs",
-            include_str!("../src/app/sessions.rs"),
-        ),
-        ("src/app/state.rs", include_str!("../src/app/state.rs")),
-        ("src/app/table.rs", include_str!("../src/app/table.rs")),
-        ("src/app/tree.rs", include_str!("../src/app/tree.rs")),
-    ] {
-        assert_no_hardcoded_ui_strings(source, name);
+fn desktop_modules_have_no_hardcoded_cyrillic_ui_strings() {
+    for directory in ["src/rune_ui", "src/app"] {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(directory);
+        let mut files = Vec::new();
+        rust_files(&root, &mut files);
+        assert!(
+            files.iter().any(|path| path.ends_with("mod.rs")),
+            "missing {root:?}"
+        );
+        for path in files {
+            if path.ends_with("tests.rs") || path.starts_with(root.join("tests")) {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            assert_no_hardcoded_ui_strings(&source, &path.display().to_string());
+        }
     }
 }
 
@@ -385,7 +297,7 @@ fn backend_has_no_hardcoded_cyrillic_strings() {
     let mut files = Vec::new();
     rust_files(&root, &mut files);
     assert!(
-        files.len() >= 15,
+        files.iter().any(|path| path.ends_with("mod.rs")),
         "the backend sources were not found under {root:?}: {files:?}"
     );
     let contract =

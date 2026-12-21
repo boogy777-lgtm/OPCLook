@@ -65,7 +65,7 @@ pub fn route_of(kind: &CommandKind) -> Route {
         CommandKind::ResolveBrowsePath { .. } => {
             Route::Unsupported(kind.operation(), BackendMsg::DaNoBrowsePath)
         }
-        // UA-only push subscription configuration; DA keeps periodic polling.
+        // UA-only command. DA configures its subscription during Connect.
         CommandKind::ConfigureUaSubscription { .. } => Route::Ignored,
         // UA-only streaming subnet scan; DA has no equivalent command.
         CommandKind::ScanUaNetwork { .. } | CommandKind::CancelUaScan { .. } => Route::Ignored,

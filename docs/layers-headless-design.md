@@ -1,3 +1,5 @@
+> С 22.12.2026 сведения об интерфейсе, реализации DA и сборке ниже относятся к предыдущей версии. Текущие решения и проверки описаны в [Rune и rust_opc](rune-rust-opc.md) и [статусе](status.md).
+
 # Слои и headless-клиент
 
 GUI и CLI зависят от contract, Engine и locale. Engine зависит от backend и contract; backend и locale зависят от contract. Прямая зависимость GUI от backend существует только как dev dependency низкоуровневых тестов. Engine явно экспортирует безопасные сетевые, сертификатные и VT метаданные и типизированную проверку UA security. `Gateway` приватен в обычной сборке; test-support предоставляет `TestGateway`. Два compile-fail doctest проверяют границу. Contract не зависит от UI, локали и транспорта; его `model/` разделён на команды, события, endpoint, security, значения, quality и идентификаторы. Сеть находится в `crates/backend/src/net/`, UA session — в `crates/backend/src/bff/ua/session/`.

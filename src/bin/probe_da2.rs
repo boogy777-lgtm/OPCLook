@@ -34,9 +34,12 @@ fn main() -> Result<(), String> {
         println!("discover failed: {servers:?}");
         return Ok(());
     };
-    let Some(ServerEntry { id, .. }) = servers.first() else {
-        println!("no DA servers");
-        return Ok(());
+    let requested = std::env::args().nth(1).ok_or("missing DA ProgID")?;
+    let Some(ServerEntry { id, .. }) = servers
+        .iter()
+        .find(|entry| entry.id.eq_ignore_ascii_case(&requested))
+    else {
+        return Err("requested DA server not found".into());
     };
     println!("Using server {id}");
 

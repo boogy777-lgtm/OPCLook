@@ -1,14 +1,20 @@
 mod probe_support;
 use opclook::bff::model::{
-    Command, CommandKind, EndpointSpec, EventKind, ItemKey, ItemSpec, Protocol, WriteRequest,
+    Command, CommandKind, EndpointSpec, EventKind, ItemKey, ItemSpec, Protocol,
 };
 use probe_support::Probe;
 use std::time::{Duration, Instant};
 
 fn main() -> Result<(), String> {
-    let url = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "opc.tcp://milo.digitalpetri.com:62541/milo".to_string());
+    let mut args = std::env::args().skip(1);
+    let url = args
+        .next()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or("missing endpoint URL")?;
+    let item_id = args
+        .next()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or("missing NodeId")?;
     let session = opclook::bff::model::SessionId::FIRST;
     let probe = Probe::new();
     probe.send(Command {
@@ -50,7 +56,7 @@ fn main() -> Result<(), String> {
                         kind: CommandKind::AddItems {
                             items: vec![ItemSpec {
                                 key: opclook::bff::model::ItemKey::FIRST,
-                                item_id: "i=2259".to_string(),
+                                item_id: item_id.clone(),
                             }],
                         },
                     })?;
@@ -75,19 +81,6 @@ fn main() -> Result<(), String> {
                 protocol: Protocol::OpcUa,
                 kind: CommandKind::Read {
                     keys: vec![ItemKey::FIRST],
-                },
-            })?;
-            request = request.successor().ok_or("request identifiers exhausted")?;
-            probe.send(Command {
-                request_id: Some(request),
-                owner: session.into(),
-                protocol: Protocol::OpcUa,
-                kind: CommandKind::Write {
-                    request: WriteRequest {
-                        key: opclook::bff::model::ItemKey::FIRST,
-                        value: opclook::bff::model::Value::I64(0),
-                        type_hint: None,
-                    },
                 },
             })?;
             request = request.successor().ok_or("request identifiers exhausted")?;

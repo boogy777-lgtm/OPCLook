@@ -1,55 +1,60 @@
 param(
-    [string]$Target = "i686-pc-windows-msvc",
+    [ValidateSet("x86_64-pc-windows-msvc")]
+    [string]$Target = "x86_64-pc-windows-msvc",
+    [ValidateSet("release", "debug")]
     [string]$Configuration = "release"
 )
 
 $ErrorActionPreference = "Stop"
+
+function Assert-Win64Binary([string]$Path) {
+    $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($Path))
+    try {
+        if ($reader.ReadUInt16() -ne 0x5A4D) { throw "Missing DOS header in $Path" }
+        $reader.BaseStream.Position = 0x3C
+        $reader.BaseStream.Position = $reader.ReadUInt32()
+        if ($reader.ReadUInt32() -ne 0x4550) { throw "Missing PE header in $Path" }
+        $machine = $reader.ReadUInt16()
+        if ($machine -ne 0x8664) {
+            throw ("{0} is not x64 (PE machine 0x{1:X4})" -f $Path, $machine)
+        }
+    } finally {
+        $reader.Dispose()
+    }
+}
+
+# The net helper's test build deliberately omits its elevation manifest.
+if (Test-Path Env:OPCLOOK_HELPER_TEST_NO_MANIFEST) {
+    throw "Cannot package a test-only net helper"
+}
+
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    $profileFlag = "--$Configuration"
-    cargo build --package opclook --bin opclook --target $Target $profileFlag
-    if ($LASTEXITCODE -ne 0) { throw "opclook build failed" }
-    cargo build --package opclook-cli --bin opclook-cli --target $Target $profileFlag
-    if ($LASTEXITCODE -ne 0) { throw "opclook-cli build failed" }
-    cargo build --package opclook-nethelper --bin opclook-nethelper --target $Target $profileFlag
-    if ($LASTEXITCODE -ne 0) { throw "opclook-nethelper build failed" }
+    $metadata = cargo metadata --locked --no-deps --format-version 1
+    if ($LASTEXITCODE -ne 0) { throw "Cannot resolve Cargo target directory" }
+    $targetDir = ($metadata | ConvertFrom-Json).target_directory
+    $output = Join-Path $targetDir "$Target\$Configuration"
+    $buildFlags = @("--locked", "--target", $Target)
+    if ($Configuration -eq "release") { $buildFlags += "--release" }
 
-    $release = Join-Path $root "target\$Target\$Configuration"
-    $app = Join-Path $release "opclook.exe"
-    $cli = Join-Path $release "opclook-cli.exe"
-    $helper = Join-Path $release "opclook-nethelper.exe"
-    foreach ($path in @($app, $cli, $helper)) {
-        if (-not (Test-Path $path)) { throw "missing artifact: $path" }
-        $stream = [System.IO.File]::OpenRead($path)
-        try {
-            $reader = New-Object System.IO.BinaryReader($stream)
-            $stream.Seek(0x3C, [System.IO.SeekOrigin]::Begin) | Out-Null
-            $peOffset = $reader.ReadInt32()
-            $stream.Seek($peOffset + 4, [System.IO.SeekOrigin]::Begin) | Out-Null
-            $machine = $reader.ReadUInt16()
-            if ($machine -ne 0x014C) {
-                throw ("{0} is not 32-bit x86 (PE machine 0x{1:X4})" -f $path, $machine)
-            }
-        } finally {
-            $stream.Dispose()
-        }
+    $artifacts = foreach ($binary in "opclook", "opclook-cli", "opclook-nethelper") {
+        cargo build @buildFlags --package $binary --bin $binary | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "$binary build failed" }
+        $path = Join-Path $output "$binary.exe"
+        Assert-Win64Binary $path
+        $path
     }
 
-    $package = Join-Path $release "package"
-    if (Test-Path $package) { Remove-Item -Recurse -Force $package }
+    $package = Join-Path $output "package"
+    if (Test-Path -LiteralPath $package) { Remove-Item -LiteralPath $package -Recurse -Force }
     New-Item -ItemType Directory -Path $package | Out-Null
-    Copy-Item $app, $cli, $helper -Destination $package
-    Copy-Item (Join-Path $root "nethelper\nethelper.manifest") -Destination $package
-    Copy-Item (Join-Path $root "README.md") -Destination $package
-    Copy-Item (Join-Path $root "LICENSE") -Destination $package
-    $images = Join-Path $package "docs\images"
-    New-Item -ItemType Directory -Path $images -Force | Out-Null
-    Copy-Item (Join-Path $root "docs\images\*") -Destination $images
-    Write-Host "Package ready: $package"
-    Write-Host "  opclook.exe (32-bit)"
-    Write-Host "  opclook-cli.exe (32-bit)"
-    Write-Host "  opclook-nethelper.exe (32-bit, requireAdministrator)"
+    Copy-Item -LiteralPath $artifacts -Destination $package
+    Copy-Item -LiteralPath "nethelper\nethelper.manifest", "README.md", "LICENSE" -Destination $package
+    $docs = Join-Path $package "docs"
+    New-Item -ItemType Directory -Path $docs -Force | Out-Null
+    Copy-Item "docs/rune-rust-opc.md", "docs/network-binding.md", "docs/status.md" -Destination $docs
+    Write-Host "Windows x64 package ready: $package"
 } finally {
     Pop-Location
 }

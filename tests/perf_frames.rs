@@ -1,6 +1,4 @@
-//! Reproducible CPU frame baseline: see docs/reports/refactor-frame-baseline.md.
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+//! CPU and allocation cost of advancing the retained model, excluding rendering.
 use opclook::app::App;
 use opclook::bff::model::{
     DataValue, EndpointSpec, EventKind, Quality, QualityKind, SessionId, Value, VarType,
@@ -15,8 +13,7 @@ const ROWS: usize = 10_000;
 const FRAMES: usize = 120;
 
 fn fixture(journal: bool) -> App {
-    let ctx = egui::Context::default();
-    let mut app = App::new_test(&ctx);
+    let mut app = App::new_test();
     app.record_dispatches_for_test();
     app.settings.view.options.update_interval_secs = 86_400;
     app.settings.view.options.test_interval_secs = 0;
@@ -50,25 +47,15 @@ fn fixture(journal: bool) -> App {
 }
 
 fn scene(changed: usize, journal: bool) {
-    let mut h = Harness::builder()
-        .with_size([1600.0, 900.0])
-        .with_accessibility_check(false)
-        .with_context_setup(|ctx| {
-            opclook::app::install_fonts(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.update(ui), fixture(journal));
-    h.run_steps(20);
+    let mut app = fixture(journal);
+    for _ in 0..20 {
+        app.poll();
+    }
     let mut times = Vec::with_capacity(FRAMES);
     let mut allocations = Vec::with_capacity(FRAMES);
     let mut reallocations = Vec::with_capacity(FRAMES);
     let mut bytes = Vec::with_capacity(FRAMES);
-    let keys: Vec<_> = h
-        .state()
-        .rows()
-        .iter()
-        .take(changed)
-        .map(|row| row.key)
-        .collect();
+    let keys: Vec<_> = app.rows().iter().take(changed).map(|row| row.key).collect();
     for frame in 0..FRAMES {
         let event = (changed > 0).then(|| EventKind::Values {
             values: keys
@@ -97,10 +84,9 @@ fn scene(changed: usize, journal: bool) {
         let region = Region::new(GLOBAL);
         let started = Instant::now();
         if let Some(event) = event {
-            h.state_mut()
-                .on_synced_event_for_test_at(SessionId::new(1).unwrap(), event);
+            app.on_synced_event_for_test_at(SessionId::new(1).unwrap(), event);
         }
-        h.step();
+        app.poll();
         let micros = started.elapsed().as_secs_f64() * 1_000_000.0;
         let stats = region.change();
         times.push(micros);
@@ -108,16 +94,12 @@ fn scene(changed: usize, journal: bool) {
         reallocations.push(stats.reallocations);
         bytes.push(stats.bytes_allocated);
     }
-    if changed > 0 {
-        assert!(matches!(h.state().rows()[0].value, Value::I64(100_119)));
-        let timestamp = h.state().rows()[0].timestamp_text();
-        assert!(
-            h.query_all_by_label(&timestamp).next().is_some(),
-            "updated timestamp must be visible"
-        );
-        assert!(
-            h.query_all_by_label("100119").next().is_some(),
-            "updated value must be visible"
+    for row in app.rows().iter().take(changed) {
+        let last = FRAMES as i64 - 1;
+        assert_eq!(row.value, Value::I64(100_000 + last));
+        assert_eq!(
+            row.timestamp,
+            chrono::DateTime::from_timestamp(1_700_000_000 + last, 0)
         );
     }
     bytes.sort_unstable();
@@ -125,7 +107,7 @@ fn scene(changed: usize, journal: bool) {
     allocations.sort_unstable();
     reallocations.sort_unstable();
     println!(
-        "journal={journal} changed={changed} frames={FRAMES} median_us={:.1} p95_us={:.1} median_alloc={} p95_alloc={} median_realloc={} p95_realloc={} median_bytes={} p95_bytes={}",
+        "model journal={journal} changed={changed} frames={FRAMES} median_us={:.1} p95_us={:.1} median_alloc={} p95_alloc={} median_realloc={} p95_realloc={} median_bytes={} p95_bytes={}",
         times[FRAMES / 2],
         times[FRAMES * 95 / 100 - 1],
         allocations[FRAMES / 2],
@@ -139,7 +121,7 @@ fn scene(changed: usize, journal: bool) {
 
 #[test]
 #[ignore = "machine-dependent CPU and allocation measurements"]
-fn actual_app_update_frames() {
+fn app_poll_cost() {
     scene(0, false);
     scene(100, false);
     scene(0, true);

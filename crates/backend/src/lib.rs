@@ -31,7 +31,7 @@ pub fn acquisition_capabilities(
             fresh_source: true,
             read_after_write: true,
         },
-        // The Windows native SDK exposes advise and explicit device reads.
+        // DA subscriptions require a COM connection point on the server group.
         Protocol::OpcDa => AcquisitionCapabilities {
             subscription: cfg!(windows),
             cache_allowed: true,
