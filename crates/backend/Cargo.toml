@@ -5,11 +5,8 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT"
 
-[features]
-native-da-preview = []
-native-da-test-hooks = ["native-da-preview"]
-
 [dependencies]
+opc_classic_types.workspace = true
 opclook-contract = { path = "../contract" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -21,6 +18,11 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "n
 tokio-util = { version = "0.7", features = ["codec"] }
 
 [target.'cfg(windows)'.dependencies]
+opc_da_bindings.workspace = true
+opc_comn_bindings.workspace = true
+opc_classic_utils.workspace = true
+# Ronbb’s public COM interfaces for browsing and callbacks absent in its safe client.
+opc_da_abi = { package = "opc_da_bindings", version = "=0.3.1" }
 windows = { version = "0.61.3", features = [
     "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Com",
     "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant",

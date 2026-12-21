@@ -392,23 +392,23 @@ impl App {
     }
 
     /// Resume the existing job only after its pending read has had a turn.
-    pub(super) fn pump_add_children(&mut self) {
+    pub(super) fn pump_add_children(&mut self) -> bool {
         let Some(job) = self.add_children.as_ref() else {
-            return;
+            return false;
         };
         if !job.in_flight.is_empty() {
-            return;
+            return false;
         }
         let Some(node) = job.queue.front().cloned() else {
-            return;
+            return false;
         };
         let session = job.session;
         if job.epoch != self.engine.connection_id(session) {
             self.add_children = None;
-            return;
+            return true;
         }
         if self.engine.browse_deferred_at(session, Instant::now()) {
-            return;
+            return false;
         }
         let item_id = job.initial_item_id.or_else(|| {
             self.session(session).and_then(|view| {
@@ -426,9 +426,10 @@ impl App {
                     job.in_flight.insert(id, node);
                 }
             }
-            SendOutcome::Deferred => {}
+            SendOutcome::Deferred => return false,
             SendOutcome::Failed => self.add_children = None,
         }
+        true
     }
 
     /// Cancel any running add-children job for `session` (on disconnect or a

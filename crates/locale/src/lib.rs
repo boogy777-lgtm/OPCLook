@@ -571,7 +571,7 @@ translation_keys! {
     // ---- About dialog ----
     AboutTitle,
     TestOpcClient,
-    RustEgui2026,
+    DesktopStack,
     OriginalProto,
     SupportedLabel,
     AboutDaLine,
@@ -1414,7 +1414,7 @@ fn ru(key: Tr) -> &'static str {
         // ---- About dialog ----
         AboutTitle => "О программе",
         TestOpcClient => "OPCLook",
-        RustEgui2026 => "Rust + egui, 2026",
+        DesktopStack => "Rust + Rune",
         OriginalProto => {
             "OPC DA 2.0: COM-интерфейсы IOPCServer / IOPCItemMgt / IOPCSyncIO / IOPCBrowseServerAddressSpace."
         }
@@ -2172,7 +2172,7 @@ fn en(key: Tr) -> &'static str {
         // ---- About dialog ----
         AboutTitle => "About",
         TestOpcClient => "OPCLook",
-        RustEgui2026 => "Rust + egui, 2026",
+        DesktopStack => "Rust + Rune",
         OriginalProto => {
             "OPC DA 2.0: COM interfaces IOPCServer / IOPCItemMgt / IOPCSyncIO / IOPCBrowseServerAddressSpace."
         }
@@ -2894,7 +2894,7 @@ fn zh(key: Tr) -> &'static str {
         // ---- About dialog ----
         AboutTitle => "关于",
         TestOpcClient => "OPCLook",
-        RustEgui2026 => "Rust + egui, 2026",
+        DesktopStack => "Rust + Rune",
         OriginalProto => {
             "OPC DA 2.0，COM 接口 IOPCServer / IOPCItemMgt / IOPCSyncIO / IOPCBrowseServerAddressSpace。"
         }

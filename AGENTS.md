@@ -19,7 +19,7 @@
   Исключение — доказуемо безошибочный случай: `.expect("почему не упадёт")`.
 - Ответы серверов OPC, файлы CSV/настроек — враждебный вход: `get()` вместо
   `[i]`, `checked_*`/`saturating_*`, ограниченные аллокации и рекурсия.
-- `unsafe` только в COM/WinAPI-обвязке (`crates/backend/src/bff/da.rs`, `crates/backend/src/bff/da_variant.rs`, `crates/backend/src/bff/com.rs`, `crates/backend/src/bff/softing_runtime.rs` (thin SDK C ABI only),
+- `unsafe` только в COM/WinAPI-обвязке (`crates/backend/src/bff/da.rs`, `crates/backend/src/bff/da_subscription.rs`,
   `crates/backend/src/net/windows.rs`, `crates/backend/src/winutil.rs`, `crates/backend/src/bff/net.rs`, `crates/backend/src/bff/mdns.rs`, `src/da_route.rs`,
   `nethelper/`), каждый блок с `// SAFETY:`.
 - Отравленный lock не фатален: `lock().unwrap_or_else(PoisonError::into_inner)`.
@@ -30,10 +30,10 @@
 - UA и DA используют готовые нативные клиентские библиотеки; windows-rs и
   generated COM bindings сами по себе не являются OPC-клиентом. Смена кандидата
   разрешена владельцем. Не дописывать свой OPC data-plane ради пробелов SDK:
-  [обязательный результат и миграция](docs/native-backend-migration.md).
+  [обязательный результат и миграция](docs/rune-rust-opc.md).
 - Ни одна сессия не может заблокировать другие сессии.
 - Все видимые пользователю строки — в `crates/locale/src/lib.rs` (RU/EN/ZH), без хардкода
-  в `src/ui/**` и `src/app/**` (`tests/no_hardcoded_ui_strings.rs`).
+  в `src/rune_ui/**` и `src/app/**` (`tests/no_hardcoded_ui_strings.rs`).
 - Ничего не теряется молча: ошибка видна пользователю (журнал или диалог),
   `eprintln!` в release-сборке невидим и не считается сообщением.
 - Одна задача — один коммит с id: `U2: check monitored item status codes`.
@@ -41,16 +41,14 @@
 
 ## Гейты перед каждым коммитом
 - `cargo fmt --all -- --check`.
-- Целевая сборка — только `i686-pc-windows-msvc` (CI:
-  `.github/workflows/windows-x86.yml`). Если Windows-тулчейна нет (облачная
-  Linux-среда), изменённый код проверяется Linux-стендом вне репозитория:
-  отдельный крейт подключает **настоящие** файлы через `#[path = ...]`, а
-  Windows-зависимости заменены заглушками; стенд компилируется и гоняет
-  тесты. Что проверить так нельзя (COM, WinAPI), помечается в коммите и
-  в `docs/status.md` как «не скомпилировано, проверит CI».
+- Графический клиент и пакет Windows собираются для `x86_64-pc-windows-msvc`.
+  Проверять CLI также на `i686-pc-windows-msvc`. Сценарий CI — `.github/workflows/windows-x64.yml`.
+- Под Linux выполнять `bash scripts/check-linux.sh`. Для проверки типов Windows
+  допускается `OPCLOOK_CHECK_ONLY_SKIP_RESOURCES=1 cargo check --locked --workspace --all-targets`.
+  Такая проверка не заменяет сборку с ресурсами и испытания COM под Windows.
 
 ## Проверка результата
-- UI-изменение проверяется headless через `egui_kittest` (клик, двойной клик,
+- UI-изменение проверяется headless через `rune::Runtime` (клик, двойной клик,
   disabled) и рендером в PNG, который агент сам смотрит.
 - Сетевое поведение UA — против живого sample-сервера `async-opcua`
   (`ServerBuilder::new_sample()`), где это возможно.
@@ -59,7 +57,7 @@
 - Свой `git worktree`, своя ветка и `CARGO_TARGET_DIR` на агента.
 - Один владелец на файл (список — в задаче агента). Чужие файлы — только
   точечные правки, явно разрешённые в задаче; перечитать перед правкой.
-- Новые ключи `Tr` — только в своей секции `i18n.rs` (якорь указан в задаче),
+- Новые ключи `Tr` — только в `crates/locale/src/lib.rs` (якорь указан в задаче),
   во всех трёх языках.
 
 ## Спросить человека только о

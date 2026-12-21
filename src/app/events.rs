@@ -30,25 +30,30 @@ impl App {
         text
     }
 
-    pub(super) fn poll_events(&mut self) {
+    pub(super) fn poll_events(&mut self) -> bool {
+        let mut changed = false;
         while let Some(event) = self.engine.try_recv() {
             self.on_event(event);
             self.drain_read_observations();
+            changed = true;
         }
-        self.drain_read_observations();
+        changed |= self.drain_read_observations();
+        changed
     }
 
     /// Project the latest observation per key on the UI thread. No sink
     /// callback performs UI work or I/O; superseded and overflow counts are
     /// made visible rather than silently hidden.
-    pub(super) fn drain_read_observations(&mut self) {
+    pub(super) fn drain_read_observations(&mut self) -> bool {
         use crate::bff::model::{ReadCancelReason, ReadTerminalStatus};
         let batch = self
             .read_observations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain();
-        if batch.replaced != 0 || batch.overflow != 0 {
+        let lost = batch.replaced != 0 || batch.overflow != 0;
+        let changed = lost || !batch.latest.is_empty();
+        if lost {
             self.journal.warn_l(
                 Tr::ReadTerminalSummaryLoss,
                 &[&batch.replaced, &batch.overflow],
@@ -220,6 +225,7 @@ impl App {
                 }
             }
         }
+        changed
     }
 
     /// Test-only hook to feed an event directly into the app state.
@@ -1055,7 +1061,6 @@ impl App {
                     return;
                 }
                 self.dialogs.connect.ua_search = UaSearch::Idle;
-                self.dialogs.connect.invalidate_ua_results();
                 self.dialogs.connect.ua_search_results.clone_from(&servers);
                 refresh_ua_combos(&mut self.dialogs.connect);
                 self.journal

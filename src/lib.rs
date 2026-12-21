@@ -22,5 +22,5 @@ pub mod da_route;
 pub use opclook_locale as i18n;
 pub mod journal;
 pub use opclook_engine::metadata as net;
+pub mod rune_ui;
 pub mod settings;
-pub mod ui;

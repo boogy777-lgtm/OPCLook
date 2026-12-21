@@ -38,24 +38,32 @@ members = ["nethelper", "crates/backend", "crates/contract", "crates/locale", "c
 
 [features]
 diagnostics = []
-ui-snapshots = ["egui_kittest/wgpu", "egui_kittest/snapshot"]
+ui-snapshots = ["rune/tooling"]
 test-support = ["opclook-engine/test-support"]
 
 [dependencies]
 opclook-engine = { path = "crates/engine" }
 opclook-contract = { path = "crates/contract" }
 opclook-locale = { path = "crates/locale" }
-eframe = { version = "0.37", default-features = false, features = ["glow", "clipboard", "default_fonts"] }
-egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
-egui_extras = { version = "0.37", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b", default-features = false, features = [
+    "accessibility", "icons", "cpu-boot", "desktop-shell", "embedded-fonts", "partial-damage",
+    "png", "retained-paint", "text-edit", "tt-hinting", "virtual-list", "x11",
+] }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b", features = ["slim-web-icons"] }
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b", default-features = false, features = [
+    "table", "shell-layout", "menu", "sortable", "code-editor", "extra-widgets",
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 chrono = "0.4"
 rfd = "0.15"
-# Non-Windows hosts (Linux dev/CI check stand): eframe needs a winit backend.
-[target.'cfg(not(windows))'.dependencies]
-eframe = { version = "0.37", default-features = false, features = ["glow", "clipboard", "default_fonts", "x11"] }
+
+[workspace.dependencies]
+opc_da_bindings = { git = "https://github.com/Ronbb/rust_opc", rev = "da44a99265f9706618bbe506c98f714f2aa46f0b" }
+opc_comn_bindings = { git = "https://github.com/Ronbb/rust_opc", rev = "da44a99265f9706618bbe506c98f714f2aa46f0b" }
+opc_classic_utils = { git = "https://github.com/Ronbb/rust_opc", rev = "da44a99265f9706618bbe506c98f714f2aa46f0b" }
+opc_classic_types = { git = "https://github.com/Ronbb/rust_opc", rev = "da44a99265f9706618bbe506c98f714f2aa46f0b" }
 
 [profile.release]
 opt-level = "z"
@@ -69,7 +77,6 @@ winres = "0.1"
 [dev-dependencies]
 opclook-backend = { path = "crates/backend" }
 opclook = { path = ".", features = ["test-support"] }
-egui_kittest = "0.37"
 stats_alloc = "0.1.10"
 # In-process OPC UA server for the live backend tests (src/bff/ua/live_tests.rs).
 async-opcua = { version = "0.19", features = ["client", "server"] }

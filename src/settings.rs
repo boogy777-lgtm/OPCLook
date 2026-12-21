@@ -25,6 +25,8 @@ pub fn default_session_timeout() -> u32 {
     SESSION_TIMEOUT_DEFAULT_MS
 }
 
+pub const UA_DEADBAND_MAX: f64 = 1_000_000.0;
+
 /// UI colour theme (UI9). `System` follows the OS light/dark preference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Theme {
@@ -70,7 +72,7 @@ impl Options {
             .test_interval_secs
             .clamp(TEST_INTERVAL_MIN_SECS, TEST_INTERVAL_MAX_SECS);
         self.ua_deadband = if self.ua_deadband.is_finite() {
-            self.ua_deadband.clamp(0.0, 1_000_000.0)
+            self.ua_deadband.clamp(0.0, UA_DEADBAND_MAX)
         } else {
             0.0
         };

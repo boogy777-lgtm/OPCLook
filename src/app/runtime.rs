@@ -38,18 +38,18 @@ impl App {
         );
     }
     /// Ask Engine to expire requests; ordinary correlated events update the UI.
-    pub(super) fn expire_pending_requests(&mut self, now: Instant) {
+    pub(super) fn expire_pending_requests(&mut self, now: Instant) -> bool {
         self.engine
             .expire_requests(now, self.settings.view.options.operation_timeout_secs);
-        self.poll_events();
+        self.poll_events()
     }
 
-    pub(super) fn tick(&mut self) {
-        self.tick_at(Instant::now());
+    pub(super) fn tick(&mut self) -> bool {
+        self.tick_at(Instant::now())
     }
 
-    pub(super) fn tick_at(&mut self, now: Instant) {
-        self.expire_pending_requests(now);
+    pub(super) fn tick_at(&mut self, now: Instant) -> bool {
+        let mut changed = self.expire_pending_requests(now);
         let options = &self.settings.view.options;
         let interval = Duration::from_secs(options.update_interval_secs.max(1));
         let test_interval = Duration::from_secs(options.test_interval_secs.max(1));
@@ -58,6 +58,7 @@ impl App {
         let test_interval =
             (self.settings.view.options.test_interval_secs > 0).then_some(test_interval);
         for work in self.engine.due(now, interval, test_interval) {
+            changed = true;
             match work {
                 opclook_engine::Due::Read {
                     session,
@@ -93,7 +94,8 @@ impl App {
                 }
             }
         }
-        self.pump_add_children();
+        changed |= self.pump_add_children();
+        changed
     }
 }
 
