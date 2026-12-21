@@ -112,6 +112,8 @@ pub struct ConnectDialog {
     pub da_selected: Option<DaHit>,
     pub da_manual: String,
     pub da_pending: bool,
+    /// One automatic search per dialog visit, even after an empty result.
+    pub(super) da_discovery_started: bool,
     pub ua_url: String,
     pub ua_user: String,
     pub ua_password: String,
@@ -159,6 +161,13 @@ pub struct ConnectDialog {
 }
 
 impl ConnectDialog {
+    /// Off-screen replies are still journalled and release their resources.
+    pub(super) fn show_search_error(&mut self, pane: ConnectPane, message: String) {
+        if self.open && self.pane == pane && self.connecting.is_none() {
+            self.error = Some(message);
+        }
+    }
+
     pub fn ua_search_results(&self) -> &[crate::bff::model::UaServerInfo] {
         &self.ua_search_results
     }
@@ -174,12 +183,13 @@ impl Default for ConnectDialog {
             open: false,
             ua_acquisition: Some(crate::bff::model::AcquisitionConfig::ua_default()),
             da_acquisition: Some(crate::bff::model::AcquisitionConfig::da_available()),
-            pane: ConnectPane::Da,
+            pane: ConnectPane::Ua,
             da_host: String::new(),
             da_servers: Vec::new(),
             da_selected: None,
             da_manual: String::new(),
             da_pending: false,
+            da_discovery_started: false,
             ua_url: String::new(),
             ua_user: String::new(),
             ua_password: String::new(),

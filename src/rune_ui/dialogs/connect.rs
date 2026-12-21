@@ -40,11 +40,7 @@ impl Form<'_> {
                     .on_press(move |s: &mut State| {
                         let app = &mut s.app;
                         if pane != app.dialogs.connect.pane {
-                            if app.dialogs.connect.ua_search.subnet_active() {
-                                app.cancel_ua_subnet_scan();
-                            }
-                            app.dialogs.connect.pane = pane;
-                            app.dialogs.connect.error = None;
+                            app.select_connect_pane(pane);
                             s.dialogs.popup = None;
                         }
                     })

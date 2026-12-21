@@ -28,9 +28,9 @@ use opcua::client::{
 use opcua::types::custom::{DataTypeTree, DynamicTypeLoader};
 use opcua::types::{
     AttributeId, DataValue as UaDataValue, EndpointDescription, ExtensionObject,
-    MessageSecurityMode, MonitoredItemCreateRequest, MonitoredItemModifyRequest, MonitoringMode,
-    MonitoringParameters, NodeId, NumericRange, QualifiedName, ReadValueId, StatusCode,
-    TimestampsToReturn, UserTokenPolicy, UserTokenType, VariantScalarTypeId,
+    MonitoredItemCreateRequest, MonitoredItemModifyRequest, MonitoringMode, MonitoringParameters,
+    NodeId, NumericRange, QualifiedName, ReadValueId, StatusCode, TimestampsToReturn,
+    UserTokenType, VariantScalarTypeId,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

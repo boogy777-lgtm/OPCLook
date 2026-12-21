@@ -1218,9 +1218,7 @@ impl App {
 }
 
 impl App {
-    /// Open the connect dialog. The reference behavior mirrors the original
-    /// client: search starts immediately from an empty address (this computer +
-    /// local network for DA), and the host/port fields are NOT pre-filled.
+    /// Open on the last protocol. OPCEnum belongs exclusively to the DA pane.
     pub fn open_connect_dialog(&mut self) {
         // Never leave a previous popup's scan running behind a closed dialog.
         self.cancel_ua_subnet_scan();
@@ -1239,6 +1237,7 @@ impl App {
         // Keep previously discovered DA results and their source hosts
         // across close/reopen. A manual or explicit new search replaces them.
         d.da_pending = false;
+        d.da_discovery_started = false;
         d.ua_search_host.clear();
         d.ua_search_port.clear();
         d.ua_lds_host = self.settings.ua.ua_lds_host.clone();
@@ -1262,8 +1261,24 @@ impl App {
         d.ua_scan_total = 0;
         d.ua_scan_found = 0;
         d.ua_scan_error = None;
-        // Reopening a populated list must not restart network discovery.
-        if d.da_servers.is_empty() {
+        self.discover_da_on_entry();
+    }
+
+    pub fn select_connect_pane(&mut self, pane: ConnectPane) {
+        if !self.dialogs.connect.open || self.dialogs.connect.pane == pane {
+            return;
+        }
+        if self.dialogs.connect.ua_search.subnet_active() {
+            self.cancel_ua_subnet_scan();
+        }
+        self.dialogs.connect.pane = pane;
+        self.dialogs.connect.error = None;
+        self.discover_da_on_entry();
+    }
+
+    fn discover_da_on_entry(&mut self) {
+        let d = &self.dialogs.connect;
+        if d.pane == ConnectPane::Da && !d.da_discovery_started && d.da_servers.is_empty() {
             self.discover_da_all();
         }
     }

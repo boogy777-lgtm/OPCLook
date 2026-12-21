@@ -1013,25 +1013,21 @@ impl App {
             | Operation::Remove
             | Operation::Subscription
             | Operation::UaRuntime => {}
-            Operation::Discover => {
-                // D4: only the host whose request failed gives its
-                // temporary route back; other searches keep theirs.
-                match &ctx {
-                    PendingCtx::Host(host) => self.release_da_discovery_route(host),
-                    _ => self.engine.discard_discovery_operation(Operation::Discover),
-                }
-                let d = &mut self.dialogs.connect;
-                if d.da_auto_pending > 0 {
-                    d.da_auto_pending -= 1;
-                }
-                if d.da_auto_pending == 0 {
-                    d.da_pending = false;
-                }
-                if d.open {
-                    d.error = Some(message);
-                }
-            }
+            Operation::Discover => self.da_discovery_failed(&ctx, message),
         }
+    }
+
+    fn da_discovery_failed(&mut self, ctx: &PendingCtx, message: String) {
+        match ctx {
+            PendingCtx::Host(host) => self.release_da_discovery_route(host),
+            _ => self.engine.discard_discovery_operation(Operation::Discover),
+        }
+        let d = &mut self.dialogs.connect;
+        d.da_auto_pending = d.da_auto_pending.saturating_sub(1);
+        if d.da_auto_pending == 0 {
+            d.da_pending = false;
+        }
+        d.show_search_error(ConnectPane::Da, message);
     }
 
     fn on_discovery_event(
@@ -1088,8 +1084,10 @@ impl App {
                 // the list that the popup actually renders.
                 super::search::merge_ua_results(&mut self.dialogs.connect);
                 if count == 0 {
-                    self.dialogs.connect.error =
-                        Some(tr(lang, Tr::NetworkServersNotFound).to_string());
+                    self.dialogs.connect.show_search_error(
+                        ConnectPane::Ua,
+                        tr(lang, Tr::NetworkServersNotFound).to_string(),
+                    );
                 } else {
                     self.journal
                         .info_l(Tr::ServersFoundUa, &[&count.to_string()]);
@@ -1235,25 +1233,14 @@ impl App {
                                     self.dialogs.connect.ua_search = UaSearch::Idle;
                                 }
                                 if auto || active {
-                                    self.dialogs.connect.error = Some(message);
+                                    self.dialogs
+                                        .connect
+                                        .show_search_error(ConnectPane::Ua, message);
                                 }
                             }
                         }
                     }
-                    Operation::Discover => {
-                        match &ctx {
-                            PendingCtx::Host(host) => self.release_da_discovery_route(host),
-                            _ => self.engine.discard_discovery_operation(Operation::Discover),
-                        }
-                        let d = &mut self.dialogs.connect;
-                        d.da_auto_pending = d.da_auto_pending.saturating_sub(1);
-                        if d.da_auto_pending == 0 {
-                            d.da_pending = false;
-                        }
-                        if d.open {
-                            d.error = Some(message);
-                        }
-                    }
+                    Operation::Discover => self.da_discovery_failed(&ctx, message),
                     _ => {}
                 }
             }

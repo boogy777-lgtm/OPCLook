@@ -156,44 +156,68 @@ impl Form<'_> {
     fn endpoints(&mut self) -> El {
         let lang = self.lang;
         let d = &self.s.app.dialogs.connect;
-        let mut choices = Vec::new();
+        // Use the same deduplicated (URL, policy, mode) values as validation.
+        // Application names are metadata, not address prefixes.
         let mut unsupported = Vec::new();
-        for server in d.ua_search_results() {
+        for server in d
+            .ua_search_results()
+            .iter()
+            .filter(|s| s.endpoints.is_empty())
+        {
             let title = if server.application_name.is_empty() {
                 &server.application_uri
             } else {
                 &server.application_name
             };
-            if server.endpoints.is_empty() {
-                unsupported.push(format!("{title} · {}", tr(lang, Tr::UaTreeNoEndpoints)));
-            }
-            for endpoint in &server.endpoints {
-                let url = endpoint.url.as_str();
-                let Some((policy, mode)) = security(endpoint) else {
-                    unsupported.push(format!(
-                        "{url} · {} · {} — {}",
-                        endpoint.security_policy,
-                        endpoint.security_mode,
-                        tr(lang, Tr::UaTreeUnsupported)
-                    ));
-                    continue;
-                };
-                let label = format!(
-                    "{title} · {url} · {} · {}",
-                    security_policy_label(lang, policy),
-                    security_mode_label(lang, mode)
-                );
-                choices.push(((url.to_owned(), policy, mode), label));
-            }
+            unsupported.push(format!("{title} · {}", tr(lang, Tr::UaTreeNoEndpoints)));
         }
+        let mut variants = HashMap::new();
+        let mut choices = Vec::new();
+        for endpoint in &d.ua_discovered_endpoints {
+            let url = endpoint.url.as_str();
+            let Some((policy, mode)) = security(endpoint) else {
+                unsupported.push(format!(
+                    "{url} · {} · {} — {}",
+                    endpoint.security_policy,
+                    endpoint.security_mode,
+                    tr(lang, Tr::UaTreeUnsupported)
+                ));
+                continue;
+            };
+            *variants.entry(endpoint.url.identity()).or_insert(0usize) += 1;
+            choices.push((endpoint, policy, mode));
+        }
+        // Only disambiguate security in the open list. The closed field shows
+        // the URL alone, beside the separate security selectors.
+        let choices = choices
+            .into_iter()
+            .map(|(endpoint, policy, mode)| {
+                let url = endpoint.url.as_str();
+                let label = if variants
+                    .get(&endpoint.url.identity())
+                    .is_some_and(|n| *n > 1)
+                {
+                    format!(
+                        "{url} · {} · {}",
+                        security_policy_label(lang, policy),
+                        security_mode_label(lang, mode)
+                    )
+                } else {
+                    url.to_owned()
+                };
+                ((url.to_owned(), policy, mode), label)
+            })
+            .collect();
         let current = (d.ua_url.clone(), d.ua_security_policy, d.ua_security_mode);
         stack()
-            .child(self.select(
+            .child(self.select_in(
                 "ua-found",
                 Tr::FoundServers,
                 Some(&current),
+                Some(&d.ua_url),
                 choices,
-                |app, (url, policy, mode)| {
+                |s, (url, policy, mode)| {
+                    let app = &mut s.app;
                     let d = &mut app.dialogs.connect;
                     set_ua_url(d, url);
                     d.ua_security_policy = policy;
@@ -230,7 +254,7 @@ fn set_ua_url(d: &mut ConnectDialog, url: String) {
 fn security(endpoint: &UaEndpointInfo) -> Option<(UaSecurityPolicy, UaSecurityMode)> {
     let policy = &endpoint.security_policy;
     let mode = &endpoint.security_mode;
-    if policy.is_unspecified() && mode.is_unspecified() {
+    if endpoint.is_discovery_url() {
         // DiscoveryUrls provides only the URL. Resolve security at connect.
         return Some((UaSecurityPolicy::Auto, UaSecurityMode::Auto));
     }

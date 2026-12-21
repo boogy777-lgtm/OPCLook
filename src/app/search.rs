@@ -7,6 +7,7 @@ use crate::net::{NetworkLease, SubnetSpec};
 
 impl App {
     pub fn discover_da(&mut self, host: String) {
+        self.dialogs.connect.da_discovery_started = true;
         self.dialogs.connect.da_pending = true;
         self.dialogs.connect.error = None;
         let host_suffix = if host.is_empty() {
@@ -26,7 +27,7 @@ impl App {
             if d.da_auto_pending == 0 {
                 d.da_pending = false;
             }
-            d.error = Some(message.clone());
+            d.show_search_error(ConnectPane::Da, message.clone());
             self.journal.error(message);
         }
     }
@@ -126,6 +127,7 @@ impl App {
             return;
         };
         self.dialogs.connect.ua_search_results.clear();
+        self.dialogs.connect.ua_discovered_endpoints.clear();
         self.dialogs.connect.ua_result_epoch = self.dialogs.connect.ua_result_epoch.wrapping_add(1);
         self.dialogs.connect.error = None;
         self.journal
@@ -290,9 +292,13 @@ impl App {
             .ua_discovered_endpoints
             .iter()
             .filter(|endpoint| {
-                selected_url
-                    .as_ref()
-                    .is_some_and(|url| endpoint.url.same_endpoint(url))
+                // An LDS registration is not a GetEndpoints reply.
+                // With only a URL, connect will fetch and validate the actual
+                // descriptions before CreateSession.
+                !endpoint.is_discovery_url()
+                    && selected_url
+                        .as_ref()
+                        .is_some_and(|url| endpoint.url.same_endpoint(url))
             })
             .cloned()
             .collect();
@@ -610,6 +616,7 @@ pub(super) fn merge_ua_results(dialog: &mut ConnectDialog) {
 /// deduplicated by (url, policy, mode).
 pub(super) fn refresh_ua_combos(dialog: &mut ConnectDialog) {
     let mut seen = std::collections::HashSet::new();
+    let mut detailed = std::collections::HashSet::new();
     let mut eps = Vec::new();
     for server in &dialog.ua_search_results {
         for e in &server.endpoints {
@@ -618,11 +625,17 @@ pub(super) fn refresh_ua_combos(dialog: &mut ConnectDialog) {
                 e.security_policy.clone(),
                 e.security_mode.clone(),
             );
+            if !e.is_discovery_url() {
+                detailed.insert(key.0.clone());
+            }
             if seen.insert(key) {
                 eps.push(e.clone());
             }
         }
     }
+    // A later mDNS/LDS record cannot restore Auto for an address that
+    // advertised concrete or unsupported security settings.
+    eps.retain(|e| !e.is_discovery_url() || !detailed.contains(&e.url.identity()));
     dialog.ua_discovered_endpoints = eps;
 }
 

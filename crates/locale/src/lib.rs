@@ -3246,6 +3246,15 @@ pub fn write_outcome_text(lang: Lang, outcome: &opclook_contract::model::WriteOu
     result
 }
 
+fn server_host_suffix(lang: Lang, host: &str) -> String {
+    let host = host.trim();
+    if host.is_empty() {
+        String::new()
+    } else {
+        fmt(lang, Tr::ServerHostSuffix, &[&host])
+    }
+}
+
 pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
     use BackendMsg as M;
     match msg {
@@ -3554,12 +3563,15 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             "no OPC servers found",
             "未找到 OPC 服务器"
         ),
-        M::DaEmptyInterface { host } => l!(
-            lang,
-            "сервер {host} вернул пустой интерфейс",
-            "the server {host} returned an empty interface",
-            "服务器 {host} 返回了空接口"
-        ),
+        M::DaEmptyInterface { host } => {
+            let suffix = server_host_suffix(lang, host);
+            l!(
+                lang,
+                "сервер{suffix} вернул пустой интерфейс",
+                "the server{suffix} returned an empty interface",
+                "服务器{suffix} 返回了空接口"
+            )
+        }
         M::DaProgIdLookupFailed { prog_id, detail } => l!(
             lang,
             "не удалось получить идентификатор сервера \"{prog_id}\": {detail}",
@@ -3568,19 +3580,32 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
         ),
         M::DaOpcEnumUnavailable { host, cause } => {
             let detail = backend_text(lang, cause);
+            let suffix = server_host_suffix(lang, host);
             l!(
                 lang,
-                "OPCEnum на {host} недоступен: {detail}",
-                "OPCEnum on {host} is unavailable: {detail}",
-                "{host} 上的 OPCEnum 不可用：{detail}"
+                "OPCEnum{suffix} недоступен: {detail}",
+                "OPCEnum{suffix} is unavailable: {detail}",
+                "OPCEnum{suffix} 不可用：{detail}"
             )
         }
-        M::DaServerListHostUnavailable { host, detail } => l!(
-            lang,
-            "OPC Server List на {host} недоступен: {detail}",
-            "OPC Server List on {host} is unavailable: {detail}",
-            "{host} 上的 OPC Server List 不可用：{detail}"
-        ),
+        M::DaServerListHostUnavailable { host, detail } => {
+            let suffix = server_host_suffix(lang, host);
+            l!(
+                lang,
+                "Список серверов OPC DA{suffix} недоступен: {detail}",
+                "The OPC DA server list{suffix} is unavailable: {detail}",
+                "OPC DA 服务器列表{suffix} 不可用：{detail}"
+            )
+        }
+        M::DaServerListClassNotRegistered { host, hresult } => {
+            let suffix = server_host_suffix(lang, host);
+            l!(
+                lang,
+                "Поиск OPC DA{suffix} — класс COM не зарегистрирован (0x{hresult:08X}). Проверьте OPC Core Components.",
+                "OPC DA discovery{suffix} failed because a COM class is not registered (0x{hresult:08X}). Check OPC Core Components.",
+                "OPC DA 搜索{suffix} 失败，COM 类未注册 (0x{hresult:08X})。请检查 OPC Core Components。"
+            )
+        }
         M::DaClsidResolveFailed {
             prog_id,
             host,
@@ -4167,6 +4192,12 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             "could not get the security endpoints from {url}: {detail}",
             "无法从 {url} 获取安全端点：{detail}"
         ),
+        M::UaEndpointAmbiguous => l!(
+            lang,
+            "Сервер сообщил несколько URL. Выберите точный адрес из списка найденных серверов.",
+            "The server returned multiple URLs. Select the exact address from the discovery results.",
+            "服务器返回了多个 URL。请从发现结果中选择确切的地址。"
+        ),
         M::SecurityResolveFailed { detail } => fmt(lang, Tr::SecurityResolveFailed, &[detail]),
         M::UaConnected {
             url,
@@ -4473,6 +4504,7 @@ mod tests {
             (BackendMsg::DaNoBrowsePath, vec![]),
             (BackendMsg::UaNeedsServerUrl, vec![]),
             (BackendMsg::UaUrlScheme, vec![]),
+            (BackendMsg::UaEndpointAmbiguous, vec![]),
             (BackendMsg::InvalidDiscoveredUaUrl, vec![]),
             (
                 BackendMsg::UaRuntimeStartFailed {
@@ -4594,6 +4626,13 @@ mod tests {
                     detail: "§detail§".to_string(),
                 },
                 vec!["§host§", "§detail§"],
+            ),
+            (
+                BackendMsg::DaServerListClassNotRegistered {
+                    host: "§host§".into(),
+                    hresult: 0x8004_0154_u32 as i32,
+                },
+                vec!["§host§", "0x80040154", "OPC Core Components"],
             ),
             (
                 BackendMsg::DaClsidResolveFailed {
@@ -5167,6 +5206,39 @@ mod tests {
             if !passthrough {
                 let ru = backend_text(Lang::Ru, &msg);
                 assert!(has_cyrillic(&ru), "RU text of {msg:?} is not Russian: {ru}");
+            }
+        }
+    }
+
+    #[test]
+    fn local_da_discovery_errors_omit_the_host_and_keep_the_diagnostic() {
+        for lang in Lang::ALL {
+            let empty_suffix = fmt(lang, Tr::ServerHostSuffix, &[&""]);
+            for host in ["", "  "] {
+                for message in [
+                    BackendMsg::DaServerListHostUnavailable {
+                        host: host.into(),
+                        detail: "detail".into(),
+                    },
+                    BackendMsg::DaOpcEnumUnavailable {
+                        host: host.into(),
+                        cause: Box::new(BackendMsg::raw("detail")),
+                    },
+                    BackendMsg::DaServerListClassNotRegistered {
+                        host: host.into(),
+                        hresult: 0x8004_0154_u32 as i32,
+                    },
+                ] {
+                    let text = backend_text(lang, &message);
+                    assert!(!text.contains(&empty_suffix), "{lang:?}: {text}");
+                    if matches!(message, BackendMsg::DaServerListClassNotRegistered { .. }) {
+                        assert!(
+                            text.contains("0x80040154") && text.contains("OPC Core Components")
+                        );
+                    } else {
+                        assert!(text.contains("detail"));
+                    }
+                }
             }
         }
     }

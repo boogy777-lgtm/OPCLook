@@ -287,6 +287,7 @@ impl Form<'_> {
                 "language",
                 Tr::MenuLanguage,
                 Some(&language),
+                None,
                 languages,
                 |s, v| s.dialogs.language = Some(v),
             ))

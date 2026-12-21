@@ -67,6 +67,106 @@ fn disconnect_requires_confirmation_and_cancelling_preserves_the_session() {
     assert_eq!(rt.state.active().unwrap().state, SessionState::Connected);
 }
 
+fn show_ua_results(app: &mut App, url: &str) {
+    use crate::app::UaSearch;
+    use crate::bff::model::{
+        AdvertisedMode, AdvertisedPolicy, EventKind, Owner, UaEndpointInfo, UaSecurityMode,
+        UaSecurityPolicy, UaServerInfo,
+    };
+    app.record_dispatches_for_test();
+    app.dialogs.connect.ua_search_host = "localhost".to_owned();
+    app.search_ua_servers();
+    let UaSearch::SingleHost { request } = app.dialogs.connect.ua_search else {
+        panic!("host discovery");
+    };
+    let endpoint = |policy, mode| UaEndpointInfo {
+        url: url.parse().unwrap(),
+        security_policy: AdvertisedPolicy::Known(policy),
+        security_mode: AdvertisedMode::Known(mode),
+    };
+    app.on_event_for_test_with_request(
+        Owner::Discovery,
+        request,
+        EventKind::UaServersFound {
+            host: "localhost".into(),
+            port: 4840,
+            servers: vec![UaServerInfo {
+                application_name: "Long application name for the discovery fixture".into(),
+                application_uri: "urn:fixture".into(),
+                endpoints: vec![
+                    endpoint(UaSecurityPolicy::None, UaSecurityMode::None),
+                    endpoint(
+                        UaSecurityPolicy::Basic256Sha256,
+                        UaSecurityMode::SignAndEncrypt,
+                    ),
+                ],
+            }],
+        },
+    );
+    app.dialogs.connect.ua_search_host.clear();
+}
+
+#[test]
+fn discovery_selects_a_security_variant_and_shows_only_its_url() {
+    use crate::bff::model::{UaSecurityMode, UaSecurityPolicy};
+    use rune::rune_json::Value as Node;
+    fn find<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
+        if node["key"] == key {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(|child| find(child, key))
+    }
+
+    let url = "opc.tcp://server.invalid:4840/plant";
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    show_ua_results(&mut app, url);
+    let mut rt = desktop(app, WINDOW);
+    rt.click("ua-found-trigger");
+    rt.frame(0.);
+    let menu = rt.accessibility_json();
+    let first = find(&menu, "ua-found-option-0").unwrap();
+    let second = find(&menu, "ua-found-option-1").unwrap();
+    assert_ne!(first["name"], second["name"]);
+    assert!(
+        second["name"]
+            .as_str()
+            .is_some_and(|text| text.starts_with(url))
+    );
+    rt.click("ua-found-option-1");
+    rt.frame(0.);
+    let tree = rt.accessibility_json();
+    let field = find(&tree, "ua-found-trigger").unwrap();
+    assert_eq!(field["value"].as_str(), Some(url));
+    let d = &rt.state.app.dialogs.connect;
+    assert_eq!(d.ua_url, url);
+    assert_eq!(d.ua_security_policy, UaSecurityPolicy::Basic256Sha256);
+    assert_eq!(d.ua_security_mode, UaSecurityMode::SignAndEncrypt);
+    assert_eq!(d.error, None);
+}
+
+#[test]
+fn initial_ua_tab_does_not_dispatch_da_until_the_user_opens_da() {
+    let mut app = App::new_test();
+    app.settings.set_lang(Lang::Ru);
+    app.record_dispatches_for_test();
+    let mut rt = desktop(app, WINDOW);
+    rt.click("action-Connect");
+    rt.frame(0.);
+    assert!(!rt.state.app.dialogs.connect.da_pending);
+    rt.click_by_role("button", tr(Lang::Ru, Tr::DaTab));
+    rt.frame(0.);
+    assert!(rt.state.app.dialogs.connect.da_pending);
+    rt.click_by_role("button", tr(Lang::Ru, Tr::UaTab));
+    assert_eq!(
+        rt.state.app.dialogs.connect.pane,
+        crate::app::ConnectPane::Ua
+    );
+}
+
 /// Export the actual Rune views against an isolated, in-memory test session.
 /// The .invalid endpoint is only a display label. No network request is made.
 #[test]
@@ -217,7 +317,11 @@ fn render_desktop_gallery() {
     let mut connect = demo(Theme::Light);
     connect.open_connect_dialog();
     connect.dialogs.connect.pane = ConnectPane::Ua;
+    show_ua_results(&mut connect, url);
     connect.dialogs.connect.ua_url = url.to_string();
+    connect.dialogs.connect.ua_security_policy =
+        crate::bff::model::UaSecurityPolicy::Basic256Sha256;
+    connect.dialogs.connect.ua_security_mode = crate::bff::model::UaSecurityMode::SignAndEncrypt;
     render(connect, "OPCLook-Connect.png");
     let mut settings = demo(Theme::Dark);
     settings.open_options_dialog();

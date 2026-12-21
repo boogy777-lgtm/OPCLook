@@ -616,8 +616,8 @@ fn da_search_preserves_host_for_duplicate_progid() {
 fn da_search_error_clears_pending_state() {
     let mut app = App::new_test();
     app.open_connect_dialog();
-    app.dialogs.connect.da_auto_pending = 1;
-    app.dialogs.connect.da_pending = true;
+    app.select_connect_pane(ConnectPane::Da);
+    assert!(app.dialogs.connect.da_pending);
     app.on_event_for_test(EventKind::Error {
         operation: Operation::Discover,
         message: BackendMsg::raw("OPCEnum unavailable"),
@@ -625,6 +625,70 @@ fn da_search_error_clears_pending_state() {
     assert_eq!(app.dialogs.connect.da_auto_pending, 0);
     assert!(!app.dialogs.connect.da_pending);
     assert!(app.dialogs.connect.error.is_some());
+}
+
+#[test]
+fn late_da_failure_finishes_once_without_overwriting_other_panes() {
+    for pane in [
+        ConnectPane::Ua,
+        ConnectPane::Network {
+            previous: Protocol::OpcDa,
+        },
+    ] {
+        let mut app = App::new_test();
+        app.record_dispatches_for_test();
+        app.open_connect_dialog();
+        assert_eq!(app.dialogs.connect.pane, ConnectPane::Ua);
+        assert!(
+            app.pending_request_ids_for_test(Owner::Discovery)
+                .is_empty()
+        );
+        app.select_connect_pane(ConnectPane::Da);
+        let requests = app.pending_request_ids_for_test(Owner::Discovery);
+        assert_eq!(requests.len(), 1);
+        app.select_connect_pane(pane);
+        app.dialogs.connect.error = Some("active pane".into());
+        app.on_event_for_test_with_request(
+            Owner::Discovery,
+            requests[0],
+            EventKind::Error {
+                operation: Operation::Discover,
+                message: BackendMsg::raw("OPCEnum unavailable"),
+            },
+        );
+        assert!(!app.dialogs.connect.da_pending);
+        assert_eq!(app.dialogs.connect.error.as_deref(), Some("active pane"));
+        app.select_connect_pane(ConnectPane::Da);
+        assert!(!app.dialogs.connect.da_pending);
+        app.select_connect_pane(ConnectPane::Ua);
+        app.close_connect_dialog();
+        app.open_connect_dialog();
+        assert!(!app.dialogs.connect.da_pending);
+    }
+}
+
+#[test]
+fn late_ua_failure_leaves_da_error_intact() {
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    app.record_dispatches_for_test();
+    app.dialogs.connect.ua_search_host = "localhost".into();
+    app.search_ua_servers();
+    let UaSearch::SingleHost { request } = app.dialogs.connect.ua_search else {
+        panic!("single search")
+    };
+    app.select_connect_pane(ConnectPane::Da);
+    app.dialogs.connect.error = Some("DA".into());
+    app.on_event_for_test_with_request(
+        Owner::Discovery,
+        request,
+        EventKind::Error {
+            operation: Operation::SearchServers,
+            message: BackendMsg::raw("UA unavailable"),
+        },
+    );
+    assert!(!app.dialogs.connect.ua_search.busy());
+    assert_eq!(app.dialogs.connect.error.as_deref(), Some("DA"));
 }
 
 #[test]
@@ -653,6 +717,24 @@ fn standalone_lds_results_become_visible() {
     assert_eq!(
         app.dialogs.connect.ua_search_results[0].application_uri,
         "urn:sim"
+    );
+    app.dialogs.connect.ua_url = "opc.tcp://127.0.0.1:4840".into();
+    assert!(
+        app.validate_ua_security(),
+        "LDS supplied only a discovery URL"
+    );
+    app.dialogs.connect.ua_security_policy = crate::bff::model::UaSecurityPolicy::Basic256Sha256;
+    app.dialogs.connect.ua_security_mode = crate::bff::model::UaSecurityMode::SignAndEncrypt;
+    assert!(app.validate_ua_security(), "defer to GetEndpoints");
+    let mut ep = app.dialogs.connect.ua_discovered_endpoints[0].clone();
+    ep.security_policy = crate::bff::model::AdvertisedPolicy::from_wire("urn:vendor#Unknown");
+    ep.security_mode = crate::bff::model::AdvertisedMode::from_wire("SignAndEncrypt");
+    app.dialogs.connect.ua_search_results[0].endpoints.push(ep);
+    super::search::refresh_ua_combos(&mut app.dialogs.connect);
+    assert_eq!(app.dialogs.connect.ua_discovered_endpoints.len(), 1);
+    assert!(
+        !app.validate_ua_security(),
+        "unknown policies cannot be ignored"
     );
 }
 

@@ -289,6 +289,14 @@ pub struct UaEndpointInfo {
     pub security_mode: AdvertisedMode,
 }
 
+impl UaEndpointInfo {
+    /// DiscoveryUrls/ServerOnNetwork supply the URL alone. Unknown or partially
+    /// specified security values still count as an advertisement.
+    pub fn is_discovery_url(&self) -> bool {
+        self.security_policy.is_unspecified() && self.security_mode.is_unspecified()
+    }
+}
+
 /// A single OPC UA server found by the discovery search.
 #[derive(Clone, Debug)]
 pub struct UaServerInfo {

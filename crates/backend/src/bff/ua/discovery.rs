@@ -4,7 +4,9 @@ use crate::bff::model::{BackendMsg, LdsTarget, UaEndpointInfo, UaNetworkInfo, Ua
 use crate::bff::net::{BoundConnectorBuilder, NetworkBinding, endpoint_url_for};
 use crate::constants::{DISCOVERY_GUARD_TIMEOUT, DISCOVERY_URLS, MDNS_WINDOW, UA_SEARCH_TIMEOUT};
 use opcua::client::ClientBuilder;
-use opcua::types::{ServerOnNetwork, StatusCode};
+use opcua::types::{
+    ApplicationDescription, ApplicationType, EndpointDescription, ServerOnNetwork, StatusCode,
+};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -79,7 +81,7 @@ pub(super) async fn search_servers(
         );
         let reachable = direct.is_ok();
         let mut servers = match direct {
-            Ok(servers) => servers,
+            Ok(reply) => reply.servers,
             Err(e) => {
                 failures.push(BackendMsg::AtUrl {
                     url: url.clone(),
@@ -91,7 +93,7 @@ pub(super) async fn search_servers(
         let mut notes = direct_notes;
         match on_network {
             Some(Ok(records)) => {
-                for record in &records {
+                for record in network_servers(&records) {
                     if invalid_discovery_record(record) {
                         notes.push(BackendMsg::InvalidDiscoveredUaUrl);
                     }
@@ -171,6 +173,18 @@ async fn find_on_network_at(
     }
 }
 
+/// OPC 10000-12 Annex D defines LDS as the capability for standalone
+/// DiscoveryServers. Missing capabilities do not imply a discovery service.
+fn network_servers(records: &[ServerOnNetwork]) -> impl Iterator<Item = &ServerOnNetwork> {
+    records.iter().filter(|record| {
+        !record
+            .server_capabilities
+            .iter()
+            .flatten()
+            .any(|id| id == "LDS")
+    })
+}
+
 /// One `ServerOnNetwork` record as a server entry. The record carries no
 /// ApplicationUri, so the URI stays empty (the entry is matched by URL).
 fn server_from_record(record: &ServerOnNetwork) -> UaServerInfo {
@@ -204,12 +218,13 @@ pub(super) fn merge_server_info(servers: &mut Vec<UaServerInfo>, incoming: UaSer
         })
         .or_else(|| {
             servers.iter().position(|existing| {
-                existing.endpoints.iter().any(|a| {
-                    incoming
-                        .endpoints
-                        .iter()
-                        .any(|b| a.url.same_endpoint(&b.url))
-                })
+                (uri.is_empty() || existing.application_uri.trim().is_empty())
+                    && existing.endpoints.iter().any(|a| {
+                        incoming
+                            .endpoints
+                            .iter()
+                            .any(|b| a.url.same_endpoint(&b.url))
+                    })
             })
         });
     match position.and_then(|i| servers.get_mut(i)) {
@@ -221,8 +236,7 @@ pub(super) fn merge_server_info(servers: &mut Vec<UaServerInfo>, incoming: UaSer
                 existing.application_uri = incoming.application_uri;
             }
             for endpoint in incoming.endpoints {
-                let incoming_is_bare = endpoint.security_policy.is_unspecified()
-                    && endpoint.security_mode.is_unspecified();
+                let incoming_is_bare = endpoint.is_discovery_url();
                 // A bare URL (an LDS record) adds nothing to the same URL that is
                 // already known, with or without security details.
                 if incoming_is_bare
@@ -235,16 +249,12 @@ pub(super) fn merge_server_info(servers: &mut Vec<UaServerInfo>, incoming: UaSer
                 }
                 // The same URL with security details supersedes the bare URL
                 // an LDS record gave.
-                if let Some(bare) = existing.endpoints.iter_mut().find(|e| {
-                    e.url.same_endpoint(&endpoint.url)
-                        && e.security_policy.is_unspecified()
-                        && e.security_mode.is_unspecified()
-                }) {
-                    if !endpoint.security_policy.is_unspecified()
-                        || !endpoint.security_mode.is_unspecified()
-                    {
-                        *bare = endpoint;
-                    }
+                if let Some(bare) = existing
+                    .endpoints
+                    .iter_mut()
+                    .find(|e| e.url.same_endpoint(&endpoint.url) && e.is_discovery_url())
+                {
+                    *bare = endpoint;
                 } else if !existing.endpoints.iter().any(|e| {
                     e.url.same_endpoint(&endpoint.url)
                         && e.security_policy == endpoint.security_policy
@@ -258,14 +268,17 @@ pub(super) fn merge_server_info(servers: &mut Vec<UaServerInfo>, incoming: UaSer
     }
 }
 
+struct DiscoveryReply {
+    servers: Vec<UaServerInfo>,
+    via_lds: bool,
+}
+
 async fn find_servers_at(
     client: &opcua::client::Client,
     url: &str,
     binding: Option<&NetworkBinding>,
     notes: &mut Vec<BackendMsg>,
-) -> Result<Vec<UaServerInfo>, BackendMsg> {
-    use opcua::types::ApplicationDescription;
-
+) -> Result<DiscoveryReply, BackendMsg> {
     let request = if let Some(binding) = binding {
         let connector = BoundConnectorBuilder::new(url, binding.clone());
         tokio::time::timeout(
@@ -288,7 +301,6 @@ async fn find_servers_at(
 
     // Fetch actual endpoint descriptions for this discovery endpoint so the
     // user gets a usable opc.tcp:// URL even if FindServers returns nothing.
-    let mut discovery_uri = String::new();
     let endpoint_request = if let Some(binding) = binding {
         let connector = BoundConnectorBuilder::new(url, binding.clone());
         tokio::time::timeout(
@@ -303,32 +315,28 @@ async fn find_servers_at(
         )
         .await
     };
-    let endpoint_infos: Vec<UaEndpointInfo> = match endpoint_request {
-        Ok(Ok(endpoints)) => {
-            if let Some(first) = endpoints.first() {
-                discovery_uri = first.server.application_uri.to_string();
-            }
-            endpoints
-                .iter()
-                .filter_map(|e| {
-                    let url = match e.endpoint_url.to_string().parse() {
-                        Ok(url) => url,
-                        Err(_) => {
-                            notes.push(BackendMsg::InvalidDiscoveredUaUrl);
-                            return None;
-                        }
-                    };
-                    Some(UaEndpointInfo {
-                        url,
-                        security_policy: crate::bff::model::AdvertisedPolicy::from_wire(
-                            &e.security_policy_uri.to_string(),
-                        ),
-                        security_mode: super::security::advertised_mode(e.security_mode),
-                    })
-                })
-                .collect()
-        }
+    let endpoints = match endpoint_request {
+        Ok(Ok(endpoints)) => endpoints,
         _ => Vec::new(),
+    };
+    Ok(discovery_reply(url, &descriptions, &endpoints, notes))
+}
+
+fn discovery_reply(
+    url: &str,
+    descriptions: &[ApplicationDescription],
+    endpoints: &[EndpointDescription],
+    notes: &mut Vec<BackendMsg>,
+) -> DiscoveryReply {
+    let via_lds = descriptions
+        .iter()
+        .chain(endpoints.iter().map(|ep| &ep.server))
+        .any(|app| app.application_type == ApplicationType::DiscoveryServer);
+    let is_server = |app: &ApplicationDescription| {
+        matches!(
+            app.application_type,
+            ApplicationType::Server | ApplicationType::ClientAndServer
+        )
     };
 
     // Every described application keeps its own advertised DiscoveryUrls. An
@@ -336,6 +344,7 @@ async fn find_servers_at(
     // LDS URL (the old fallback) made a double-click connect to the LDS itself.
     let mut servers: Vec<UaServerInfo> = descriptions
         .iter()
+        .filter(|d| is_server(d))
         .map(|d| {
             let mut endpoints: Vec<UaEndpointInfo> = Vec::new();
             for discovery_url in d.discovery_urls.iter().flatten() {
@@ -366,48 +375,46 @@ async fn find_servers_at(
         })
         .collect();
 
-    // Attach the fetched endpoint descriptions (with security) to the server
-    // that actually answered at `url`, matched by application URI.
-    if !endpoint_infos.is_empty() {
-        let target = if discovery_uri.is_empty() {
-            None
-        } else {
-            servers
-                .iter_mut()
-                .find(|s| s.application_uri == discovery_uri)
+    // Keep each security description with the application that advertised
+    // it. A GetEndpoints result can also be the LDS itself.
+    for ep in endpoints.iter().filter(|ep| is_server(&ep.server)) {
+        let Ok(parsed_url) = ep.endpoint_url.as_ref().parse() else {
+            notes.push(BackendMsg::InvalidDiscoveredUaUrl);
+            continue;
         };
-        if let Some(app) = target {
-            app.endpoints.extend(endpoint_infos.clone());
-        } else {
-            servers.push(UaServerInfo {
-                application_name: if discovery_uri.is_empty() {
-                    url.to_string()
-                } else {
-                    discovery_uri.clone()
-                },
-                application_uri: discovery_uri.clone(),
-                endpoints: endpoint_infos.clone(),
-            });
-        }
+        merge_server_info(
+            &mut servers,
+            UaServerInfo {
+                application_name: ep.server.application_name.text.to_string(),
+                application_uri: ep.server.application_uri.to_string(),
+                endpoints: vec![UaEndpointInfo {
+                    url: parsed_url,
+                    security_policy: crate::bff::model::AdvertisedPolicy::from_wire(
+                        ep.security_policy_uri.as_ref(),
+                    ),
+                    security_mode: super::security::advertised_mode(ep.security_mode),
+                }],
+            },
+        );
     }
 
-    // The server that answered at `url` is always reachable there, even when
-    // it advertised no DiscoveryUrls and GetEndpoints failed.
-    if let (Ok(parsed_url), Some(answering)) = (
-        url.parse(),
-        servers.iter_mut().find(|s| {
-            s.endpoints.is_empty()
-                && (discovery_uri.is_empty() || s.application_uri == discovery_uri)
-        }),
-    ) {
-        answering.endpoints.push(UaEndpointInfo {
+    // Only an unambiguous direct response can borrow the address we queried.
+    // In particular, never attach the LDS address to a registration without URLs.
+    if !via_lds
+        && endpoints.is_empty()
+        && descriptions.len() == 1
+        && let [server] = servers.as_mut_slice()
+        && server.endpoints.is_empty()
+        && let Ok(parsed_url) = url.parse()
+    {
+        server.endpoints.push(UaEndpointInfo {
             url: parsed_url,
             security_policy: crate::bff::model::AdvertisedPolicy::Unspecified,
             security_mode: crate::bff::model::AdvertisedMode::Unspecified,
         });
     }
 
-    Ok(servers)
+    DiscoveryReply { servers, via_lds }
 }
 
 /// Discovers OPC UA servers advertised via LDS (`FindServersOnNetwork`) and
@@ -568,7 +575,7 @@ where
                 if let Some(port) = loopback_port {
                     loopback_answered.insert(port);
                 }
-                for record in &records {
+                for record in network_servers(&records) {
                     if invalid_discovery_record(record) {
                         notes.push(BackendMsg::InvalidDiscoveredUaUrl);
                     }
@@ -666,12 +673,29 @@ async fn verify_mdns_services(
             .await;
             notes.extend(direct_notes);
             match result {
-                Ok(Ok(servers)) if !servers.is_empty() => {
+                Ok(Ok(reply)) if reply.via_lds => {
+                    // The verified mDNS URL belongs to discovery. Forward the
+                    // registrations separately, using only their own addresses.
+                    for server in reply.servers {
+                        let mut urls = Vec::new();
+                        for ep in server.endpoints {
+                            push_unique(&mut urls, ep.url);
+                        }
+                        merge_network_info(
+                            &mut verified,
+                            UaNetworkInfo {
+                                application_name: server.application_name,
+                                application_uri: server.application_uri,
+                                discovery_urls: urls,
+                            },
+                        );
+                    }
+                    break;
+                }
+                Ok(Ok(DiscoveryReply { servers, .. })) if !servers.is_empty() => {
                     responded = true;
-                    // The URL may belong to an LDS that also lists other
-                    // servers: take only the entry for THIS mDNS service
-                    // (by URI, else the one reachable at the URL, else the
-                    // first) instead of folding every server into one row.
+                    // A normal server may advertise several paths. Prefer the
+                    // URI in the mDNS record, then the matching URL.
                     let wanted_uri = application_uri.trim().to_ascii_lowercase();
                     let index = servers
                         .iter()
@@ -865,6 +889,91 @@ mod tests {
 
     const IP: &str = "opc.tcp://127.0.0.1:4840";
     const NAME: &str = "opc.tcp://localhost:4840";
+
+    #[test]
+    fn only_a_standalone_lds_capability_excludes_a_network_record() {
+        let mut lds = record(1, "service", "opc.tcp://host:4999");
+        lds.server_capabilities = Some(vec!["LDS".into()]);
+        let mut data = record(2, "service", "opc.tcp://host:4999/data");
+        data.server_capabilities = Some(vec!["DA".into()]);
+        let unknown = record(3, "service", "opc.tcp://host:4999/unknown");
+        let (search, _) = poll(&[IP], vec![Ok(vec![lds, data, unknown])]);
+        let urls: Vec<_> = search
+            .found
+            .iter()
+            .flat_map(|server| &server.discovery_urls)
+            .map(|url| url.as_str())
+            .collect();
+        assert_eq!(
+            urls,
+            ["opc.tcp://host:4999/data", "opc.tcp://host:4999/unknown"]
+        );
+    }
+
+    fn application(uri: &str, kind: ApplicationType, url: Option<&str>) -> ApplicationDescription {
+        ApplicationDescription {
+            application_uri: uri.into(),
+            application_type: kind,
+            discovery_urls: url.map(|url| vec![url.into()]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn lds_discovery_never_offers_its_own_endpoint_or_lends_it_to_a_registration() {
+        let lds = application("urn:lds", ApplicationType::DiscoveryServer, Some(IP));
+        let data = application(
+            "urn:plant",
+            ApplicationType::ClientAndServer,
+            Some("opc.tcp://host/data"),
+        );
+        let missing = application("urn:missing", ApplicationType::Server, None);
+        let ep = EndpointDescription {
+            endpoint_url: IP.into(),
+            server: lds.clone(),
+            ..Default::default()
+        };
+        let descriptions = [lds, data, missing];
+        for endpoints in [vec![ep], vec![]] {
+            let reply = discovery_reply(IP, &descriptions, &endpoints, &mut Vec::new());
+            assert!(reply.via_lds);
+            assert_eq!(reply.servers.len(), 2);
+            assert_eq!(reply.servers[0].application_uri, "urn:plant");
+            assert_eq!(
+                reply.servers[0].endpoints[0].url.as_str(),
+                "opc.tcp://host/data"
+            );
+            assert_eq!(reply.servers[1].application_uri, "urn:missing");
+            assert!(reply.servers[1].endpoints.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_single_direct_application_without_urls_can_use_the_address_that_answered() {
+        let data = application("urn:plant", ApplicationType::Server, None);
+        let reply = discovery_reply(IP, &[data], &[], &mut Vec::new());
+        assert!(!reply.via_lds);
+        assert_eq!(reply.servers[0].endpoints[0].url.as_str(), IP);
+    }
+
+    #[test]
+    fn endpoint_details_supersede_the_bare_discovery_url_for_the_same_application() {
+        let data = application("urn:plant", ApplicationType::Server, Some(IP));
+        let ep = EndpointDescription {
+            endpoint_url: IP.into(),
+            server: data.clone(),
+            security_policy_uri: "http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256".into(),
+            security_mode: opcua::types::MessageSecurityMode::SignAndEncrypt,
+            ..Default::default()
+        };
+        let reply = discovery_reply(IP, &[data], &[ep], &mut Vec::new());
+        assert_eq!(reply.servers.len(), 1);
+        assert_eq!(reply.servers[0].endpoints.len(), 1);
+        assert_eq!(
+            reply.servers[0].endpoints[0].security_mode.known(),
+            Some(crate::bff::model::UaSecurityMode::SignAndEncrypt)
+        );
+    }
 
     #[test]
     fn loopback_spellings_are_recognised() {

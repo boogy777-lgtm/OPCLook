@@ -6,7 +6,7 @@ use super::da_clsid::{ClsidLookup, DiscoveredClsids, is_local_host, resolve_clsi
 use super::da_router::{DaHost, SESSION_JOIN_BUDGET, run_router};
 use super::model::*;
 use crate::constants::{BROWSE_MAX_REFERENCES_PER_NODE, MAX_BROWSE_NODES};
-use opc_classic_types::{ComObject, Guid};
+use opc_classic_types::{ComObject, Error as ClassicError, ErrorCode, Guid};
 use opc_classic_utils::{ComApartment, OwnedPwstr, WideCString};
 use opc_comn_bindings::client::ServerListClient;
 use opc_da_abi::{
@@ -87,10 +87,20 @@ fn server_list(host: &str) -> Result<ServerListClient, BackendMsg> {
         host: host.into(),
         cause: Box::new(error),
     })?;
-    ServerListClient::from_object(&object).map_err(|e| BackendMsg::DaServerListHostUnavailable {
-        host: host.into(),
-        detail: e.to_string(),
-    })
+    ServerListClient::from_object(&object).map_err(|error| server_list_error(host, &error))
+}
+
+fn server_list_error(host: &str, error: &ClassicError) -> BackendMsg {
+    match error.code() {
+        ErrorCode::CLASS_NOT_REGISTERED => BackendMsg::DaServerListClassNotRegistered {
+            host: host.into(),
+            hresult: error.code().raw(),
+        },
+        _ => BackendMsg::DaServerListHostUnavailable {
+            host: host.into(),
+            detail: error.to_string(),
+        },
+    }
 }
 
 #[derive(Default)]
@@ -444,5 +454,30 @@ pub(crate) fn spawn(events: Sender<Event>) -> super::WorkerHandle {
     match join {
         Ok(join) => super::WorkerHandle::new(tx, join, done_rx),
         Err(_) => super::WorkerHandle::closed(done_rx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_list_diagnosis_uses_the_native_code_and_preserves_other_errors() {
+        let code = ErrorCode::CLASS_NOT_REGISTERED;
+        assert_eq!(
+            server_list_error("", &ClassicError::from_code(code)),
+            BackendMsg::DaServerListClassNotRegistered {
+                host: String::new(),
+                hresult: code.raw(),
+            }
+        );
+        let other = ClassicError::from_code(ErrorCode::NO_INTERFACE).with_message(code.to_string());
+        assert_eq!(
+            server_list_error("remote", &other),
+            BackendMsg::DaServerListHostUnavailable {
+                host: "remote".into(),
+                detail: other.to_string(),
+            }
+        );
     }
 }
