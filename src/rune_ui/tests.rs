@@ -67,6 +67,234 @@ fn disconnect_requires_confirmation_and_cancelling_preserves_the_session() {
     assert_eq!(rt.state.active().unwrap().state, SessionState::Connected);
 }
 
+fn show_ua_results(app: &mut App, url: &str) {
+    use crate::app::UaSearch;
+    use crate::bff::model::{
+        AdvertisedMode, AdvertisedPolicy, EventKind, Owner, UaEndpointInfo, UaSecurityMode,
+        UaSecurityPolicy, UaServerInfo,
+    };
+    app.record_dispatches_for_test();
+    app.dialogs.connect.ua_search_host = "localhost".to_owned();
+    app.search_ua_servers();
+    let UaSearch::SingleHost { request } = app.dialogs.connect.ua_search else {
+        panic!("host discovery");
+    };
+    let endpoint = |policy, mode| UaEndpointInfo {
+        url: url.parse().unwrap(),
+        security_policy: AdvertisedPolicy::Known(policy),
+        security_mode: AdvertisedMode::Known(mode),
+    };
+    app.on_event_for_test_with_request(
+        Owner::Discovery,
+        request,
+        EventKind::UaServersFound {
+            host: "localhost".into(),
+            port: 4840,
+            servers: vec![UaServerInfo {
+                application_name: "Long application name for the discovery fixture".into(),
+                application_uri: "urn:fixture".into(),
+                endpoints: vec![
+                    endpoint(UaSecurityPolicy::None, UaSecurityMode::None),
+                    endpoint(
+                        UaSecurityPolicy::Basic256Sha256,
+                        UaSecurityMode::SignAndEncrypt,
+                    ),
+                ],
+            }],
+        },
+    );
+    app.dialogs.connect.ua_search_host.clear();
+}
+
+#[test]
+fn discovery_selects_a_security_variant_and_shows_only_its_url() {
+    use crate::bff::model::{UaSecurityMode, UaSecurityPolicy};
+    use rune::rune_json::Value as Node;
+    fn find<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
+        if node["key"] == key {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(|child| find(child, key))
+    }
+
+    let url = "opc.tcp://server.invalid:4840/plant";
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    show_ua_results(&mut app, url);
+    let mut rt = desktop(app, WINDOW);
+    rt.click("ua-found-trigger");
+    rt.frame(0.);
+    let menu = rt.accessibility_json();
+    let options = rt.find_all_by_role("option", url);
+    assert_eq!(options.len(), 2);
+    let first = find(&menu, options[0].key.as_deref().unwrap()).unwrap();
+    let second = find(&menu, options[1].key.as_deref().unwrap()).unwrap();
+    assert_eq!(first["name"].as_str(), Some(url));
+    assert_ne!(
+        first["description"], second["description"],
+        "{first:?} {second:?}"
+    );
+    rt.click(options[1].key.as_deref().unwrap());
+    rt.frame(0.);
+    let tree = rt.accessibility_json();
+    let field = find(&tree, "ua-found-trigger").unwrap();
+    assert_eq!(field["value"].as_str(), Some(url));
+    let d = &rt.state.app.dialogs.connect;
+    assert_eq!(d.ua_url, url);
+    assert_eq!(d.ua_security_policy, UaSecurityPolicy::Basic256Sha256);
+    assert_eq!(d.ua_security_mode, UaSecurityMode::SignAndEncrypt);
+    assert_eq!(d.error, None);
+}
+
+fn begin_scan(app: &mut App) {
+    use crate::app::UaSearch;
+    use crate::bff::model::ScanId;
+    app.record_dispatches_for_test();
+    let d = &mut app.dialogs.connect;
+    d.ua_search = UaSearch::Subnet {
+        scan_id: ScanId::new(1).unwrap(),
+    };
+    d.ua_scan_total = 254;
+    d.ua_scan_checked = 12;
+}
+
+fn show_scan_hit(app: &mut App, url: &str, name: &str) {
+    use crate::bff::model::{
+        AdvertisedMode, AdvertisedPolicy, EventKind, UaEndpointInfo, UaSecurityMode,
+        UaSecurityPolicy, UaServerInfo,
+    };
+    let scan_id = app.dialogs.connect.ua_search.scan_id().unwrap();
+    app.on_event_for_test(EventKind::UaScanFound {
+        scan_id,
+        servers: vec![UaServerInfo {
+            application_name: name.into(),
+            application_uri: format!("urn:fixture:{name}"),
+            endpoints: vec![UaEndpointInfo {
+                url: url.parse().unwrap(),
+                security_policy: AdvertisedPolicy::Known(UaSecurityPolicy::None),
+                security_mode: AdvertisedMode::Known(UaSecurityMode::None),
+            }],
+        }],
+    });
+    app.dialogs.connect.ua_scan_found = app.dialogs.connect.ua_search_results().len();
+}
+
+#[test]
+fn ua_results_start_empty_and_a_partial_hit_can_connect_before_scan_finishes() {
+    use crate::bff::model::{CommandKind, UaSecurityMode, UaSecurityPolicy};
+    let mut app = App::new_test();
+    app.settings.set_lang(Lang::Ru);
+    let stale = "opc.tcp://previous.invalid:4840";
+    app.settings.recent_endpoints.push(EndpointSpec::ua(stale));
+    app.open_connect_dialog();
+    let mut rt = desktop(app, MIN_WINDOW);
+    assert!(rt.find("recent-endpoint-trigger").is_none());
+    assert!(
+        rt.find_by_role("combobox", tr(Lang::Ru, Tr::FoundServers))
+            .unwrap()
+            .disabled
+    );
+    assert!(
+        rt.find_by_role("button", tr(Lang::Ru, Tr::Connect))
+            .unwrap()
+            .disabled
+    );
+    assert!(rt.state.app.dialogs.connect.ua_url.is_empty());
+    assert!(!format!("{:?}", rt.accessibility_json()).contains(stale));
+
+    begin_scan(&mut rt.state.app);
+    rt.invalidate();
+    rt.frame(0.);
+    assert!(rt.find("ua-found-loading").is_some());
+    assert!(rt.find("ua-found-trigger").is_none());
+    let url = "opc.tcp://127.0.0.1:4840/Plant";
+    show_scan_hit(&mut rt.state.app, url, "Controller");
+    rt.invalidate();
+    rt.frame(0.);
+    assert!(rt.find("ua-found-loading").is_none());
+    assert!(rt.state.app.dialogs.connect.ua_url.is_empty());
+    rt.click("ua-found-trigger");
+    show_scan_hit(
+        &mut rt.state.app,
+        "opc.tcp://127.0.0.1:4850/Other",
+        "Second",
+    );
+    rt.invalidate();
+    rt.frame(0.);
+    assert!(
+        rt.find_by_role("option", "opc.tcp://127.0.0.1:4850/Other")
+            .is_ok()
+    );
+    rt.click_by_role("option", url);
+    let d = &rt.state.app.dialogs.connect;
+    assert_eq!(d.ua_url, url);
+    assert_eq!(d.ua_security_policy, UaSecurityPolicy::None);
+    assert_eq!(d.ua_security_mode, UaSecurityMode::None);
+    assert!(d.ua_search.busy());
+    rt.click_by_role("button", tr(Lang::Ru, Tr::Connect));
+    let commands = rt.state.app.dispatched_for_test();
+    let mut iter = commands.iter().map(|cmd| &cmd.kind);
+    assert!(iter.any(|cmd| matches!(cmd, CommandKind::CancelUaScan { .. })));
+    assert!(
+        iter.any(|cmd| matches!(cmd, CommandKind::Connect { endpoint }
+        if endpoint.address == url && endpoint.ua_security_mode == UaSecurityMode::None
+        && endpoint.ua_security_policy == UaSecurityPolicy::None))
+    );
+}
+
+#[test]
+fn long_ua_rows_wrap_without_losing_the_distinguishing_suffix() {
+    let url = format!(
+        "opc.tcp://controller.invalid:4840/{}/A",
+        "ProcessLine".repeat(12)
+    );
+    let other = format!("{url}B");
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    begin_scan(&mut app);
+    show_scan_hit(&mut app, &url, &"Длинное имя контроллера ".repeat(6));
+    show_scan_hit(&mut app, &other, "Other");
+    let mut rt = desktop(app, MIN_WINDOW);
+    rt.click("ua-found-trigger");
+    let first = rt.find_by_role("option", &url).unwrap();
+    let second = rt.find_by_role("option", &other).unwrap();
+    assert!(
+        first.rect[3] > 60.0 && first.rect[2] > 500.0,
+        "{:?}",
+        first.rect
+    );
+    assert!(second.rect[1] >= first.rect[1] + first.rect[3] - 1.0);
+    rt.click_by_role("option", &other);
+    assert_eq!(rt.state.app.dialogs.connect.ua_url, other);
+    rt.click("ua-found-trigger");
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(0.);
+    assert!(rt.state.app.dialogs.connect.open);
+    assert!(rt.find("ua-found-content").is_none());
+}
+
+#[test]
+fn initial_ua_tab_does_not_dispatch_da_until_the_user_opens_da() {
+    let mut app = App::new_test();
+    app.settings.set_lang(Lang::Ru);
+    app.record_dispatches_for_test();
+    let mut rt = desktop(app, WINDOW);
+    rt.click("action-Connect");
+    rt.frame(0.);
+    assert!(!rt.state.app.dialogs.connect.da_pending);
+    rt.click_by_role("button", tr(Lang::Ru, Tr::DaTab));
+    rt.frame(0.);
+    assert!(rt.state.app.dialogs.connect.da_pending);
+    rt.click_by_role("button", tr(Lang::Ru, Tr::UaTab));
+    assert_eq!(
+        rt.state.app.dialogs.connect.pane,
+        crate::app::ConnectPane::Ua
+    );
+}
+
 /// Export the actual Rune views against an isolated, in-memory test session.
 /// The .invalid endpoint is only a display label. No network request is made.
 #[test]
@@ -84,6 +312,9 @@ fn render_desktop_gallery() {
     let (width, height) = (1440u32, 900u32);
     let render = |app: App, file: &str| {
         let mut rt = desktop(app, (width as f32, height as f32));
+        if file == "OPCLook-Discovery.png" {
+            rt.click("ua-found-trigger");
+        }
         for _ in 0..30 {
             rt.frame(1. / 60.);
         }
@@ -213,14 +444,201 @@ fn render_desktop_gallery() {
         app.select_only(1);
         app
     };
+    for (name, theme) in [
+        ("OPCLook-About.png", Theme::Light),
+        ("OPCLook-Update.png", Theme::Dark),
+    ] {
+        use crate::updates::{Package, Status, fixture};
+        let mut app = demo(theme);
+        app.dialogs.about.open = true;
+        let mut release = fixture(Package::Setup);
+        release.size = 15_744_530;
+        app.dialogs.about.updates.status = if theme == Theme::Light {
+            Status::Available(release)
+        } else {
+            app.settings.check_updates_on_start = true;
+            Status::Downloading {
+                release,
+                done: 9_750_000,
+            }
+        };
+        render(app, name);
+    }
     render(demo(Theme::Dark), "OPCLook-Monitor.png");
     let mut connect = demo(Theme::Light);
     connect.open_connect_dialog();
     connect.dialogs.connect.pane = ConnectPane::Ua;
+    show_ua_results(&mut connect, url);
     connect.dialogs.connect.ua_url = url.to_string();
+    connect.dialogs.connect.ua_security_policy =
+        crate::bff::model::UaSecurityPolicy::Basic256Sha256;
+    connect.dialogs.connect.ua_security_mode = crate::bff::model::UaSecurityMode::SignAndEncrypt;
     render(connect, "OPCLook-Connect.png");
+    for (file, theme) in [
+        ("OPCLook-Searching.png", Theme::Dark),
+        ("OPCLook-Discovery.png", Theme::Light),
+    ] {
+        let mut app = App::new_test();
+        app.settings.set_lang(Lang::Ru);
+        app.settings.view.options.theme = theme;
+        app.open_connect_dialog();
+        begin_scan(&mut app);
+        if theme == Theme::Light {
+            show_scan_hit(
+                &mut app,
+                "opc.tcp://192.0.2.14:4840/UA/Line-01/WaterTreatment/Controllers/PumpStation/ControlRoom/OPC-UA",
+                "Насосная станция · Контроллер основного технологического оборудования первой линии водоподготовки",
+            );
+            show_scan_hit(
+                &mut app,
+                "opc.tcp://192.0.2.21:4840/UA/Line-02",
+                "Насосная станция · Линия 2",
+            );
+        }
+        render(app, file);
+    }
     let mut settings = demo(Theme::Dark);
     settings.open_options_dialog();
     render(settings, "OPCLook-Settings.png");
     render(demo(Theme::Light), "OPCLook-Light.png");
+}
+
+#[test]
+fn about_defaults_to_offline_and_persists_opt_in_without_starting_a_download() {
+    use crate::updates::{PROJECT, RELEASES, Status};
+    let mut app = App::new_test();
+    app.settings.set_lang(Lang::Ru);
+    let mut rt = desktop(app, MIN_WINDOW);
+    rt.click("action-About");
+    rt.frame(0.);
+    assert!(rt.state.app.dialogs.about.open);
+    assert!(!rt.state.app.settings.check_updates_on_start);
+    assert!(matches!(
+        rt.state.app.dialogs.about.updates.status,
+        Status::Idle
+    ));
+    rt.click("update-auto");
+    rt.frame(0.);
+    assert!(rt.state.app.settings.check_updates_on_start);
+    assert!(
+        crate::settings::Settings::load()
+            .settings
+            .check_updates_on_start
+    );
+    assert!(matches!(
+        rt.state.app.dialogs.about.updates.status,
+        Status::Idle
+    ));
+    rt.click("about-project");
+    rt.frame(0.);
+    rt.click("about-releases");
+    rt.frame(0.);
+    assert_eq!(rt.take_url_requests(), vec![PROJECT, RELEASES]);
+    rt.click("about-details");
+    rt.state.sync();
+    rt.frame(0.);
+    assert!(rt.state.app.dialogs.about.diagnostics);
+    assert!(rt.state.app.dialogs.about.certificate_subject.is_some());
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(0.);
+    assert!(!rt.state.app.dialogs.about.open);
+}
+
+#[test]
+fn about_keeps_progress_on_reopen_and_never_offers_a_second_download() {
+    use crate::updates::{Failure, Package, Status, fixture};
+    for lang in [Lang::Ru, Lang::En, Lang::Zh] {
+        let mut app = App::new_test();
+        app.settings.set_lang(lang);
+        let release = fixture(Package::Setup);
+        app.dialogs.about.updates.status = Status::Available(release.clone());
+        let mut rt = desktop(app, MIN_WINDOW);
+        rt.click("update-notice");
+        rt.frame(0.);
+        assert!(
+            !rt.find_by_role("button", tr(lang, Tr::UpdateDownload))
+                .unwrap()
+                .disabled
+        );
+        rt.state.app.dialogs.about.updates.status = Status::Downloading { release, done: 2 };
+        rt.invalidate();
+        rt.frame(0.);
+        rt.click("about-close");
+        rt.frame(0.);
+        rt.click("action-About");
+        rt.frame(0.);
+        assert!(
+            rt.find_by_role("button", tr(lang, Tr::UpdateDownload))
+                .unwrap()
+                .disabled
+        );
+        rt.state.app.dialogs.about.updates.status = Status::Failed(Failure::Integrity);
+        rt.invalidate();
+        rt.frame(0.);
+        assert!(
+            !rt.find_by_role("button", tr(lang, Tr::UpdateRetry))
+                .unwrap()
+                .disabled
+        );
+        assert!(
+            rt.find_all_by_role("button", tr(lang, Tr::UpdateInstall))
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn about_dismisses_one_version_and_retains_manual_access() {
+    use crate::updates::{Package, Status, fixture};
+    let mut app = App::new_test();
+    app.settings.set_lang(Lang::En);
+    let mut release = fixture(Package::Portable);
+    app.dialogs.about.updates.status = Status::Available(release.clone());
+    let mut rt = desktop(app, MIN_WINDOW);
+    rt.click("update-dismiss");
+    rt.frame(0.);
+    assert_eq!(
+        crate::settings::Settings::load()
+            .settings
+            .dismissed_update
+            .as_deref(),
+        Some("0.2.0")
+    );
+    assert!(panels::about::notice(&rt.state, &Kit::neutral(false)).is_none());
+    rt.click("action-About");
+    rt.frame(0.);
+    assert!(
+        rt.find_by_role("button", tr(Lang::En, Tr::UpdateDownload))
+            .is_ok()
+    );
+    rt.click("about-close");
+    rt.frame(0.);
+    release.version = "0.3.0".to_owned();
+    rt.state.app.dialogs.about.updates.status = Status::Available(release);
+    assert!(panels::about::notice(&rt.state, &Kit::neutral(false)).is_some());
+}
+
+#[test]
+fn about_reveals_a_portable_package_without_installing_or_dropping_the_session() {
+    use crate::updates::{Package, ready_for_test};
+    let mut app = App::new_test();
+    app.seed_session(SessionId::FIRST, EndpointSpec::ua("opc.tcp://demo.invalid"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("OPCLook-0.2.0-Portable-x64.zip");
+    let file = std::fs::File::create(&path).unwrap();
+    app.dialogs.about.open = true;
+    app.dialogs.about.updates.status = ready_for_test(Package::Portable, file, path.clone());
+    let mut rt = desktop(app, MIN_WINDOW);
+    assert!(
+        rt.find_all_by_role("button", tr(rt.state.app.lang(), Tr::UpdateInstall))
+            .is_empty()
+    );
+    assert!(rt.take_path_requests().is_empty());
+    rt.click("update-action");
+    rt.frame(0.);
+    let paths = rt.take_path_requests();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].path, path);
+    assert_eq!(paths[0].action, rune::PathAction::Reveal);
+    assert_eq!(rt.state.active().unwrap().state, SessionState::Connected);
 }

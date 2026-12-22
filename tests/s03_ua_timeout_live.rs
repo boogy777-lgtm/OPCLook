@@ -619,3 +619,93 @@ fn engine_gateway_timeout_quarantines_pending_readback_and_reconnects() {
     );
     eprintln!("proxy thread joined in {:?}", cleanup_started.elapsed());
 }
+
+/// Drive the same model and gateway as the desktop. Every identifier after
+/// discovery comes from the live server's replies.
+#[test]
+fn desktop_ua_discovers_connects_browses_and_reads_a_live_variable() {
+    use opclook::app::{App, RowQuality};
+    use opclook_contract::model::QualityKind;
+    fn until(app: &mut App, stage: &str, ready: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            app.poll();
+            assert!(
+                app.dialogs.connect.error.is_none(),
+                "{stage}: {:?}",
+                app.dialogs.connect.error
+            );
+            if ready(app) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{stage}: {}", app.status);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let server = Server::start();
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    app.dialogs.connect.ua_search_host = "127.0.0.1".into();
+    app.dialogs.connect.ua_search_port = server.port.to_string();
+    app.search_ua_servers();
+    until(&mut app, "discovery", |a| {
+        !a.dialogs.connect.ua_search.busy()
+    });
+    let d = &mut app.dialogs.connect;
+    let selected = d
+        .ua_discovered_endpoints
+        .iter()
+        .find(|e| {
+            e.security_policy.known() == Some(UaSecurityPolicy::None)
+                && e.security_mode.known() == Some(UaSecurityMode::None)
+        })
+        .expect("sample server advertises None");
+    d.ua_url = selected.url.as_str().to_owned();
+    // Keep both defaults, as in the dialog before a user touches either selector.
+    assert_eq!(d.ua_security_policy, UaSecurityPolicy::Auto);
+    assert_eq!(d.ua_security_mode, UaSecurityMode::Auto);
+    assert!(app.validate_ua_security());
+    let d = &app.dialogs.connect;
+    let mut endpoint = EndpointSpec::ua(&d.ua_url);
+    endpoint.ua_security_mode = d.ua_security_mode;
+    endpoint.ua_security_policy = d.ua_security_policy;
+    let mut profile = AcquisitionConfig::ua_default();
+    profile.update_mode = UpdateMode::Poll;
+    endpoint.acquisition = Some(profile);
+    assert!(app.connect_from_dialog(endpoint), "{}", app.status);
+    until(&mut app, "connect and root browse", |a| {
+        !a.dialogs.connect.open && a.sessions.first().is_some_and(|s| s.root_loaded)
+    });
+    let sid = app.active_session.unwrap();
+    for name in ["Objects", "Plant"] {
+        let branch = app.sessions[0]
+            .tree()
+            .iter()
+            .find(|t| t.node.name == name)
+            .unwrap_or_else(|| panic!("missing folder {name}"))
+            .id;
+        assert!(app.browse_item(sid, branch).is_some());
+        until(&mut app, name, |a| {
+            a.tree_item(sid, branch).is_some_and(|t| t.loaded)
+        });
+    }
+    let item = &app.sessions[0]
+        .tree()
+        .iter()
+        .find(|t| t.node.name == "A")
+        .expect("variable")
+        .node;
+    assert!(app.add_items(sid, vec![(item.node_id.clone(), item.name.clone())]));
+    until(&mut app, "Read", |a| {
+        a.rows()
+            .first()
+            .is_some_and(|r| matches!(r.quality, RowQuality::Server(_)))
+    });
+    let row = &app.rows()[0];
+    assert_eq!(row.item_id, server.node("A"));
+    assert_eq!(row.value, Value::I64(1));
+    assert_eq!(row.quality.kind(), QualityKind::Good);
+    let diagnostics = app.shutdown();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}

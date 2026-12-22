@@ -289,6 +289,14 @@ pub struct UaEndpointInfo {
     pub security_mode: AdvertisedMode,
 }
 
+impl UaEndpointInfo {
+    /// DiscoveryUrls/ServerOnNetwork supply the URL alone. Unknown or partially
+    /// specified security values still count as an advertisement.
+    pub fn is_discovery_url(&self) -> bool {
+        self.security_policy.is_unspecified() && self.security_mode.is_unspecified()
+    }
+}
+
 /// A single OPC UA server found by the discovery search.
 #[derive(Clone, Debug)]
 pub struct UaServerInfo {
@@ -304,6 +312,25 @@ pub struct UaNetworkInfo {
     pub application_name: String,
     pub application_uri: String,
     pub discovery_urls: Vec<UaUrl>,
+}
+
+/// A network registration identifies an address. Security is still unknown.
+impl From<UaNetworkInfo> for UaServerInfo {
+    fn from(record: UaNetworkInfo) -> Self {
+        Self {
+            application_name: record.application_name,
+            application_uri: record.application_uri,
+            endpoints: record
+                .discovery_urls
+                .into_iter()
+                .map(|url| UaEndpointInfo {
+                    url,
+                    security_policy: AdvertisedPolicy::Unspecified,
+                    security_mode: AdvertisedMode::Unspecified,
+                })
+                .collect(),
+        }
+    }
 }
 
 #[cfg(test)]

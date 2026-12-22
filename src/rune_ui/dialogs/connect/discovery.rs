@@ -1,6 +1,7 @@
 use super::*;
 use crate::bff::model::{UaEndpointInfo, validate_security_pair};
 use crate::constants::{DEFAULT_UA_PORT, SCAN_CONFIRM_THRESHOLD};
+use rune_kit_core::{DialogMetrics, Skeleton, Spinner, headless, popover};
 
 impl Form<'_> {
     pub(in super::super) fn da_discovery(&mut self) -> El {
@@ -101,14 +102,31 @@ impl Form<'_> {
                 |app, v| app.dialogs.connect.ua_lds_host = v,
             )
             .help(tr(lang, Tr::LdsHostTip));
+        // Match both search buttons and align their baselines with the inputs.
+        let scan = if d.ua_search.scan_id().is_some() {
+            self.action(Tr::UaScanStop, true, App::cancel_ua_subnet_scan)
+        } else {
+            self.action(Tr::SearchUaSubnet, !busy, search)
+        };
+        let search_button = |button: El| button.w(200.0).h(self.k.text_size(28.0));
         let mut body = stack()
-            .child(line().child(host.shrink()).child(port.shrink()))
-            .child(self.action(Tr::SearchUaSubnet, !busy, search))
-            .child(line().child(lds.shrink()).child(self.action(
-                Tr::SearchLdsMdns,
-                !busy,
-                App::search_ua_network,
-            )));
+            .child(
+                line()
+                    .items_end()
+                    .child(host.shrink().help(tr(lang, Tr::EmptySearchHint)))
+                    .child(port.w(92.0))
+                    .child(search_button(scan)),
+            )
+            .child(
+                line()
+                    .items_end()
+                    .child(lds.shrink())
+                    .child(search_button(self.action(
+                        Tr::SearchLdsMdns,
+                        !busy,
+                        App::search_ua_network,
+                    ))),
+            );
         if let Some(count) = d.ua_search.confirmation_count() {
             body = body
                 .child(self.note(fmt(
@@ -121,33 +139,13 @@ impl Form<'_> {
                         .child(self.action(Tr::Cancel, true, App::cancel_ua_subnet_scan))
                         .child(self.action(Tr::Yes, true, App::confirm_ua_subnet_scan)),
                 );
-        } else if d.ua_search.scan_id().is_some() {
-            let progress = if d.ua_scan_total == 0 {
-                tr(lang, Tr::SearchingUaSubnet).to_owned()
-            } else {
-                fmt(
-                    lang,
-                    Tr::UaScanProgress,
-                    &[&d.ua_scan_checked, &d.ua_scan_total, &d.ua_scan_found],
-                )
-            };
-            body = body.child(
-                line()
-                    .child(self.note(progress).shrink())
-                    .child(self.action(Tr::UaScanStop, true, App::cancel_ua_subnet_scan)),
-            );
-        } else if busy {
-            body = body.child(self.note(tr(lang, Tr::SearchingUa)));
         } else if let Some(error) = &d.ua_scan_error {
             body = body.child(self.error(error));
         }
-        if !d.ua_search_results().is_empty() {
-            body = body.child(self.endpoints());
-        }
-        body.child(self.input(
+        body.child(self.endpoints()).child(self.input(
             "ua-url",
             Tr::UrlLabel,
-            Some(Tr::HintUaUrl),
+            Some(Tr::UaManualUrl),
             |app| &app.dialogs.connect.ua_url,
             |app, v| set_ua_url(&mut app.dialogs.connect, v),
         ))
@@ -156,53 +154,244 @@ impl Form<'_> {
     fn endpoints(&mut self) -> El {
         let lang = self.lang;
         let d = &self.s.app.dialogs.connect;
-        let mut choices = Vec::new();
+        let k = self.k;
+        let busy = d.ua_search.busy() && d.ua_search.confirmation_count().is_none();
+        let mut header = line().child(
+            text(tr(lang, Tr::FoundServers))
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted),
+        );
+        if busy {
+            let progress = if d.ua_search.scan_id().is_none() {
+                tr(lang, Tr::SearchingUa).to_owned()
+            } else if d.ua_scan_total == 0 {
+                tr(lang, Tr::SearchingUaSubnet).to_owned()
+            } else {
+                fmt(
+                    lang,
+                    Tr::UaScanProgress,
+                    &[&d.ua_scan_checked, &d.ua_scan_total, &d.ua_scan_found],
+                )
+            };
+            header = header
+                .child(rune::el().grow(1.0))
+                .child(Spinner::new().size(14.0).build(k).label(progress.clone()))
+                .child(
+                    text(progress)
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .shrink(),
+                );
+        }
+        let body = col().w_full().gap(ITEM_SPACING.1).child(header);
+        if busy && d.ua_discovered_endpoints.is_empty() {
+            // Reserve exactly one field, without mounting fake select options.
+            return body.child(
+                col()
+                    .key("ua-found-loading")
+                    .w_full()
+                    .h(k.text_size(28.0))
+                    .justify_center()
+                    .fill(k.c.bg_base)
+                    .radius(k.radius.md)
+                    .px(10.0)
+                    .child(
+                        Skeleton::new()
+                            .height(7.0)
+                            .lines(2)
+                            .color(k.c.border_base)
+                            .build(k)
+                            .w_frac(0.7),
+                    ),
+            );
+        }
+
         let mut unsupported = Vec::new();
-        for server in d.ua_search_results() {
+        for server in d
+            .ua_search_results()
+            .iter()
+            .filter(|s| s.endpoints.is_empty())
+        {
             let title = if server.application_name.is_empty() {
                 &server.application_uri
             } else {
                 &server.application_name
             };
-            if server.endpoints.is_empty() {
-                unsupported.push(format!("{title} · {}", tr(lang, Tr::UaTreeNoEndpoints)));
-            }
-            for endpoint in &server.endpoints {
-                let url = endpoint.url.as_str();
-                let Some((policy, mode)) = security(endpoint) else {
-                    unsupported.push(format!(
-                        "{url} · {} · {} — {}",
-                        endpoint.security_policy,
-                        endpoint.security_mode,
-                        tr(lang, Tr::UaTreeUnsupported)
-                    ));
-                    continue;
-                };
-                let label = format!(
-                    "{title} · {url} · {} · {}",
-                    security_policy_label(lang, policy),
-                    security_mode_label(lang, mode)
-                );
-                choices.push(((url.to_owned(), policy, mode), label));
+            unsupported.push(format!("{title} · {}", tr(lang, Tr::UaTreeNoEndpoints)));
+        }
+        let mut available = false;
+        let mut selected = None;
+        let mut current_url = None;
+        for endpoint in &d.ua_discovered_endpoints {
+            if let Some(pair) = security(endpoint) {
+                available = true;
+                if endpoint.url.as_str() == d.ua_url {
+                    // A more detailed reply can replace the selected bare
+                    // address. Keep its URL visible even if Auto is still set.
+                    current_url = Some(d.ua_url.as_str());
+                    if pair == (d.ua_security_policy, d.ua_security_mode) {
+                        selected = Some(option_id(endpoint));
+                    }
+                }
+            } else {
+                unsupported.push(format!(
+                    "{} · {} · {} — {}",
+                    endpoint.url,
+                    endpoint.security_policy,
+                    endpoint.security_mode,
+                    tr(lang, Tr::UaTreeUnsupported)
+                ));
             }
         }
-        let current = (d.ua_url.clone(), d.ua_security_policy, d.ua_security_mode);
-        stack()
-            .child(self.select(
-                "ua-found",
-                Tr::FoundServers,
-                Some(&current),
-                choices,
-                |app, (url, policy, mode)| {
-                    let d = &mut app.dialogs.connect;
-                    set_ua_url(d, url);
-                    d.ua_security_policy = policy;
-                    d.ua_security_mode = mode;
-                    app.validate_ua_security();
-                },
-            ))
+        let placeholder = if available {
+            Tr::UaChooseServer
+        } else if d.ua_result_epoch == 0 {
+            Tr::UaStartSearch
+        } else {
+            Tr::ListEmptyUrl
+        };
+        let open = available && self.s.dialogs.popup == Some(FOUND);
+        // Keep Rune's field and use its headless listbox for variable-height
+        // rows. The stock one-line menu truncates long URLs at 368 points.
+        let mut field = Select::options(FOUND, std::iter::empty::<SelectOption>())
+            .appearance(SelectAppearance::Field)
+            .fill()
+            .label(tr(lang, Tr::FoundServers))
+            .placeholder(tr(lang, placeholder))
+            .disabled(!available)
+            .current(selected.as_deref())
+            .current_label(current_url)
+            .open(open)
+            .on_toggle(|s: &mut State| {
+                s.dialogs.popup = (s.dialogs.popup != Some(FOUND)).then_some(FOUND);
+            });
+        if let Some(url) = current_url {
+            field = field.help(url);
+        }
+        if open {
+            self.endpoint_menu(selected.as_deref());
+        }
+        body.child(field.build_trigger(k))
             .children(unsupported.into_iter().map(|message| self.note(message)))
     }
+
+    fn endpoint_menu(&mut self, selected: Option<&str>) {
+        let d = &self.s.app.dialogs.connect;
+        let lang = self.lang;
+        let k = self.k;
+        let mut names = HashMap::new();
+        for server in d.ua_search_results() {
+            let name = server.application_name.trim();
+            if !name.is_empty() {
+                for ep in &server.endpoints {
+                    names.entry(ep.url.identity()).or_insert(name);
+                }
+            }
+        }
+        let options = d.ua_discovered_endpoints.iter().filter_map(|ep| {
+            let (policy, mode) = security(ep)?;
+            let mut detail = match (policy, mode) {
+                (UaSecurityPolicy::Auto, UaSecurityMode::Auto) => {
+                    tr(lang, Tr::AutoLabel).to_owned()
+                }
+                (UaSecurityPolicy::None, UaSecurityMode::None) => {
+                    tr(lang, Tr::SecModeNone).to_owned()
+                }
+                _ => format!(
+                    "{} · {}",
+                    security_policy_label(lang, policy),
+                    security_mode_label(lang, mode)
+                ),
+            };
+            if let Some(name) = names.get(&ep.url.identity()) {
+                detail.push_str("  ·  ");
+                detail.push_str(name);
+            }
+            Some(SelectOption::new(option_id(ep), ep.url.as_str()).detail(detail))
+        });
+        let (font, small) = (k.ty.ui_medium, k.ty.small);
+        let (ink, muted, hover, pressed) = (k.c.text_base, k.c.text_muted, k.c.hover, k.c.pressed);
+        let radius = k.radius.md;
+        let padding = k
+            .metrics
+            .dialog
+            .unwrap_or_else(|| DialogMetrics::kit(k))
+            .padding;
+        let surface = col()
+            .w(CONNECT_WIDTH - 2.0 * padding)
+            .max_h(288.0)
+            .min_h(0.0)
+            .shrink()
+            .radius(radius)
+            .fill(k.c.layer_01);
+        headless::Select::new(FOUND)
+            .open(true)
+            .label(tr(lang, Tr::FoundServers))
+            .options(options)
+            .current(selected)
+            .surface(k.elevate(surface, &k.elevation.floating))
+            .rows_container(col().key("rows").w_full().padding(4.0).gap(2.0))
+            .render_option(move |opt| {
+                let mut row = col()
+                    .w_full()
+                    .px(10.0)
+                    .py(6.0)
+                    .gap(2.0)
+                    .radius(radius)
+                    .hover(hover)
+                    .focus_highlight(hover)
+                    .press(pressed)
+                    .child(
+                        text(opt.label)
+                            .font(font)
+                            .color(ink)
+                            .wrap_anywhere()
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        text(opt.detail.unwrap_or_default())
+                            .font(small)
+                            .color(muted)
+                            .wrap_anywhere()
+                            .a11y_hidden(),
+                    );
+                if opt.selected {
+                    row = row.fill(pressed);
+                }
+                row
+            })
+            .on_close(|s: &mut State| s.dialogs.popup = None)
+            .on_choose(|s: &mut State, id, _| {
+                s.dialogs.popup = None;
+                let d = &mut s.app.dialogs.connect;
+                // New discoveries can replace a URL-only entry with detailed
+                // variants. Never interpret a stale row index as another server.
+                if let Some(ep) = d
+                    .ua_discovered_endpoints
+                    .iter()
+                    .find(|ep| option_id(ep) == id)
+                    && let Some((policy, mode)) = security(ep)
+                {
+                    set_ua_url(d, ep.url.as_str().to_owned());
+                    d.ua_security_policy = policy;
+                    d.ua_security_mode = mode;
+                    s.app.validate_ua_security();
+                    sync(s);
+                }
+            })
+            .build_overlay_with(&mut self.popups, |rows| {
+                rune_kit_core::scroll_bar(k, "ua-found-scroll", "scroll", popover::fit_scroll(rows))
+                    .w_full()
+                    .shrink()
+                    .min_h(0.0)
+            });
+    }
+}
+
+const FOUND: &str = "ua-found";
+
+fn option_id(ep: &UaEndpointInfo) -> String {
+    format!("{}:{}:{}", ep.security_policy, ep.security_mode, ep.url)
 }
 
 fn set_da_host(d: &mut ConnectDialog, host: String) {
@@ -230,7 +419,7 @@ fn set_ua_url(d: &mut ConnectDialog, url: String) {
 fn security(endpoint: &UaEndpointInfo) -> Option<(UaSecurityPolicy, UaSecurityMode)> {
     let policy = &endpoint.security_policy;
     let mode = &endpoint.security_mode;
-    if policy.is_unspecified() && mode.is_unspecified() {
+    if endpoint.is_discovery_url() {
         // DiscoveryUrls provides only the URL. Resolve security at connect.
         return Some((UaSecurityPolicy::Auto, UaSecurityMode::Auto));
     }

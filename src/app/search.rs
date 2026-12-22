@@ -7,6 +7,7 @@ use crate::net::{NetworkLease, SubnetSpec};
 
 impl App {
     pub fn discover_da(&mut self, host: String) {
+        self.dialogs.connect.da_discovery_started = true;
         self.dialogs.connect.da_pending = true;
         self.dialogs.connect.error = None;
         let host_suffix = if host.is_empty() {
@@ -26,7 +27,7 @@ impl App {
             if d.da_auto_pending == 0 {
                 d.da_pending = false;
             }
-            d.error = Some(message.clone());
+            d.show_search_error(ConnectPane::Da, message.clone());
             self.journal.error(message);
         }
     }
@@ -80,42 +81,43 @@ impl App {
     /// A new discovery owns fresh request IDs and cannot accept old replies.
     fn begin_ua_search(&mut self) {
         let active = std::mem::replace(&mut self.dialogs.connect.ua_search, UaSearch::Idle);
-        match active {
-            UaSearch::SingleHost { request } | UaSearch::Network { request } => {
-                self.engine.discard_pending(Owner::Discovery, request)
-            }
-            UaSearch::Auto {
-                pending: AutoPending::Host(request) | AutoPending::Network(request),
-            } => self.engine.discard_pending(Owner::Discovery, request),
-            UaSearch::Auto {
-                pending: AutoPending::Both { host, network },
-            } => {
-                self.engine.discard_pending(Owner::Discovery, host);
-                self.engine.discard_pending(Owner::Discovery, network);
-            }
-            UaSearch::Subnet { scan_id } => {
-                merge_ua_scan_servers(&mut self.dialogs.connect);
-                self.send(
-                    Owner::Discovery,
-                    Protocol::OpcUa,
-                    CommandKind::CancelUaScan { scan_id },
-                );
-            }
-            UaSearch::ConfirmSubnet { .. } => self.dialogs.connect.ua_scan_error = None,
-            UaSearch::Idle => {}
+        for request in [active.host_request(), active.network_request()]
+            .into_iter()
+            .flatten()
+        {
+            self.engine.discard_pending(Owner::Discovery, request);
         }
+        if let Some(scan_id) = active.scan_id() {
+            self.send(
+                Owner::Discovery,
+                Protocol::OpcUa,
+                CommandKind::CancelUaScan { scan_id },
+            );
+        }
+        // Every source replaces the previous search. The URL and security
+        // controls belong to the user, not to the order in which replies arrive.
+        let d = &mut self.dialogs.connect;
+        d.ua_result_epoch = d.ua_result_epoch.wrapping_add(1);
+        d.ua_search_results.clear();
+        d.ua_discovered_endpoints.clear();
+        d.ua_scan_servers.clear();
+        d.ua_scan_error = None;
+        d.ua_scan_checked = 0;
+        d.ua_scan_total = 0;
+        d.ua_scan_found = 0;
+        d.error = None;
     }
 
     /// Search for OPC UA servers on the dialog's host:port fields. An empty
     /// host means "this computer + local network" -> a combined search that
     /// merges mDNS/LDS and the local UA discovery endpoints.
     pub fn search_ua_servers(&mut self) {
-        self.begin_ua_search();
         let host = self.dialogs.connect.ua_search_host.trim().to_string();
         if host.is_empty() {
             self.search_ua_all();
             return;
         }
+        self.begin_ua_search();
         let port: u16 = match self.dialogs.connect.ua_search_port.trim().parse() {
             Ok(p) if p > 0 => p,
             _ => DEFAULT_UA_PORT, // empty or invalid port -> the UA default
@@ -125,9 +127,6 @@ impl App {
                 Some(tr(self.lang(), Tr::SelectAdapterRequired).to_string());
             return;
         };
-        self.dialogs.connect.ua_search_results.clear();
-        self.dialogs.connect.ua_result_epoch = self.dialogs.connect.ua_result_epoch.wrapping_add(1);
-        self.dialogs.connect.error = None;
         self.journal
             .info_l(Tr::SearchingUaHost, &[&host, &port.to_string()]);
         match self.send(
@@ -147,20 +146,13 @@ impl App {
     /// Combined "empty host" UA search: `FindServersOnNetwork` (mDNS/LDS) plus
     /// ONE `FindServers` on this computer's loopback endpoint (`127.0.0.1` and
     /// `localhost` are the same endpoint, asking both only doubles the wait).
-    /// Partial results accumulate and are merged when all sub-searches
-    /// complete.
+    /// Each reply is merged into the visible list immediately.
     pub fn search_ua_all(&mut self) {
         self.begin_ua_search();
         let Ok(lds) = self.lds_target_from_dialog() else {
             return;
         };
         let bind = self.current_network_binding();
-        let d = &mut self.dialogs.connect;
-        d.error = None;
-        d.ua_search_results.clear();
-        d.ua_result_epoch = d.ua_result_epoch.wrapping_add(1);
-        d.ua_network_results.clear();
-        d.ua_discovered_endpoints.clear();
         let mut host = None;
         let mut network = None;
         for kind in ua_all_commands(bind, lds) {
@@ -215,33 +207,23 @@ impl App {
         Ok(Some(LdsTarget { host, port, bind }))
     }
 
-    /// Consume one correlated auto-search reply, exactly once.
-    pub(super) fn ua_auto_step_done(
-        &mut self,
-        request: RequestId,
-        update: impl FnOnce(&mut ConnectDialog),
-    ) -> bool {
-        let next = match &self.dialogs.connect.ua_search {
-            UaSearch::Auto {
-                pending: AutoPending::Both { host, network },
-            } if *host == request => Some(AutoPending::Network(*network)),
-            UaSearch::Auto {
-                pending: AutoPending::Both { host, network },
-            } if *network == request => Some(AutoPending::Host(*host)),
-            UaSearch::Auto {
-                pending: AutoPending::Host(id) | AutoPending::Network(id),
-            } if *id == request => None,
+    /// Consume one reply without waiting for the other discovery source.
+    /// The caller merges the batch only if the request belongs to this search.
+    pub(super) fn finish_ua_request(&mut self, request: RequestId, operation: Operation) -> bool {
+        let d = &mut self.dialogs.connect;
+        if !d.open {
+            return false;
+        }
+        let remaining = match operation {
+            Operation::SearchServers if d.ua_search.host_request() == Some(request) => {
+                d.ua_search.network_request().map(AutoPending::Network)
+            }
+            Operation::SearchNetwork if d.ua_search.network_request() == Some(request) => {
+                d.ua_search.host_request().map(AutoPending::Host)
+            }
             _ => return false,
         };
-        let d = &mut self.dialogs.connect;
-        update(d);
-        d.ua_search = match next {
-            Some(pending) => UaSearch::Auto { pending },
-            None => {
-                merge_ua_results(d);
-                UaSearch::Idle
-            }
-        };
+        d.ua_search = remaining.map_or(UaSearch::Idle, |pending| UaSearch::Auto { pending });
         true
     }
 
@@ -290,9 +272,13 @@ impl App {
             .ua_discovered_endpoints
             .iter()
             .filter(|endpoint| {
-                selected_url
-                    .as_ref()
-                    .is_some_and(|url| endpoint.url.same_endpoint(url))
+                // An LDS registration is not a GetEndpoints reply.
+                // With only a URL, connect will fetch and validate the actual
+                // descriptions before CreateSession.
+                !endpoint.is_discovery_url()
+                    && selected_url
+                        .as_ref()
+                        .is_some_and(|url| endpoint.url.same_endpoint(url))
             })
             .cloned()
             .collect();
@@ -338,8 +324,6 @@ impl App {
             self.dialogs.connect.error = Some(message);
             return;
         }
-        self.dialogs.connect.ua_result_epoch = self.dialogs.connect.ua_result_epoch.wrapping_add(1);
-        self.dialogs.connect.error = None;
         match &lds {
             Some(target) => {
                 let place = format!("{}:{}", target.host, target.port);
@@ -380,10 +364,6 @@ impl App {
                 let count = subnet.usable_count();
                 let d = &mut self.dialogs.connect;
                 d.ua_search = UaSearch::ConfirmSubnet { count };
-                d.ua_scan_total = 0;
-                d.ua_scan_checked = 0;
-                d.ua_scan_found = 0;
-                d.error = None;
                 d.ua_scan_error = Some(fmt(
                     lang,
                     Tr::UaScanConfirmText,
@@ -429,16 +409,7 @@ impl App {
         let local_ip = lease.local_ip();
         let d = &mut self.dialogs.connect;
         d.ua_search = UaSearch::Subnet { scan_id };
-        d.ua_scan_checked = 0;
-        d.ua_scan_total = 0;
-        d.ua_scan_found = 0;
         d.ua_scan_error = None;
-        d.ua_scan_servers.clear();
-        d.ua_search_results.clear();
-        d.ua_result_epoch = d.ua_result_epoch.wrapping_add(1);
-        d.ua_network_results.clear();
-        d.ua_discovered_endpoints.clear();
-        d.error = None;
         self.journal.info_l(Tr::SearchingUaSubnet, &[]);
         if self
             .send(
@@ -486,10 +457,10 @@ impl App {
 /// Merge the running scan's buffered servers into the dialog result list and
 /// rebuild the security combo source.
 pub(super) fn merge_ua_scan_servers(dialog: &mut ConnectDialog) {
-    for server in std::mem::take(&mut dialog.ua_scan_servers) {
-        merge_ua_server(dialog, server);
+    let servers = std::mem::take(&mut dialog.ua_scan_servers);
+    if !servers.is_empty() {
+        merge_ua_servers(dialog, servers);
     }
-    refresh_ua_combos(dialog);
 }
 
 /// Deduplicate one scan result by application URI and, when the URI is missing
@@ -518,9 +489,8 @@ fn merge_ua_server(dialog: &mut ConnectDialog, server: crate::bff::model::UaServ
                 })
         });
     }
-    match existing {
-        Some(index) => {
-            let existing = &mut dialog.ua_search_results[index];
+    match existing.and_then(|index| dialog.ua_search_results.get_mut(index)) {
+        Some(existing) => {
             if existing.application_name.trim().is_empty() {
                 existing
                     .application_name
@@ -557,7 +527,7 @@ fn same_ua_endpoint(
 /// application URI, then by endpoint URL; endpoints are unioned).
 pub(super) fn merge_ua_servers(
     dialog: &mut ConnectDialog,
-    servers: Vec<crate::bff::model::UaServerInfo>,
+    servers: impl IntoIterator<Item = crate::bff::model::UaServerInfo>,
 ) {
     for server in servers {
         merge_ua_server(dialog, server);
@@ -565,51 +535,11 @@ pub(super) fn merge_ua_servers(
     refresh_ua_combos(dialog);
 }
 
-/// Fold the mDNS/LDS network results into the (already merged) per-host
-/// results of a combined UA auto-search.
-///
-/// Network entries go through the same merge as every other source, so a
-/// server already found by a host search still gains the discovery URLs that
-/// only LDS/mDNS reported (e.g. its LAN address). An empty application URI
-/// stays empty (dedup then falls back to the URL); the display name is never
-/// stored as a URI.
-pub(super) fn merge_ua_results(dialog: &mut ConnectDialog) {
-    use crate::bff::model::UaServerInfo;
-    let mut merged: Vec<UaServerInfo> = std::mem::take(&mut dialog.ua_search_results);
-    for network in std::mem::take(&mut dialog.ua_network_results) {
-        let endpoints = network
-            .discovery_urls
-            .iter()
-            .filter(|url| !url.trim().is_empty())
-            .map(|url| crate::bff::model::UaEndpointInfo {
-                url: url.clone(),
-                security_policy: crate::bff::model::AdvertisedPolicy::Unspecified,
-                security_mode: crate::bff::model::AdvertisedMode::Unspecified,
-            })
-            .collect::<Vec<_>>();
-        if network.application_uri.trim().is_empty() && endpoints.is_empty() {
-            continue;
-        }
-        merged.push(UaServerInfo {
-            application_name: network.application_name,
-            application_uri: network.application_uri,
-            endpoints,
-        });
-    }
-    // Use the same merge mechanism as streaming scan results. This keeps
-    // (URL, security policy, security mode) alternatives intact.
-    dialog.ua_search_results.clear();
-    for server in merged {
-        merge_ua_server(dialog, server);
-    }
-    dialog.ua_network_results.clear();
-    refresh_ua_combos(dialog);
-}
-
 /// Rebuild the security-combo endpoint list from the current UA search results,
 /// deduplicated by (url, policy, mode).
 pub(super) fn refresh_ua_combos(dialog: &mut ConnectDialog) {
     let mut seen = std::collections::HashSet::new();
+    let mut detailed = std::collections::HashSet::new();
     let mut eps = Vec::new();
     for server in &dialog.ua_search_results {
         for e in &server.endpoints {
@@ -618,11 +548,17 @@ pub(super) fn refresh_ua_combos(dialog: &mut ConnectDialog) {
                 e.security_policy.clone(),
                 e.security_mode.clone(),
             );
+            if !e.is_discovery_url() {
+                detailed.insert(key.0.clone());
+            }
             if seen.insert(key) {
                 eps.push(e.clone());
             }
         }
     }
+    // A later mDNS/LDS record cannot restore Auto for an address that
+    // advertised concrete or unsupported security settings.
+    eps.retain(|e| !e.is_discovery_url() || !detailed.contains(&e.url.identity()));
     dialog.ua_discovered_endpoints = eps;
 }
 

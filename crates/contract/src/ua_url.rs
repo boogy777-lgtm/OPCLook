@@ -130,6 +130,29 @@ impl UaUrl {
         (self.path.is_empty() || self.path == "/") && self.query_fragment.is_empty()
     }
 
+    /// The same resource through an IP that answered on this port. Never
+    /// replace another literal IP or copy the discovery URL's path.
+    pub fn direct_ip_alias(&self, peer: &Self) -> Option<Self> {
+        let (HostIdentity::Dns(_), HostIdentity::Ip(ip)) =
+            (&self.host_identity, &peer.host_identity)
+        else {
+            return None;
+        };
+        if self.port != peer.port {
+            return None;
+        }
+        let address = std::net::SocketAddr::new(*ip, self.port);
+        Some(Self {
+            original: format!("opc.tcp://{address}{}{}", self.path, self.query_fragment),
+            host: ip.to_string(),
+            host_identity: HostIdentity::Ip(*ip),
+            port: self.port,
+            explicit_port: true,
+            path: self.path.clone(),
+            query_fragment: self.query_fragment.clone(),
+        })
+    }
+
     /// Return a stable, hashable identity for maps; parsing happens once.
     pub fn identity(&self) -> UaUrlIdentity {
         UaUrlIdentity {

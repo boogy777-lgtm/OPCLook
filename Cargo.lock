@@ -1443,9 +1443,12 @@ dependencies = [
  "rune",
  "rune-kit-core",
  "rune-theme-opencode",
+ "rune-update",
+ "semver",
  "serde",
  "serde_json",
  "stats_alloc",
+ "tempfile",
  "thiserror",
  "tokio",
  "winres",
@@ -2150,6 +2153,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-http"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=ee0e9ea45583597d8e8504ce4a0e848604ac501b#ee0e9ea45583597d8e8504ce4a0e848604ac501b"
+
+[[package]]
 name = "rune-image"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=ee0e9ea45583597d8e8504ce4a0e848604ac501b#ee0e9ea45583597d8e8504ce4a0e848604ac501b"
@@ -2333,6 +2341,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-sha"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=ee0e9ea45583597d8e8504ce4a0e848604ac501b#ee0e9ea45583597d8e8504ce4a0e848604ac501b"
+
+[[package]]
 name = "rune-shape"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=ee0e9ea45583597d8e8504ce4a0e848604ac501b#ee0e9ea45583597d8e8504ce4a0e848604ac501b"
@@ -2498,6 +2511,17 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=ee0e9ea45583597d8e8504ce4a0e848604ac501b#ee0e9ea45583597d8e8504ce4a0e848604ac501b"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "rune-update"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=ee0e9ea45583597d8e8504ce4a0e848604ac501b#ee0e9ea45583597d8e8504ce4a0e848604ac501b"
+dependencies = [
+ "libc",
+ "rune-http",
+ "rune-json",
+ "rune-sha",
 ]
 
 [[package]]

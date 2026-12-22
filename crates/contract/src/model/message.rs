@@ -186,6 +186,7 @@ pub enum BackendMsg {
     DaNoBrowsePath,
     UaNeedsServerUrl,
     UaUrlScheme,
+    UaEndpointAmbiguous,
     InvalidDiscoveredUaUrl,
     UaRuntimeStartFailed {
         detail: String,
@@ -255,6 +256,11 @@ pub enum BackendMsg {
     DaServerListHostUnavailable {
         host: String,
         detail: String,
+    },
+    /// OPCEnum was activated, but querying the server list failed with REGDB_E_CLASSNOTREG.
+    DaServerListClassNotRegistered {
+        host: String,
+        hresult: i32,
     },
     DaClsidResolveFailed {
         prog_id: String,

@@ -1134,30 +1134,33 @@ fn scanner_unions_endpoints_for_the_same_application_uri() {
     assert_eq!(merged.endpoints.len(), 2);
 }
 
-#[test]
-fn connect_description_reuses_advertised_user_token_policy() {
-    // CODESYS advertises the anonymous policy as "Anonymous", not the crate
-    // default "anonymous". The connect endpoint must keep the server's policy.
-    let server = EndpointDescription {
-        endpoint_url: UAString::from("opc.tcp://codesys-host:4840"),
-        security_policy_uri: UAString::from("http://opcfoundation.org/UA/SecurityPolicy#None"),
+fn anonymous_endpoint(url: &str, policy_id: &str) -> EndpointDescription {
+    EndpointDescription {
+        endpoint_url: url.into(),
+        security_policy_uri: UaSecurityPolicy::None.as_uri().unwrap().into(),
         security_mode: MessageSecurityMode::None,
         user_identity_tokens: Some(vec![UserTokenPolicy {
-            policy_id: UAString::from("Anonymous"),
+            policy_id: policy_id.into(),
             token_type: UserTokenType::Anonymous,
             ..Default::default()
         }]),
         ..Default::default()
-    };
+    }
+}
 
-    let description = super::session::endpoint_description_for(
-        std::slice::from_ref(&server),
-        "opc.tcp://127.0.0.1:4840",
-        "http://opcfoundation.org/UA/SecurityPolicy#None",
-        MessageSecurityMode::None,
-    );
+#[test]
+fn connect_description_reuses_advertised_user_token_policy() {
+    // CODESYS advertises a host name and the case-sensitive ID "Anonymous".
+    let server = anonymous_endpoint("opc.tcp://codesys-host:4840", "Anonymous");
+    let (description, _) = super::session::endpoint_description_for(
+        vec![server],
+        &"opc.tcp://127.0.0.1:4840".parse().unwrap(),
+        UaSecurityPolicy::None,
+        UaSecurityMode::None,
+        |_| panic!("unexpected discovery error"),
+    )
+    .unwrap();
 
-    // The user's URL wins, the server's token policy is reused.
     assert_eq!(
         description.endpoint_url.as_ref(),
         "opc.tcp://127.0.0.1:4840"
@@ -1169,26 +1172,103 @@ fn connect_description_reuses_advertised_user_token_policy() {
 }
 
 #[test]
-fn connect_description_falls_back_to_default_anonymous_policy() {
-    let description = super::session::endpoint_description_for(
-        &[],
-        "opc.tcp://127.0.0.1:4840",
-        "http://opcfoundation.org/UA/SecurityPolicy#None",
-        MessageSecurityMode::None,
-    );
+fn connect_description_keeps_certificate_and_tokens_of_the_selected_url() {
+    let first = anonymous_endpoint("opc.tcp://plant:4840/pump", "first");
+    let mut selected = anonymous_endpoint("opc.tcp://PLANT:4840/Pump/", "second");
+    selected.server_certificate = vec![1u8, 2, 3].into();
+    let (description, _) = super::session::endpoint_description_for(
+        vec![first, selected.clone()],
+        &"opc.tcp://plant/Pump".parse().unwrap(),
+        UaSecurityPolicy::None,
+        UaSecurityMode::None,
+        |_| panic!("unexpected discovery error"),
+    )
+    .unwrap();
 
+    assert_eq!(description.endpoint_url.as_ref(), "opc.tcp://plant/Pump");
+    assert_eq!(description.server_certificate, selected.server_certificate);
     assert_eq!(
-        description.endpoint_url.as_ref(),
-        "opc.tcp://127.0.0.1:4840"
+        description.user_identity_tokens,
+        selected.user_identity_tokens
     );
+}
+
+#[test]
+fn connect_security_cannot_borrow_none_from_another_endpoint() {
+    let plain = anonymous_endpoint("opc.tcp://plant:4840", "plain");
+    let mut secure = anonymous_endpoint("opc.tcp://plant:4841", "secure");
+    secure.security_policy_uri = UaSecurityPolicy::Basic256Sha256.as_uri().unwrap().into();
+    secure.security_mode = MessageSecurityMode::SignAndEncrypt;
+    let select = |policy, mode| {
+        super::session::endpoint_description_for(
+            vec![plain.clone(), secure.clone()],
+            &"opc.tcp://plant:4841".parse().unwrap(),
+            policy,
+            mode,
+            |_| panic!("unexpected discovery error"),
+        )
+    };
+    let (description, _) = select(UaSecurityPolicy::Auto, UaSecurityMode::Auto).unwrap();
     assert_eq!(
-        description
-            .find_policy(UserTokenType::Anonymous)
-            .expect("anonymous policy")
-            .policy_id
-            .as_ref(),
-        "anonymous"
+        description.security_mode,
+        MessageSecurityMode::SignAndEncrypt
     );
+    assert!(matches!(
+        select(UaSecurityPolicy::None, UaSecurityMode::None),
+        Err(BackendMsg::SecurityResolveFailed { .. })
+    ));
+}
+
+#[test]
+fn u17_numeric_target_matches_only_one_dns_alias_with_the_same_resource() {
+    let target = "opc.tcp://192.0.2.10:4850/Plant?line=2".parse().unwrap();
+    let other = anonymous_endpoint("opc.tcp://plc.invalid:4850/Plant?line=1", "other");
+    let selected = anonymous_endpoint("opc.tcp://plc.invalid:4850/Plant?line=2", "selected");
+    let select = |descriptions| {
+        super::session::endpoint_description_for(
+            descriptions,
+            &target,
+            UaSecurityPolicy::Auto,
+            UaSecurityMode::Auto,
+            |_| panic!("unexpected discovery error"),
+        )
+    };
+    let (matched, _) = select(vec![other, selected.clone()]).unwrap();
+    assert_eq!(matched.endpoint_url.as_ref(), target.as_str());
+    assert_eq!(matched.user_identity_tokens, selected.user_identity_tokens);
+    let ambiguous = anonymous_endpoint("opc.tcp://other.invalid:4850/Plant?line=2", "other");
+    assert!(matches!(
+        select(vec![selected, ambiguous]),
+        Err(BackendMsg::UaEndpointAmbiguous)
+    ));
+}
+
+#[test]
+fn connect_description_rejects_missing_or_ambiguous_aliases() {
+    for servers in [
+        vec![],
+        vec![
+            anonymous_endpoint("opc.tcp://machine/one", "first"),
+            anonymous_endpoint("opc.tcp://machine/two", "second"),
+        ],
+    ] {
+        let empty = servers.is_empty();
+        let result = super::session::endpoint_description_for(
+            servers,
+            &"opc.tcp://127.0.0.1".parse().unwrap(),
+            UaSecurityPolicy::None,
+            UaSecurityMode::None,
+            |_| panic!("unexpected discovery error"),
+        );
+        if empty {
+            assert!(matches!(
+                result,
+                Err(BackendMsg::SecurityResolveFailed { .. })
+            ));
+        } else {
+            assert!(matches!(result, Err(BackendMsg::UaEndpointAmbiguous)));
+        }
+    }
 }
 
 #[test]

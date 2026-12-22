@@ -24,6 +24,7 @@ use super::scanner::{ScanRegistry, abort_all_scans, cancel_scan, start_scan_task
 use super::session::{UaSession, connect};
 use crate::bff::model::{
     BackendMsg, Command, CommandKind, EndpointSpec, Event, EventKind, Operation, Owner, SessionId,
+    UaNetworkInfo, UaServerInfo,
 };
 use crate::constants::{UA_HOST_RUNTIME_THREADS, UA_SESSION_BACKLOG_LIMIT};
 use std::collections::{HashMap, VecDeque};
@@ -192,6 +193,20 @@ impl Host {
             );
             return;
         }
+        let publish = move |tx: &Sender<Event>, servers: Vec<UaServerInfo>| {
+            if let Some(request) = request_id
+                && !servers.is_empty()
+            {
+                send(
+                    tx,
+                    Event {
+                        origin: crate::bff::model::Origin::Unsolicited,
+                        owner,
+                        kind: EventKind::UaDiscoveryProgress { request, servers },
+                    },
+                );
+            }
+        };
         match command.kind {
             CommandKind::Discover { .. } => send_error(
                 &self.event_tx,
@@ -203,7 +218,15 @@ impl Host {
             CommandKind::SearchUaServers { host, port, bind } => {
                 let tx = self.event_tx.clone();
                 self.tasks.spawn(async move {
-                    match search_servers(&host, port, bind.as_ref()).await {
+                    let progress = |batch: &[UaServerInfo]| {
+                        let found = batch
+                            .iter()
+                            .filter(|s| !s.endpoints.is_empty())
+                            .cloned()
+                            .collect();
+                        publish(&tx, found);
+                    };
+                    match search_servers(&host, port, bind.as_ref(), progress).await {
                         Ok(searched) => {
                             send_notes(&tx, owner, searched.notes);
                             send(
@@ -228,7 +251,16 @@ impl Host {
             CommandKind::SearchUaNetwork { bind, lds } => {
                 let tx = self.event_tx.clone();
                 self.tasks.spawn(async move {
-                    match search_network_servers(bind.as_ref(), lds.as_ref()).await {
+                    let progress = |batch: &[UaNetworkInfo]| {
+                        let found = batch
+                            .iter()
+                            .filter(|s| !s.discovery_urls.is_empty())
+                            .cloned()
+                            .map(Into::into)
+                            .collect();
+                        publish(&tx, found);
+                    };
+                    match search_network_servers(bind.as_ref(), lds.as_ref(), progress).await {
                         Ok(searched) => {
                             send_notes(&tx, owner, searched.notes);
                             send(

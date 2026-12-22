@@ -436,6 +436,9 @@ translation_keys! {
     UaTab,
     DaServersList,
     FoundServers,
+    UaStartSearch,
+    UaChooseServer,
+    UaManualUrl,
     PollingServers,
     ListEmptyManual,
     SearchingUa,
@@ -570,6 +573,41 @@ translation_keys! {
 
     // ---- About dialog ----
     AboutTitle,
+    AboutVersion,
+    AboutRepository,
+    AboutReleases,
+    AboutDetails,
+    AboutInstaller,
+    AboutPortable,
+    AboutStandalone,
+    UpdateGroup,
+    UpdateAuto,
+    UpdateAutoHint,
+    UpdateIdle,
+    UpdateChecking,
+    UpdateLatest,
+    UpdateAvailable,
+    UpdateNotice,
+    UpdateHide,
+    UpdateDownload,
+    UpdateCheck,
+    UpdateRetry,
+    UpdateLoading,
+    UpdateVerifying,
+    UpdateSize,
+    UpdateReady,
+    UpdateInstall,
+    UpdateSessions,
+    UpdateShow,
+    UpdateFailure,
+    UpdateNetworkError,
+    UpdateHttpError,
+    UpdateMetadataError,
+    UpdateIntegrityError,
+    UpdateFileError,
+    UpdateTaskError,
+    UpdateLaunchError,
+    UpdateOpenError,
     TestOpcClient,
     DesktopStack,
     OriginalProto,
@@ -1274,25 +1312,28 @@ fn ru(key: Tr) -> &'static str {
         SearchingUaNetwork => "Поиск OPC UA серверов в сети (mDNS/LDS)...",
 
         // ---- Connect dialog ----
-        ConnectToServer => "Подключение к OPC серверу",
+        ConnectToServer => "Подключение к OPC-серверу",
         DaTab => "OPC DA (COM)",
         UaTab => "OPC UA",
         DaServersList => "Список OPC серверов:",
-        FoundServers => "Найденные серверы:",
+        FoundServers => "Найденные серверы",
+        UaStartSearch => "Запустите поиск или введите URL ниже",
+        UaChooseServer => "Выберите сервер",
+        UaManualUrl => "Введите адрес подключения",
         PollingServers => "Опрос OPC серверов...",
         ListEmptyManual => "Список пуст. Укажите ProgID вручную.",
         SearchingUa => "Поиск OPC UA серверов...",
         ListEmptyUrl => "Список пуст. Укажите URL вручную.",
         NetworkAddr => "Сетевой адрес:",
-        AddressLabel => "Адрес:",
+        AddressLabel => "Адрес",
         HintLocalAddr => "пусто = локальный (необязательно)",
-        PortLabel => "Порт:",
+        PortLabel => "Порт",
         SearchLan => "Поиск в локальной сети",
         Search => "Поиск",
         EmptySearchHint => "Пусто — поиск на этом компьютере и в локальной сети",
-        UaHostHint => "адрес или пусто",
-        UaPortHint => "порт (по умолчанию 4840)",
-        LdsHostLabel => "LDS-хост",
+        UaHostHint => "IP или имя узла",
+        UaPortHint => "4840",
+        LdsHostLabel => "Сервер обнаружения (LDS)",
         LdsHostHint => "необязательно, хост[:порт]",
         LdsHostTip => {
             "Сервер обнаружения (LDS), у которого «Поиск через LDS/mDNS» спрашивает список серверов. Порт по умолчанию 4840. Пусто — только этот компьютер и mDNS."
@@ -1301,15 +1342,15 @@ fn ru(key: Tr) -> &'static str {
             "LDS-хост: ожидается имя или адрес, при необходимости с портом (хост:порт)"
         }
         SearchingUaLds => "Поиск OPC UA серверов у LDS {0} (и mDNS)...",
-        UserLabel => "Пользователь:",
-        PasswordLabel => "Пароль:",
-        UrlLabel => "URL:",
+        UserLabel => "Пользователь",
+        PasswordLabel => "Пароль",
+        UrlLabel => "URL",
         HintProgId => "ProgID сервера, например Alpha.Server",
         HintUaUrl => "opc.tcp://host:4840",
         Recent => "Недавние",
         Cancel => "Отмена",
-        SecPolicyLabel => "Политика безопасности:",
-        SecModeLabel => "Режим безопасности:",
+        SecPolicyLabel => "Политика безопасности",
+        SecModeLabel => "Режим безопасности",
         AutoLabel => "Авто",
         SecPolicyNone => "Без политики",
         SecPolicyBasic128Rsa15 => "Basic128Rsa15",
@@ -1324,11 +1365,11 @@ fn ru(key: Tr) -> &'static str {
         TrustServerCertTip => {
             "Сертификат сервера принимается только на время этого подключения и не сохраняется навсегда. Срок действия сертификата, имя хоста и ApplicationUri не проверяются. Чтобы доверять серверу постоянно, импортируйте его сертификат в PKI-хранилище."
         }
-        IdentityLabel => "Идентичность:",
+        IdentityLabel => "Способ входа",
         IdentityAnonymous => "Анонимно",
         IdentityUserName => "Имя пользователя",
         IdentityCertificate => "Сертификат",
-        SessionTimeoutLabel => "Таймаут сессии (мс):",
+        SessionTimeoutLabel => "Таймаут сессии (мс)",
         SearchLdsMdns => "Поиск через LDS/mDNS",
         NetworkServersNotFound => "Серверы в сети не найдены (mDNS/LDS не отвечает)",
         CertIdentityUnsupported => {
@@ -1413,6 +1454,45 @@ fn ru(key: Tr) -> &'static str {
 
         // ---- About dialog ----
         AboutTitle => "О программе",
+        AboutVersion => "Версия {0} · Windows x64",
+        AboutRepository => "Репозиторий",
+        AboutReleases => "Все выпуски",
+        AboutDetails => "Диагностика OPC",
+        AboutInstaller => "Установщик",
+        AboutPortable => "Переносимая версия",
+        AboutStandalone => "Отдельный EXE",
+        UpdateGroup => "Обновления",
+        UpdateAuto => "Проверять при запуске",
+        UpdateAutoHint => "Только проверка версии на GitHub. Загрузка вручную.",
+        UpdateIdle => "Проверка ещё не выполнялась",
+        UpdateChecking => "Проверяем версию на GitHub…",
+        UpdateLatest => "Установлена актуальная версия",
+        UpdateAvailable => "Доступна версия {0}",
+        UpdateNotice => "Обновление {0}",
+        UpdateHide => "Скрыть до следующей версии",
+        UpdateDownload => "Скачать",
+        UpdateCheck => "Проверить",
+        UpdateRetry => "Повторить",
+        UpdateLoading => "Загружено {0} из {1} МБ",
+        UpdateVerifying => "Проверяем файл…",
+        UpdateSize => "{0} · {1} МБ",
+        UpdateReady => "Версия {0} загружена. SHA-256 совпадает.",
+        UpdateInstall => "Закрыть и установить",
+        UpdateSessions => "Перед установкой отключите все OPC-сессии и остановите переподключение.",
+        UpdateShow => "Показать файл",
+        UpdateFailure => "Не удалось обновить OPCLook",
+        UpdateNetworkError => "Не удалось связаться с GitHub. Проверьте подключение к сети.",
+        UpdateHttpError => "GitHub вернул ошибку HTTP {0}. Повторите позже.",
+        UpdateMetadataError => {
+            "Нет подходящего файла с контрольной суммой. Откройте список выпусков."
+        }
+        UpdateIntegrityError => "Размер или SHA-256 файла не совпадает. Установка заблокирована.",
+        UpdateTaskError => "Не удалось выполнить фоновую проверку. Повторите попытку.",
+        UpdateFileError => {
+            "Не удалось сохранить обновление. Проверьте доступ к папке и свободное место."
+        }
+        UpdateLaunchError => "Не удалось запустить установщик. Откройте файл вручную.",
+        UpdateOpenError => "Не удалось открыть {0}",
         TestOpcClient => "OPCLook",
         DesktopStack => "Rust + Rune",
         OriginalProto => {
@@ -2040,20 +2120,23 @@ fn en(key: Tr) -> &'static str {
         DaTab => "OPC DA (COM)",
         UaTab => "OPC UA",
         DaServersList => "OPC servers list:",
-        FoundServers => "Found servers:",
+        FoundServers => "Found servers",
+        UaStartSearch => "Start a search or enter a URL below",
+        UaChooseServer => "Select a server",
+        UaManualUrl => "Enter the connection URL",
         PollingServers => "Polling OPC servers...",
         ListEmptyManual => "The list is empty. Specify a ProgID manually.",
         SearchingUa => "Searching for OPC UA servers...",
         ListEmptyUrl => "The list is empty. Specify a URL manually.",
         NetworkAddr => "Network address:",
-        AddressLabel => "Address:",
+        AddressLabel => "Address",
         HintLocalAddr => "empty = local (optional)",
-        PortLabel => "Port:",
+        PortLabel => "Port",
         SearchLan => "Search local network",
         Search => "Search",
         EmptySearchHint => "Empty — search this computer and the local network",
-        UaHostHint => "address or empty",
-        UaPortHint => "port (defaults to 4840)",
+        UaHostHint => "IP or host name",
+        UaPortHint => "4840",
         LdsHostLabel => "LDS host",
         LdsHostHint => "optional, host[:port]",
         LdsHostTip => {
@@ -2063,15 +2146,15 @@ fn en(key: Tr) -> &'static str {
             "LDS host: expected a name or address, optionally with a port (host:port)"
         }
         SearchingUaLds => "Searching for OPC UA servers at LDS {0} (and mDNS)...",
-        UserLabel => "User:",
-        PasswordLabel => "Password:",
-        UrlLabel => "URL:",
+        UserLabel => "User",
+        PasswordLabel => "Password",
+        UrlLabel => "URL",
         HintProgId => "Server ProgID, e.g. Alpha.Server",
         HintUaUrl => "opc.tcp://host:4840",
         Recent => "Recent",
         Cancel => "Cancel",
-        SecPolicyLabel => "Security policy:",
-        SecModeLabel => "Security mode:",
+        SecPolicyLabel => "Security policy",
+        SecModeLabel => "Security mode",
         AutoLabel => "Auto",
         SecPolicyNone => "None",
         SecPolicyBasic128Rsa15 => "Basic128Rsa15",
@@ -2086,11 +2169,11 @@ fn en(key: Tr) -> &'static str {
         TrustServerCertTip => {
             "The server certificate is accepted only for the duration of this connection and is not kept permanently. The certificate's validity period, host name and ApplicationUri are not checked. To trust the server permanently, import its certificate into the PKI store."
         }
-        IdentityLabel => "Identity:",
+        IdentityLabel => "Identity",
         IdentityAnonymous => "Anonymous",
         IdentityUserName => "User name",
         IdentityCertificate => "Certificate",
-        SessionTimeoutLabel => "Session timeout (ms):",
+        SessionTimeoutLabel => "Session timeout (ms)",
         SearchLdsMdns => "Search via LDS/mDNS",
         NetworkServersNotFound => "No network servers found (mDNS/LDS not responding)",
         CertIdentityUnsupported => {
@@ -2171,6 +2254,41 @@ fn en(key: Tr) -> &'static str {
 
         // ---- About dialog ----
         AboutTitle => "About",
+        AboutVersion => "Version {0} · Windows x64",
+        AboutRepository => "Repository",
+        AboutReleases => "All releases",
+        AboutDetails => "OPC diagnostics",
+        AboutInstaller => "Installer",
+        AboutPortable => "Portable archive",
+        AboutStandalone => "Standalone EXE",
+        UpdateGroup => "Updates",
+        UpdateAuto => "Check on startup",
+        UpdateAutoHint => "Only check the version on GitHub. Downloads are manual.",
+        UpdateIdle => "Updates have not been checked yet",
+        UpdateChecking => "Checking GitHub for updates…",
+        UpdateLatest => "You’re up to date",
+        UpdateAvailable => "Version {0} is available",
+        UpdateNotice => "Update {0}",
+        UpdateHide => "Dismiss until the next release",
+        UpdateDownload => "Download",
+        UpdateCheck => "Check for updates",
+        UpdateRetry => "Retry",
+        UpdateLoading => "Downloaded {0} of {1} MB",
+        UpdateVerifying => "Verifying the file…",
+        UpdateSize => "{0} · {1} MB",
+        UpdateReady => "Version {0} downloaded. SHA-256 matches.",
+        UpdateInstall => "Close and install",
+        UpdateSessions => "Disconnect all OPC sessions and stop reconnecting before installing.",
+        UpdateShow => "Show file",
+        UpdateFailure => "Could not update OPCLook",
+        UpdateNetworkError => "Could not reach GitHub. Check your connection.",
+        UpdateHttpError => "GitHub returned HTTP {0}. Try again later.",
+        UpdateMetadataError => "No matching file with a checksum. Open the releases page.",
+        UpdateIntegrityError => "The size or SHA-256 does not match. Installation blocked.",
+        UpdateTaskError => "The background update task stopped. Try again.",
+        UpdateFileError => "Could not save the update. Check folder permissions and free space.",
+        UpdateLaunchError => "Could not launch the installer. Open the file manually.",
+        UpdateOpenError => "Could not open {0}",
         TestOpcClient => "OPCLook",
         DesktopStack => "Rust + Rune",
         OriginalProto => {
@@ -2772,20 +2890,23 @@ fn zh(key: Tr) -> &'static str {
         DaTab => "OPC DA (COM)",
         UaTab => "OPC UA",
         DaServersList => "OPC 服务器列表:",
-        FoundServers => "找到的服务器:",
+        FoundServers => "找到的服务器",
+        UaStartSearch => "开始搜索或在下方输入 URL",
+        UaChooseServer => "选择服务器",
+        UaManualUrl => "输入连接地址",
         PollingServers => "正在轮询 OPC 服务器...",
         ListEmptyManual => "列表为空。请手动指定 ProgID。",
         SearchingUa => "正在搜索 OPC UA 服务器...",
         ListEmptyUrl => "列表为空。请手动指定 URL。",
         NetworkAddr => "网络地址:",
-        AddressLabel => "地址:",
+        AddressLabel => "地址",
         HintLocalAddr => "留空 = 本地 (可选)",
-        PortLabel => "端口:",
+        PortLabel => "端口",
         SearchLan => "搜索本地网络",
         Search => "搜索",
         EmptySearchHint => "留空 — 搜索此计算机和本地网络",
-        UaHostHint => "地址或留空",
-        UaPortHint => "端口（默认 4840）",
+        UaHostHint => "IP 或主机名",
+        UaPortHint => "4840",
         LdsHostLabel => "LDS 主机",
         LdsHostHint => "可选，主机[:端口]",
         LdsHostTip => {
@@ -2793,15 +2914,15 @@ fn zh(key: Tr) -> &'static str {
         }
         LdsHostInvalid => "LDS 主机：应为名称或地址，可带端口（主机:端口）",
         SearchingUaLds => "正在向 LDS {0} 搜索 OPC UA 服务器（及 mDNS）...",
-        UserLabel => "用户:",
-        PasswordLabel => "密码:",
-        UrlLabel => "URL:",
+        UserLabel => "用户",
+        PasswordLabel => "密码",
+        UrlLabel => "URL",
         HintProgId => "服务器 ProgID，例如 Alpha.Server",
         HintUaUrl => "opc.tcp://host:4840",
         Recent => "最近使用",
         Cancel => "取消",
-        SecPolicyLabel => "安全策略:",
-        SecModeLabel => "安全模式:",
+        SecPolicyLabel => "安全策略",
+        SecModeLabel => "安全模式",
         AutoLabel => "自动",
         SecPolicyNone => "无策略",
         SecPolicyBasic128Rsa15 => "Basic128Rsa15",
@@ -2816,11 +2937,11 @@ fn zh(key: Tr) -> &'static str {
         TrustServerCertTip => {
             "仅在本次连接期间接受服务器证书，不会永久保存。不检查证书的有效期、主机名和 ApplicationUri。若要永久信任该服务器，请将其证书导入 PKI 存储。"
         }
-        IdentityLabel => "身份:",
+        IdentityLabel => "身份",
         IdentityAnonymous => "匿名",
         IdentityUserName => "用户名",
         IdentityCertificate => "证书",
-        SessionTimeoutLabel => "会话超时（毫秒）:",
+        SessionTimeoutLabel => "会话超时（毫秒）",
         SearchLdsMdns => "通过 LDS/mDNS 搜索",
         NetworkServersNotFound => "未找到网络服务器（mDNS/LDS 未响应）",
         CertIdentityUnsupported => "所选安全端点不支持证书身份验证",
@@ -2893,6 +3014,41 @@ fn zh(key: Tr) -> &'static str {
 
         // ---- About dialog ----
         AboutTitle => "关于",
+        AboutVersion => "版本 {0} · Windows x64",
+        AboutRepository => "代码仓库",
+        AboutReleases => "所有版本",
+        AboutDetails => "OPC 诊断",
+        AboutInstaller => "安装程序",
+        AboutPortable => "便携版压缩包",
+        AboutStandalone => "独立 EXE",
+        UpdateGroup => "更新",
+        UpdateAuto => "启动时检查",
+        UpdateAutoHint => "仅在 GitHub 上检查版本。请手动下载更新。",
+        UpdateIdle => "尚未检查更新",
+        UpdateChecking => "正在 GitHub 上检查更新…",
+        UpdateLatest => "已是最新版本",
+        UpdateAvailable => "版本 {0} 可用",
+        UpdateNotice => "更新 {0}",
+        UpdateHide => "在下一个版本前不再提示",
+        UpdateDownload => "下载",
+        UpdateCheck => "检查更新",
+        UpdateRetry => "重试",
+        UpdateLoading => "已下载 {0} MB，共 {1} MB",
+        UpdateVerifying => "正在验证文件…",
+        UpdateSize => "{0} · {1} MB",
+        UpdateReady => "版本 {0} 已下载。SHA-256 匹配。",
+        UpdateInstall => "关闭并安装",
+        UpdateSessions => "安装前请断开所有 OPC 会话并停止重连。",
+        UpdateShow => "显示文件",
+        UpdateFailure => "无法更新 OPCLook",
+        UpdateNetworkError => "无法连接 GitHub。请检查网络连接。",
+        UpdateHttpError => "GitHub 返回了 HTTP {0}。请稍后重试。",
+        UpdateMetadataError => "没有带校验和的匹配文件。请查看版本列表。",
+        UpdateIntegrityError => "文件大小或 SHA-256 不匹配。已阻止安装。",
+        UpdateTaskError => "后台更新任务已停止。请重试。",
+        UpdateFileError => "无法保存更新。请检查文件夹权限和可用空间。",
+        UpdateLaunchError => "无法启动安装程序。请手动打开文件。",
+        UpdateOpenError => "无法打开 {0}",
         TestOpcClient => "OPCLook",
         DesktopStack => "Rust + Rune",
         OriginalProto => {
@@ -3246,6 +3402,15 @@ pub fn write_outcome_text(lang: Lang, outcome: &opclook_contract::model::WriteOu
     result
 }
 
+fn server_host_suffix(lang: Lang, host: &str) -> String {
+    let host = host.trim();
+    if host.is_empty() {
+        String::new()
+    } else {
+        fmt(lang, Tr::ServerHostSuffix, &[&host])
+    }
+}
+
 pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
     use BackendMsg as M;
     match msg {
@@ -3554,12 +3719,15 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             "no OPC servers found",
             "未找到 OPC 服务器"
         ),
-        M::DaEmptyInterface { host } => l!(
-            lang,
-            "сервер {host} вернул пустой интерфейс",
-            "the server {host} returned an empty interface",
-            "服务器 {host} 返回了空接口"
-        ),
+        M::DaEmptyInterface { host } => {
+            let suffix = server_host_suffix(lang, host);
+            l!(
+                lang,
+                "сервер{suffix} вернул пустой интерфейс",
+                "the server{suffix} returned an empty interface",
+                "服务器{suffix} 返回了空接口"
+            )
+        }
         M::DaProgIdLookupFailed { prog_id, detail } => l!(
             lang,
             "не удалось получить идентификатор сервера \"{prog_id}\": {detail}",
@@ -3568,19 +3736,32 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
         ),
         M::DaOpcEnumUnavailable { host, cause } => {
             let detail = backend_text(lang, cause);
+            let suffix = server_host_suffix(lang, host);
             l!(
                 lang,
-                "OPCEnum на {host} недоступен: {detail}",
-                "OPCEnum on {host} is unavailable: {detail}",
-                "{host} 上的 OPCEnum 不可用：{detail}"
+                "OPCEnum{suffix} недоступен: {detail}",
+                "OPCEnum{suffix} is unavailable: {detail}",
+                "OPCEnum{suffix} 不可用：{detail}"
             )
         }
-        M::DaServerListHostUnavailable { host, detail } => l!(
-            lang,
-            "OPC Server List на {host} недоступен: {detail}",
-            "OPC Server List on {host} is unavailable: {detail}",
-            "{host} 上的 OPC Server List 不可用：{detail}"
-        ),
+        M::DaServerListHostUnavailable { host, detail } => {
+            let suffix = server_host_suffix(lang, host);
+            l!(
+                lang,
+                "Список серверов OPC DA{suffix} недоступен: {detail}",
+                "The OPC DA server list{suffix} is unavailable: {detail}",
+                "OPC DA 服务器列表{suffix} 不可用：{detail}"
+            )
+        }
+        M::DaServerListClassNotRegistered { host, hresult } => {
+            let suffix = server_host_suffix(lang, host);
+            l!(
+                lang,
+                "Поиск OPC DA{suffix} — класс COM не зарегистрирован (0x{hresult:08X}). Проверьте OPC Core Components.",
+                "OPC DA discovery{suffix} failed because a COM class is not registered (0x{hresult:08X}). Check OPC Core Components.",
+                "OPC DA 搜索{suffix} 失败，COM 类未注册 (0x{hresult:08X})。请检查 OPC Core Components。"
+            )
+        }
         M::DaClsidResolveFailed {
             prog_id,
             host,
@@ -4167,6 +4348,12 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             "could not get the security endpoints from {url}: {detail}",
             "无法从 {url} 获取安全端点：{detail}"
         ),
+        M::UaEndpointAmbiguous => l!(
+            lang,
+            "Сервер сообщил несколько URL. Выберите точный адрес из списка найденных серверов.",
+            "The server returned multiple URLs. Select the exact address from the discovery results.",
+            "服务器返回了多个 URL。请从发现结果中选择确切的地址。"
+        ),
         M::SecurityResolveFailed { detail } => fmt(lang, Tr::SecurityResolveFailed, &[detail]),
         M::UaConnected {
             url,
@@ -4473,6 +4660,7 @@ mod tests {
             (BackendMsg::DaNoBrowsePath, vec![]),
             (BackendMsg::UaNeedsServerUrl, vec![]),
             (BackendMsg::UaUrlScheme, vec![]),
+            (BackendMsg::UaEndpointAmbiguous, vec![]),
             (BackendMsg::InvalidDiscoveredUaUrl, vec![]),
             (
                 BackendMsg::UaRuntimeStartFailed {
@@ -4594,6 +4782,13 @@ mod tests {
                     detail: "§detail§".to_string(),
                 },
                 vec!["§host§", "§detail§"],
+            ),
+            (
+                BackendMsg::DaServerListClassNotRegistered {
+                    host: "§host§".into(),
+                    hresult: 0x8004_0154_u32 as i32,
+                },
+                vec!["§host§", "0x80040154", "OPC Core Components"],
             ),
             (
                 BackendMsg::DaClsidResolveFailed {
@@ -5167,6 +5362,39 @@ mod tests {
             if !passthrough {
                 let ru = backend_text(Lang::Ru, &msg);
                 assert!(has_cyrillic(&ru), "RU text of {msg:?} is not Russian: {ru}");
+            }
+        }
+    }
+
+    #[test]
+    fn local_da_discovery_errors_omit_the_host_and_keep_the_diagnostic() {
+        for lang in Lang::ALL {
+            let empty_suffix = fmt(lang, Tr::ServerHostSuffix, &[&""]);
+            for host in ["", "  "] {
+                for message in [
+                    BackendMsg::DaServerListHostUnavailable {
+                        host: host.into(),
+                        detail: "detail".into(),
+                    },
+                    BackendMsg::DaOpcEnumUnavailable {
+                        host: host.into(),
+                        cause: Box::new(BackendMsg::raw("detail")),
+                    },
+                    BackendMsg::DaServerListClassNotRegistered {
+                        host: host.into(),
+                        hresult: 0x8004_0154_u32 as i32,
+                    },
+                ] {
+                    let text = backend_text(lang, &message);
+                    assert!(!text.contains(&empty_suffix), "{lang:?}: {text}");
+                    if matches!(message, BackendMsg::DaServerListClassNotRegistered { .. }) {
+                        assert!(
+                            text.contains("0x80040154") && text.contains("OPC Core Components")
+                        );
+                    } else {
+                        assert!(text.contains("detail"));
+                    }
+                }
             }
         }
     }

@@ -287,6 +287,9 @@ impl Form<'_> {
                     set(&mut s.app, v);
                 }
             });
+        if matches!(label, Tr::SessionTimeoutLabel | Tr::AcquisitionInterval) {
+            field = field.width(None);
+        }
         if matches!(
             label,
             Tr::UpdateInterval | Tr::OpTimeoutLabel | Tr::TestIntervalLabel
@@ -311,7 +314,7 @@ impl Form<'_> {
         choices: Vec<(T, String)>,
         choose: impl Fn(&mut App, T) + 'static,
     ) -> El {
-        self.select_in(key, label, current, choices, move |s, v| {
+        self.select_in(key, label, current, None, choices, move |s, v| {
             choose(&mut s.app, v)
         })
     }
@@ -321,6 +324,7 @@ impl Form<'_> {
         key: &'static str,
         label: Tr,
         current: Option<&T>,
+        current_label: Option<&str>,
         choices: Vec<(T, String)>,
         choose: impl Fn(&mut State, T) + 'static,
     ) -> El {
@@ -345,6 +349,7 @@ impl Form<'_> {
         .placeholder(tr(self.lang, Tr::NotSelected))
         .disabled(choices.is_empty())
         .current(selected.as_deref())
+        .current_label(selected.as_ref().and(current_label))
         .open(self.s.dialogs.popup == Some(key))
         .on_toggle(move |s: &mut State| {
             s.dialogs.popup = (s.dialogs.popup != Some(key)).then_some(key)

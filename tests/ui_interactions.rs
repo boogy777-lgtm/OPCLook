@@ -497,7 +497,8 @@ fn connect_dialog_reopen_keeps_discovered_servers() {
     let mut app = App::new_test();
     app.open_connect_dialog();
 
-    // Opening starts the combined DA discovery; deliver its local result.
+    // The first visit to DA starts the combined search. Deliver its local result.
+    app.select_connect_pane(opclook::app::ConnectPane::Da);
     assert!(app.dialogs.connect.da_auto_pending > 0);
     app.on_event_for_test(EventKind::Servers {
         host: String::new(),
@@ -1058,6 +1059,7 @@ fn connect_dialog_da_auto_search_uses_combined_flag() {
     app.settings
         .recent_endpoints
         .push(EndpointSpec::da("127.0.0.1", "Alpha.Server"));
+    app.dialogs.connect.pane = opclook::app::ConnectPane::Da;
     app.open_connect_dialog();
     assert_eq!(
         app.dialogs.connect.da_pending, true,

@@ -616,8 +616,8 @@ fn da_search_preserves_host_for_duplicate_progid() {
 fn da_search_error_clears_pending_state() {
     let mut app = App::new_test();
     app.open_connect_dialog();
-    app.dialogs.connect.da_auto_pending = 1;
-    app.dialogs.connect.da_pending = true;
+    app.select_connect_pane(ConnectPane::Da);
+    assert!(app.dialogs.connect.da_pending);
     app.on_event_for_test(EventKind::Error {
         operation: Operation::Discover,
         message: BackendMsg::raw("OPCEnum unavailable"),
@@ -625,6 +625,70 @@ fn da_search_error_clears_pending_state() {
     assert_eq!(app.dialogs.connect.da_auto_pending, 0);
     assert!(!app.dialogs.connect.da_pending);
     assert!(app.dialogs.connect.error.is_some());
+}
+
+#[test]
+fn late_da_failure_finishes_once_without_overwriting_other_panes() {
+    for pane in [
+        ConnectPane::Ua,
+        ConnectPane::Network {
+            previous: Protocol::OpcDa,
+        },
+    ] {
+        let mut app = App::new_test();
+        app.record_dispatches_for_test();
+        app.open_connect_dialog();
+        assert_eq!(app.dialogs.connect.pane, ConnectPane::Ua);
+        assert!(
+            app.pending_request_ids_for_test(Owner::Discovery)
+                .is_empty()
+        );
+        app.select_connect_pane(ConnectPane::Da);
+        let requests = app.pending_request_ids_for_test(Owner::Discovery);
+        assert_eq!(requests.len(), 1);
+        app.select_connect_pane(pane);
+        app.dialogs.connect.error = Some("active pane".into());
+        app.on_event_for_test_with_request(
+            Owner::Discovery,
+            requests[0],
+            EventKind::Error {
+                operation: Operation::Discover,
+                message: BackendMsg::raw("OPCEnum unavailable"),
+            },
+        );
+        assert!(!app.dialogs.connect.da_pending);
+        assert_eq!(app.dialogs.connect.error.as_deref(), Some("active pane"));
+        app.select_connect_pane(ConnectPane::Da);
+        assert!(!app.dialogs.connect.da_pending);
+        app.select_connect_pane(ConnectPane::Ua);
+        app.close_connect_dialog();
+        app.open_connect_dialog();
+        assert!(!app.dialogs.connect.da_pending);
+    }
+}
+
+#[test]
+fn late_ua_failure_leaves_da_error_intact() {
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    app.record_dispatches_for_test();
+    app.dialogs.connect.ua_search_host = "localhost".into();
+    app.search_ua_servers();
+    let UaSearch::SingleHost { request } = app.dialogs.connect.ua_search else {
+        panic!("single search")
+    };
+    app.select_connect_pane(ConnectPane::Da);
+    app.dialogs.connect.error = Some("DA".into());
+    app.on_event_for_test_with_request(
+        Owner::Discovery,
+        request,
+        EventKind::Error {
+            operation: Operation::SearchServers,
+            message: BackendMsg::raw("UA unavailable"),
+        },
+    );
+    assert!(!app.dialogs.connect.ua_search.busy());
+    assert_eq!(app.dialogs.connect.error.as_deref(), Some("DA"));
 }
 
 #[test]
@@ -653,6 +717,24 @@ fn standalone_lds_results_become_visible() {
     assert_eq!(
         app.dialogs.connect.ua_search_results[0].application_uri,
         "urn:sim"
+    );
+    app.dialogs.connect.ua_url = "opc.tcp://127.0.0.1:4840".into();
+    assert!(
+        app.validate_ua_security(),
+        "LDS supplied only a discovery URL"
+    );
+    app.dialogs.connect.ua_security_policy = crate::bff::model::UaSecurityPolicy::Basic256Sha256;
+    app.dialogs.connect.ua_security_mode = crate::bff::model::UaSecurityMode::SignAndEncrypt;
+    assert!(app.validate_ua_security(), "defer to GetEndpoints");
+    let mut ep = app.dialogs.connect.ua_discovered_endpoints[0].clone();
+    ep.security_policy = crate::bff::model::AdvertisedPolicy::from_wire("urn:vendor#Unknown");
+    ep.security_mode = crate::bff::model::AdvertisedMode::from_wire("SignAndEncrypt");
+    app.dialogs.connect.ua_search_results[0].endpoints.push(ep);
+    super::search::refresh_ua_combos(&mut app.dialogs.connect);
+    assert_eq!(app.dialogs.connect.ua_discovered_endpoints.len(), 1);
+    assert!(
+        !app.validate_ua_security(),
+        "unknown policies cannot be ignored"
     );
 }
 
@@ -691,6 +773,135 @@ fn start_recorded_auto(app: &mut App) -> (RequestId, RequestId) {
         } => (host, network),
         ref other => panic!("expected two requests, got {other:?}"),
     }
+}
+
+#[test]
+fn fresh_ua_dialog_neither_probes_nor_lists_saved_endpoints() {
+    let saved = "opc.tcp://previous.invalid:4840";
+    let mut app = App::new_test_with_settings(Settings {
+        recent_endpoints: vec![EndpointSpec::ua(saved)],
+        last_ua_url: saved.into(),
+        ..Settings::default()
+    });
+    app.record_dispatches_for_test();
+    app.open_connect_dialog();
+    let d = &app.dialogs.connect;
+    assert!(!d.ua_search.busy());
+    assert!(d.ua_search_host.is_empty() && d.ua_url.is_empty());
+    assert!(d.ua_search_results().is_empty() && d.ua_discovered_endpoints.is_empty());
+    assert!(app.dispatched_for_test().is_empty());
+    assert_eq!(app.settings.recent_endpoints.len(), 1);
+}
+
+fn network_hit(url: &str) -> crate::bff::model::UaNetworkInfo {
+    crate::bff::model::UaNetworkInfo {
+        application_name: "Station".into(),
+        application_uri: "urn:station".into(),
+        discovery_urls: vec![url.parse().unwrap()],
+    }
+}
+
+#[test]
+fn network_progress_is_scoped_to_the_active_search_and_deduplicated() {
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    app.record_dispatches_for_test();
+    app.dialogs.connect.ua_lds_host = "127.0.0.1".into();
+    app.search_ua_network();
+    let request = app.dialogs.connect.ua_search.network_request().unwrap();
+    let url = "opc.tcp://10.1.0.5:4840/Plant";
+    let progress = |request, url: &str| EventKind::UaDiscoveryProgress {
+        request,
+        servers: vec![network_hit(url).into()],
+    };
+    app.on_event_for_test(progress(request.successor().unwrap(), url));
+    assert!(app.dialogs.connect.ua_discovered_endpoints.is_empty());
+    app.on_event_for_test(progress(request, url));
+    assert!(app.dialogs.connect.ua_search.network_searching());
+    assert_eq!(app.dialogs.connect.ua_discovered_endpoints.len(), 1);
+    assert!(app.dialogs.connect.ua_url.is_empty());
+    app.on_event_for_test_with_request(
+        Owner::Discovery,
+        request,
+        EventKind::UaNetworkFound {
+            servers: vec![network_hit(url)],
+        },
+    );
+    app.on_event_for_test(progress(request, "opc.tcp://late.invalid:4840"));
+    assert!(!app.dialogs.connect.ua_search.busy());
+    assert_eq!(app.dialogs.connect.ua_search_results.len(), 1);
+    assert_eq!(app.dialogs.connect.ua_search_results[0].endpoints.len(), 1);
+    assert_eq!(app.dialogs.connect.ua_discovered_endpoints.len(), 1);
+
+    app.dialogs.connect.ua_scan_error = Some("old scan".into());
+    app.search_ua_network();
+    let current = app.dialogs.connect.ua_search.network_request().unwrap();
+    app.on_event_for_test(progress(request, url));
+    let d = &app.dialogs.connect;
+    assert!(d.ua_scan_error.is_none());
+    assert!(d.ua_search_results.is_empty() && d.ua_discovered_endpoints.is_empty());
+    app.close_connect_dialog();
+    app.on_event_for_test(progress(current, url));
+    assert!(app.dialogs.connect.ua_discovered_endpoints.is_empty());
+}
+
+#[test]
+fn network_hits_are_selectable_while_host_reply_is_pending() {
+    use crate::bff::model::{
+        AdvertisedMode, AdvertisedPolicy, UaEndpointInfo, UaSecurityMode, UaSecurityPolicy,
+        UaServerInfo,
+    };
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    let (host, network) = start_recorded_auto(&mut app);
+    let first = "opc.tcp://10.1.0.5:4840/Plant";
+    let second = "opc.tcp://10.1.0.6:4840/Plant";
+    app.on_event_for_test(EventKind::UaDiscoveryProgress {
+        request: network,
+        servers: vec![network_hit(first).into()],
+    });
+    assert_eq!(app.dialogs.connect.ua_search.auto_pending_count(), 2);
+    assert_eq!(app.dialogs.connect.ua_discovered_endpoints.len(), 1);
+    app.dialogs.connect.ua_url = first.into();
+    app.on_event_for_test_with_request(
+        Owner::Discovery,
+        network,
+        EventKind::UaNetworkFound {
+            servers: vec![network_hit(first), network_hit(second)],
+        },
+    );
+    assert!(app.dialogs.connect.ua_search.host_searching());
+    assert!(!app.dialogs.connect.ua_search.network_searching());
+    assert_eq!(app.dialogs.connect.ua_discovered_endpoints.len(), 2);
+    app.on_event_for_test_with_request(
+        Owner::Discovery,
+        host,
+        EventKind::UaServersFound {
+            host: "127.0.0.1".into(),
+            port: 4840,
+            servers: vec![UaServerInfo {
+                application_name: "Station".into(),
+                application_uri: "urn:station".into(),
+                endpoints: vec![UaEndpointInfo {
+                    url: first.parse().unwrap(),
+                    security_policy: AdvertisedPolicy::Known(UaSecurityPolicy::None),
+                    security_mode: AdvertisedMode::Known(UaSecurityMode::None),
+                }],
+            }],
+        },
+    );
+    let d = &app.dialogs.connect;
+    assert_eq!(d.ua_search, UaSearch::Idle);
+    assert_eq!(d.ua_url, first);
+    assert_eq!(d.ua_discovered_endpoints.len(), 2);
+    assert!(
+        d.ua_discovered_endpoints
+            .iter()
+            .any(|e| e.url.as_str() == first && !e.is_discovery_url())
+    );
+    assert_eq!(d.ua_security_policy, UaSecurityPolicy::Auto);
+    assert_eq!(d.ua_security_mode, UaSecurityMode::Auto);
+    assert!(app.validate_ua_security());
 }
 
 #[test]
@@ -745,6 +956,12 @@ fn combined_ua_search_shows_a_loopback_server_once_while_running() {
             security_mode: crate::bff::model::AdvertisedMode::from_wire("None"),
         }],
     };
+    app.on_event_for_test(EventKind::UaDiscoveryProgress {
+        request: host,
+        servers: vec![server.clone()],
+    });
+    assert_eq!(app.dialogs.connect.ua_discovered_endpoints.len(), 1);
+    assert_eq!(app.dialogs.connect.ua_search.auto_pending_count(), 2);
     app.on_event_for_test_with_request(
         Owner::Discovery,
         host,

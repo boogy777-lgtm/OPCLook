@@ -59,16 +59,28 @@ impl UaSearch {
         !matches!(self, Self::Idle)
     }
     pub fn host_searching(&self) -> bool {
-        matches!(self, Self::SingleHost { .. } | Self::Auto { .. })
+        self.host_request().is_some()
     }
     pub fn network_searching(&self) -> bool {
-        matches!(
-            self,
-            Self::Network { .. }
-                | Self::Auto {
-                    pending: AutoPending::Network(_) | AutoPending::Both { .. }
-                }
-        )
+        self.network_request().is_some()
+    }
+    pub(super) fn host_request(&self) -> Option<RequestId> {
+        match self {
+            Self::SingleHost { request: host }
+            | Self::Auto {
+                pending: AutoPending::Host(host) | AutoPending::Both { host, .. },
+            } => Some(*host),
+            _ => None,
+        }
+    }
+    pub(super) fn network_request(&self) -> Option<RequestId> {
+        match self {
+            Self::Network { request: network }
+            | Self::Auto {
+                pending: AutoPending::Network(network) | AutoPending::Both { network, .. },
+            } => Some(*network),
+            _ => None,
+        }
     }
     pub fn scan_id(&self) -> Option<ScanId> {
         match self {
@@ -112,6 +124,8 @@ pub struct ConnectDialog {
     pub da_selected: Option<DaHit>,
     pub da_manual: String,
     pub da_pending: bool,
+    /// One automatic search per dialog visit, even after an empty result.
+    pub(super) da_discovery_started: bool,
     pub ua_url: String,
     pub ua_user: String,
     pub ua_password: String,
@@ -123,7 +137,7 @@ pub struct ConnectDialog {
     pub ua_lds_host: String,
     pub ua_search: UaSearch,
     pub(super) ua_search_results: Vec<crate::bff::model::UaServerInfo>,
-    /// Changes the collapse-state identity when a new search begins.
+    /// Changes once at the start of each search, independently of incoming hits.
     pub ua_result_epoch: u64,
     /// Request keyboard focus for the primary field on the next populated frame.
     pub focus_pending: bool,
@@ -139,15 +153,12 @@ pub struct ConnectDialog {
     pub ua_identity: UaIdentity,
     /// UA: requested session timeout in milliseconds (range 5000..=3600000).
     pub ua_session_timeout: u32,
-    /// OPC UA network discovery state (mDNS/LDS `FindServersOnNetwork`).
-    pub ua_network_results: Vec<crate::bff::model::UaNetworkInfo>,
     /// Last subnet scan report, retained after completion or cancellation.
     pub ua_scan_checked: usize,
     pub ua_scan_total: usize,
     pub ua_scan_found: usize,
     pub ua_scan_error: Option<String>,
-    /// Servers accumulated by the running scan, merged into
-    /// `ua_search_results` on completion or cancellation.
+    /// Incoming subnet batch, drained into `ua_search_results` on every hit.
     pub ua_scan_servers: Vec<crate::bff::model::UaServerInfo>,
     /// Outstanding sub-searches of the DA auto-discovery (local + known remote
     /// hosts). When it drops to zero the merged list is complete.
@@ -159,6 +170,13 @@ pub struct ConnectDialog {
 }
 
 impl ConnectDialog {
+    /// Off-screen replies are still journalled and release their resources.
+    pub(super) fn show_search_error(&mut self, pane: ConnectPane, message: String) {
+        if self.open && self.pane == pane && self.connecting.is_none() {
+            self.error = Some(message);
+        }
+    }
+
     pub fn ua_search_results(&self) -> &[crate::bff::model::UaServerInfo] {
         &self.ua_search_results
     }
@@ -174,12 +192,13 @@ impl Default for ConnectDialog {
             open: false,
             ua_acquisition: Some(crate::bff::model::AcquisitionConfig::ua_default()),
             da_acquisition: Some(crate::bff::model::AcquisitionConfig::da_available()),
-            pane: ConnectPane::Da,
+            pane: ConnectPane::Ua,
             da_host: String::new(),
             da_servers: Vec::new(),
             da_selected: None,
             da_manual: String::new(),
             da_pending: false,
+            da_discovery_started: false,
             ua_url: String::new(),
             ua_user: String::new(),
             ua_password: String::new(),
@@ -197,7 +216,6 @@ impl Default for ConnectDialog {
             ua_trust_server_cert: crate::settings::default_trust_server_cert(),
             ua_identity: UaIdentity::Anonymous,
             ua_session_timeout: crate::settings::default_session_timeout(),
-            ua_network_results: Vec::new(),
             ua_scan_checked: 0,
             ua_scan_total: 0,
             ua_scan_found: 0,
@@ -252,7 +270,11 @@ pub struct OptionsDialog {
     pub focus_pending: bool,
 }
 
+#[derive(Default)]
 pub struct AboutDialog {
+    pub(crate) updates: crate::updates::Updater,
+    pub(crate) diagnostics: bool,
+    pub(crate) error: Option<String>,
     pub open: bool,
     pub(crate) certificate_subject: Option<Option<String>>,
 }
@@ -341,10 +363,7 @@ impl Default for Dialogs {
                 draft: Options::default(),
                 focus_pending: false,
             },
-            about: AboutDialog {
-                open: false,
-                certificate_subject: None,
-            },
+            about: AboutDialog::default(),
             message: None,
             confirm: None,
         }

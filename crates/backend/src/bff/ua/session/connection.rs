@@ -1,14 +1,15 @@
 use super::{
     BackendMsg, BoundConnectionSource, BoundConnectorBuilder, CONNECT_TIMEOUT, CancellationToken,
     ClientBuilder, DISCOVERY_GUARD_TIMEOUT, EndpointDescription, EndpointSpec,
-    GRACEFUL_CLOSE_TIMEOUT, HashMap, HashSet, IdentityToken, JoinHandle, MessageSecurityMode,
-    NetworkBinding, Password, PathBuf, Session, SessionId, StatusCode, UaEndpointInfo,
-    UaSecurityPolicy, UaSession, UserTokenPolicy, UserTokenType,
-    auto_chose_unprotected_over_secure, build_discovery_client, purge_stale, resolve_security,
-    security_error, security_summary, trust_for_session,
+    GRACEFUL_CLOSE_TIMEOUT, HashMap, HashSet, IdentityToken, JoinHandle, NetworkBinding, Password,
+    PathBuf, Session, SessionId, StatusCode, UaEndpointInfo, UaSecurityPolicy, UaSession,
+    UserTokenType, auto_chose_unprotected_over_secure, build_discovery_client, purge_stale,
+    resolve_security, security_error, security_summary, trust_for_session,
 };
 use super::{Event, EventKind, READ_MAX_ITEMS_PER_CALL, Sender};
+use crate::bff::model::{AdvertisedPolicy, UaSecurityMode};
 use futures_util::StreamExt;
+use opclook_contract::ua_url::UaUrl;
 
 pub(in crate::bff::ua) fn describe_connect_error(
     url: &str,
@@ -217,59 +218,34 @@ pub(in crate::bff::ua) async fn connect(
     event_tx: &Sender<Event>,
 ) -> Result<UaSession, BackendMsg> {
     let url = endpoint.address.trim();
-    if url.parse::<opclook_contract::ua_url::UaUrl>().is_err() {
-        return Err(BackendMsg::UaUrlScheme);
-    }
+    let target = url.parse::<UaUrl>().map_err(|_| BackendMsg::UaUrlScheme)?;
     let binding = endpoint.ua_bind.clone();
 
-    // 1. Fetch the server's actual endpoints so we can pick a security policy
-    //    and mode the server really offers instead of guessing blindly. The full
-    //    descriptions are kept so the connect description can reuse the server's
-    //    own user-token policies (CODESYS advertises "Anonymous", not the
-    //    crate's hardcoded "anonymous", and rejects ActivateSession otherwise
-    //    with BadIdentityTokenInvalid).
-    let mut server_endpoints = tokio::select! {
+    // 1. Ask the chosen address for its actual endpoint descriptions.
+    let server_endpoints = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(BackendMsg::ConnectCancelled),
         found = discover_endpoints(url, binding.as_ref()) => found?,
     };
-    let mut discovered = Vec::with_capacity(server_endpoints.len());
-    server_endpoints.retain(|e| match e.endpoint_url.to_string().parse() {
-        Ok(url) => {
-            discovered.push(UaEndpointInfo {
-                url,
-                security_policy: crate::bff::model::AdvertisedPolicy::from_wire(
-                    &e.security_policy_uri.to_string(),
-                ),
-                security_mode: crate::bff::ua::security::advertised_mode(e.security_mode),
-            });
-            true
-        }
-        Err(_) => {
+
+    // 2. Resolve security before importing any certificates or using credentials.
+    let (description, secure_was_available) = endpoint_description_for(
+        server_endpoints,
+        &target,
+        endpoint.ua_security_policy,
+        endpoint.ua_security_mode,
+        |message| {
             let _ = event_tx.send(Event {
                 origin: crate::bff::model::Origin::Unsolicited,
                 owner: session_id.into(),
-                kind: EventKind::Log {
-                    message: BackendMsg::InvalidDiscoveredUaUrl,
-                },
+                kind: EventKind::Log { message },
             });
-            false
-        }
-    });
-
-    // 2. Resolve the requested policy/mode (Auto default) against what the
-    //    server advertises. An unsupported explicit choice is a hard error: no
-    //    silent fallback to None/other.
-    let (policy_uri, mode) = resolve_security(
-        endpoint.ua_security_policy,
-        endpoint.ua_security_mode,
-        &discovered,
-    )
-    .map_err(security_error)?;
-
-    let policy_short = UaSecurityPolicy::from_advertised(&policy_uri)
+        },
+    )?;
+    let mode = description.security_mode;
+    let policy_short = UaSecurityPolicy::from_advertised(description.security_policy_uri.as_ref())
         .map(|p| p.as_str().to_string())
-        .unwrap_or_else(|| policy_uri.clone());
+        .unwrap_or_else(|| description.security_policy_uri.to_string());
 
     // 3. Build the client with the PKI store and the user's trust preference.
     let pki = pki_dir();
@@ -298,13 +274,7 @@ pub(in crate::bff::ua) async fn connect(
 
     let client = build_client(builder)?;
 
-    // 5. Reuse the selected server's full endpoint description, including its
-    //    actual user-token policies.
-    let description = endpoint_description_for(&server_endpoints, url, &policy_uri, mode);
-
-    // 5b. "Trust the certificate" = trust for the lifetime of this session. The
-    //     lease is dropped (and the certificate untrusted again) when the connect
-    //     fails below or the session closes.
+    // 5. The lease is dropped on failure or when this session closes.
     let trust = if endpoint.ua_trust_server_cert {
         trust_for_session(&pki, &description.server_certificate)?
     } else {
@@ -372,12 +342,6 @@ pub(in crate::bff::ua) async fn connect(
         (session, event_loop)
     };
 
-    let secure_was_available = auto_chose_unprotected_over_secure(
-        endpoint.ua_security_policy,
-        endpoint.ua_security_mode,
-        mode,
-        &discovered,
-    );
     Ok(UaSession {
         poll_mode: endpoint
             .acquisition
@@ -417,30 +381,69 @@ pub(in crate::bff::ua) async fn connect(
     })
 }
 
-/// Choose the endpoint description the session connects with: the server's own
-/// advertised entry for the resolved policy/mode, so its user-token policies
-/// (and certificate) are reused, with the endpoint URL replaced by the
-/// user-supplied one. Falls back to a minimal anonymous description when no
-/// advertised entry matches.
-///
-/// The hand-built fallback pins `UserTokenPolicy::anonymous()`, whose
-/// `policy_id` is the crate default `"anonymous"`. CODESYS advertises its
-/// anonymous policy as `"Anonymous"` and answers ActivateSession with
-/// `BadIdentityTokenInvalid` on a mismatch, so a matching advertised endpoint
-/// must be preferred.
+/// GetEndpoints can return several applications or paths. Choose the address
+/// before resolving even Auto security, so a different URL cannot supply the
+/// policy, certificate or token IDs. Keep a single advertised alias usable for
+/// hosts reached by IP or through a port forward.
 pub(in crate::bff::ua) fn endpoint_description_for(
-    server_endpoints: &[EndpointDescription],
-    url: &str,
-    policy_uri: &str,
-    mode: MessageSecurityMode,
-) -> EndpointDescription {
-    let mut description = server_endpoints
-        .iter()
-        .find(|e| e.security_policy_uri.as_ref() == policy_uri && e.security_mode == mode)
-        .cloned()
-        .unwrap_or_else(|| (url, policy_uri, mode, UserTokenPolicy::anonymous()).into());
-    description.endpoint_url = url.into();
-    description
+    server_endpoints: Vec<EndpointDescription>,
+    target: &UaUrl,
+    policy: UaSecurityPolicy,
+    mode: UaSecurityMode,
+    mut report: impl FnMut(BackendMsg),
+) -> Result<(EndpointDescription, bool), BackendMsg> {
+    let mut by_url: HashMap<_, Vec<_>> = HashMap::new();
+    for description in server_endpoints {
+        let Ok(url) = description.endpoint_url.as_ref().parse::<UaUrl>() else {
+            report(BackendMsg::InvalidDiscoveredUaUrl);
+            continue;
+        };
+        let group = by_url.entry(url.identity()).or_default();
+        let info = UaEndpointInfo {
+            url,
+            security_policy: AdvertisedPolicy::from_wire(description.security_policy_uri.as_ref()),
+            security_mode: crate::bff::ua::security::advertised_mode(description.security_mode),
+        };
+        group.push((description, info));
+    }
+    let candidates = match by_url.remove(&target.identity()) {
+        Some(exact) => exact,
+        None if by_url.len() > 1 => {
+            // A direct scan may have substituted the responding IP. Match
+            // the advertised resource before resolving security, and reject
+            // different hostnames claiming the same path on this port.
+            let mut aliases = by_url.into_values().filter(|group| {
+                group
+                    .first()
+                    .and_then(|(_, info)| info.url.direct_ip_alias(target))
+                    .is_some_and(|alias| alias.same_endpoint(target))
+            });
+            let alias = aliases.next().ok_or(BackendMsg::UaEndpointAmbiguous)?;
+            if aliases.next().is_some() {
+                return Err(BackendMsg::UaEndpointAmbiguous);
+            }
+            alias
+        }
+        None => by_url.into_values().next().unwrap_or_default(),
+    };
+    let (descriptions, discovered): (Vec<_>, Vec<_>) = candidates.into_iter().unzip();
+    let (uri, resolved) = resolve_security(policy, mode, &discovered).map_err(security_error)?;
+    let secure_was_available =
+        auto_chose_unprotected_over_secure(policy, mode, resolved, &discovered);
+
+    // Reuse the full SDK description. CODESYS, for example, requires its own
+    // case-sensitive anonymous policy ID during ActivateSession.
+    let mut selected = descriptions
+        .into_iter()
+        .zip(discovered)
+        .find_map(|(description, info)| {
+            let advertised = info.security_policy.known()?.as_uri()?;
+            (advertised == uri && description.security_mode == resolved).then_some(description)
+        })
+        .ok_or_else(|| security_error("no matching endpoint description"))?;
+    selected.security_policy_uri = uri.into();
+    selected.endpoint_url = target.as_str().into();
+    Ok((selected, secure_was_available))
 }
 
 /// Determine the OPC UA user identity token for a connect. Supports Anonymous,
