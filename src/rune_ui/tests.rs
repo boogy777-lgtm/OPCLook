@@ -452,6 +452,10 @@ fn render_desktop_gallery() {
         let mut app = demo(theme);
         app.dialogs.about.open = true;
         let mut release = fixture(Package::Setup);
+        // Keep the gallery's offer newer than the running build on every release.
+        let mut next = semver::Version::parse(crate::updates::VERSION).unwrap();
+        next.patch = next.patch.checked_add(1).unwrap();
+        release.version = next.to_string();
         release.size = 15_744_530;
         app.dialogs.about.updates.status = if theme == Theme::Light {
             Status::Available(release)
