@@ -31,6 +31,7 @@ pub(super) async fn search_servers(
     host: &str,
     port: u16,
     binding: Option<&NetworkBinding>,
+    progress: impl Fn(&[UaServerInfo]) + Sync,
 ) -> Result<Searched<UaServerInfo>, BackendMsg> {
     let host = host.trim().trim_start_matches('[').trim_end_matches(']');
     if host.is_empty() {
@@ -69,14 +70,29 @@ pub(super) async fn search_servers(
         // covered by the network search, so loopback is not asked twice.
         let ask_lds = !addr.ip().is_loopback();
         let mut direct_notes = Vec::new();
+        // A remote host can answer one service while the other times out.
+        // Publish the first usable rows without completing the request.
         let (direct, on_network) = tokio::join!(
-            find_servers_at(&client, &url, binding, &mut direct_notes),
             async {
-                if ask_lds {
-                    Some(find_on_network_at(&client, &url, binding).await)
-                } else {
-                    None
+                let result = find_servers_at(&client, &url, binding, &mut direct_notes).await;
+                if ask_lds && let Ok(reply) = &result {
+                    progress(&reply.servers);
                 }
+                result
+            },
+            async {
+                if !ask_lds {
+                    return None;
+                }
+                let result = find_on_network_at(&client, &url, binding)
+                    .await
+                    .map(|records| {
+                        let rows: Vec<_> =
+                            network_servers(&records).map(server_from_record).collect();
+                        progress(&rows);
+                        rows
+                    });
+                Some(result)
             }
         );
         let reachable = direct.is_ok();
@@ -92,12 +108,12 @@ pub(super) async fn search_servers(
         };
         let mut notes = direct_notes;
         match on_network {
-            Some(Ok(records)) => {
-                for record in network_servers(&records) {
-                    if invalid_discovery_record(record) {
+            Some(Ok(rows)) => {
+                for row in rows {
+                    if row.endpoints.is_empty() {
                         notes.push(BackendMsg::InvalidDiscoveredUaUrl);
                     }
-                    merge_server_info(&mut servers, server_from_record(record));
+                    merge_server_info(&mut servers, row);
                 }
             }
             // An ordinary server answers "service unsupported": expected.
@@ -268,8 +284,8 @@ pub(super) fn merge_server_info(servers: &mut Vec<UaServerInfo>, incoming: UaSer
     }
 }
 
-struct DiscoveryReply {
-    servers: Vec<UaServerInfo>,
+pub(super) struct DiscoveryReply {
+    pub(super) servers: Vec<UaServerInfo>,
     via_lds: bool,
 }
 
@@ -322,7 +338,7 @@ async fn find_servers_at(
     Ok(discovery_reply(url, &descriptions, &endpoints, notes))
 }
 
-fn discovery_reply(
+pub(super) fn discovery_reply(
     url: &str,
     descriptions: &[ApplicationDescription],
     endpoints: &[EndpointDescription],
@@ -401,20 +417,63 @@ fn discovery_reply(
     // Only an unambiguous direct response can borrow the address we queried.
     // In particular, never attach the LDS address to a registration without URLs.
     if !via_lds
-        && endpoints.is_empty()
-        && descriptions.len() == 1
+        && descriptions.len() <= 1
         && let [server] = servers.as_mut_slice()
-        && server.endpoints.is_empty()
-        && let Ok(parsed_url) = url.parse()
+        && let Ok(peer) = url.parse()
     {
-        server.endpoints.push(UaEndpointInfo {
-            url: parsed_url,
-            security_policy: crate::bff::model::AdvertisedPolicy::Unspecified,
-            security_mode: crate::bff::model::AdvertisedMode::Unspecified,
-        });
+        if endpoints.is_empty() && server.endpoints.is_empty() {
+            server.endpoints.push(UaEndpointInfo {
+                url: peer,
+                security_policy: crate::bff::model::AdvertisedPolicy::Unspecified,
+                security_mode: crate::bff::model::AdvertisedMode::Unspecified,
+            });
+        } else {
+            prefer_direct_ip(server, &peer);
+        }
     }
 
     DiscoveryReply { servers, via_lds }
+}
+
+/// A PLC may publish a local hostname even when reached by IP. Only route
+/// confirmed None/None endpoints through that IP. Leave certificate names,
+/// unknown security and registrations intact. Multiple hosts may represent
+/// a gateway, so never collapse those URLs onto one address.
+fn prefer_direct_ip(server: &mut UaServerInfo, peer: &opclook_contract::ua_url::UaUrl) {
+    use crate::bff::model::{UaSecurityMode, UaSecurityPolicy};
+    let mut at_port = server
+        .endpoints
+        .iter()
+        .filter(|ep| !ep.is_discovery_url() && ep.url.port() == peer.port());
+    let Some(first) = at_port.next() else { return };
+    if at_port.any(|ep| !ep.url.host().eq_ignore_ascii_case(first.url.host())) {
+        return;
+    }
+    let advertised_host = first.url.host().to_owned();
+    let mut routed = false;
+    for ep in &mut server.endpoints {
+        if ep.security_policy.known() == Some(UaSecurityPolicy::None)
+            && ep.security_mode.known() == Some(UaSecurityMode::None)
+            && let Some(alias) = ep.url.direct_ip_alias(peer)
+        {
+            ep.url = alias;
+            routed = true;
+        }
+    }
+    if routed {
+        // A root DiscoveryUrl can lead to several concrete paths. It is
+        // neither another server nor a valid choice between those paths.
+        server.endpoints.retain(|ep| {
+            !(ep.is_discovery_url()
+                && ep.url.is_authority_only()
+                && ep.url.port() == peer.port()
+                && (ep.url.host().eq_ignore_ascii_case(&advertised_host)
+                    || ep.url.host() == peer.host()))
+        });
+        server
+            .endpoints
+            .sort_by_key(UaEndpointInfo::is_discovery_url);
+    }
 }
 
 /// Discovers OPC UA servers advertised via LDS (`FindServersOnNetwork`) and
@@ -430,6 +489,7 @@ fn discovery_reply(
 pub(super) async fn search_network_servers(
     binding: Option<&NetworkBinding>,
     lds: Option<&LdsTarget>,
+    progress: impl Fn(&[UaNetworkInfo]) + Sync,
 ) -> Result<Searched<UaNetworkInfo>, BackendMsg> {
     // An explicit LDS host with no adapter chosen: ask only that host, mDNS
     // would run on every interface.
@@ -493,26 +553,93 @@ pub(super) async fn search_network_servers(
             },
         }
     };
-    let (lds, mdns_outcome) = tokio::join!(lds_search, mdns_result);
+    let mdns_search = async {
+        let mdns = mdns_result.await;
+        let mut notes = mdns.notes;
+        let found = match &client {
+            Ok(client) => {
+                let verified =
+                    verify_mdns_services(client, &mdns.services, binding, &progress).await;
+                notes.extend(verified.notes);
+                verified.found
+            }
+            Err(_) => {
+                if !mdns.services.is_empty() {
+                    notes.push(BackendMsg::MdnsDiscarded);
+                }
+                Vec::new()
+            }
+        };
+        Searched { found, notes }
+    };
+
+    Ok(collect_network_results(lds_search, mdns_search, &progress).await)
+}
+
+/// Return the same complete reply regardless of completion order. LDS records
+/// can be used during the mDNS browse window and each verified mDNS service is
+/// published by the verifier even when LDS is still pending.
+async fn collect_network_results(
+    lds: impl Future<Output = LdsSearch>,
+    mdns: impl Future<Output = Searched<UaNetworkInfo>>,
+    progress: &impl Fn(&[UaNetworkInfo]),
+) -> Searched<UaNetworkInfo> {
+    let (lds, mdns) = tokio::join!(
+        async {
+            let result = lds.await;
+            if !result.found.is_empty() {
+                progress(&result.found);
+            }
+            result
+        },
+        mdns
+    );
     let mut found = lds.found;
     let mut notes = lds.notes;
-    notes.extend(mdns_outcome.notes);
-
-    match &client {
-        Ok(client) => {
-            let verified = verify_mdns_services(client, &mdns_outcome.services, binding).await;
-            notes.extend(verified.notes);
-            for info in verified.found {
-                merge_network_info(&mut found, info);
-            }
-        }
-        Err(_) if !mdns_outcome.services.is_empty() => {
-            notes.push(BackendMsg::MdnsDiscarded);
-        }
-        Err(_) => {}
+    notes.extend(mdns.notes);
+    for info in mdns.found {
+        merge_network_info(&mut found, info);
     }
+    Searched { found, notes }
+}
 
-    Ok(Searched { found, notes })
+#[cfg(test)]
+#[test]
+fn lds_is_visible_before_mdns_finishes_and_the_reply_does_not_duplicate_it() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let server = |url: &str| UaNetworkInfo {
+            application_name: "Plant".to_owned(),
+            application_uri: "urn:plant".to_owned(),
+            discovery_urls: vec![url.parse().unwrap()],
+        };
+        let direct = server("opc.tcp://host:4840");
+        let lds = std::future::ready(LdsSearch {
+            found: vec![direct.clone()],
+            notes: Vec::new(),
+        });
+        let (finish, pending) = tokio::sync::oneshot::channel();
+        let batches = std::cell::RefCell::new(Vec::new());
+        let progress = |batch: &[UaNetworkInfo]| batches.borrow_mut().extend_from_slice(batch);
+        let search = collect_network_results(lds, async { pending.await.unwrap() }, &progress);
+        tokio::pin!(search);
+        assert!(futures_util::poll!(&mut search).is_pending());
+        assert_eq!(batches.borrow().as_slice(), std::slice::from_ref(&direct));
+        let alias = server("opc.tcp://192.0.2.1:4840");
+        assert!(
+            finish
+                .send(Searched {
+                    found: vec![direct, alias],
+                    notes: Vec::new(),
+                })
+                .is_ok()
+        );
+        let result = search.await;
+        assert_eq!(result.found.len(), 1);
+        assert_eq!(result.found[0].discovery_urls.len(), 2);
+    });
 }
 
 /// Result of polling the local discovery URLs.
@@ -645,6 +772,7 @@ async fn verify_mdns_services(
     client: &opcua::client::Client,
     services: &[MdnService],
     binding: Option<&NetworkBinding>,
+    progress: &impl Fn(&[UaNetworkInfo]),
 ) -> Searched<UaNetworkInfo> {
     let deadline = std::time::Instant::now() + DISCOVERY_GUARD_TIMEOUT;
     let mut verified = Vec::new();
@@ -676,24 +804,25 @@ async fn verify_mdns_services(
                 Ok(Ok(reply)) if reply.via_lds => {
                     // The verified mDNS URL belongs to discovery. Forward the
                     // registrations separately, using only their own addresses.
+                    let mut batch = Vec::new();
                     for server in reply.servers {
                         let mut urls = Vec::new();
                         for ep in server.endpoints {
                             push_unique(&mut urls, ep.url);
                         }
-                        merge_network_info(
-                            &mut verified,
-                            UaNetworkInfo {
-                                application_name: server.application_name,
-                                application_uri: server.application_uri,
-                                discovery_urls: urls,
-                            },
-                        );
+                        batch.push(UaNetworkInfo {
+                            application_name: server.application_name,
+                            application_uri: server.application_uri,
+                            discovery_urls: urls,
+                        });
+                    }
+                    progress(&batch);
+                    for info in batch {
+                        merge_network_info(&mut verified, info);
                     }
                     break;
                 }
                 Ok(Ok(DiscoveryReply { servers, .. })) if !servers.is_empty() => {
-                    responded = true;
                     // A normal server may advertise several paths. Prefer the
                     // URI in the mDNS record, then the matching URL.
                     let wanted_uri = application_uri.trim().to_ascii_lowercase();
@@ -712,17 +841,17 @@ async fn verify_mdns_services(
                             })
                         })
                         .unwrap_or(0);
-                    let server = servers.into_iter().nth(index).expect("index in range");
-                    push_unique(&mut discovery_urls, parsed_url);
+                    let Some(server) = servers.into_iter().nth(index) else {
+                        continue;
+                    };
+                    responded = true;
                     if application_uri.is_empty() {
                         application_uri = server.application_uri;
                     }
                     if application_name.is_empty() {
                         application_name = server.application_name;
                     }
-                    for endpoint in server.endpoints {
-                        push_unique(&mut discovery_urls, endpoint.url);
-                    }
+                    discovery_urls = verified_mdns_urls(parsed_url, server.endpoints);
                     break;
                 }
                 Ok(Ok(_)) => {}
@@ -746,17 +875,35 @@ async fn verify_mdns_services(
         if application_name.is_empty() {
             application_name = application_uri.clone();
         }
-        verified.push(UaNetworkInfo {
+        let info = UaNetworkInfo {
             application_name,
             application_uri,
             discovery_urls,
-        });
+        };
+        progress(std::slice::from_ref(&info));
+        verified.push(info);
     }
 
     Searched {
         found: verified,
         notes,
     }
+}
+
+/// The service's SRV record gives the discovery port, not a session
+/// path. Keep that probe URL only when GetEndpoints supplied no paths.
+fn verified_mdns_urls(
+    probe: opclook_contract::ua_url::UaUrl,
+    endpoints: Vec<UaEndpointInfo>,
+) -> Vec<opclook_contract::ua_url::UaUrl> {
+    let mut urls = Vec::new();
+    if endpoints.iter().all(UaEndpointInfo::is_discovery_url) {
+        urls.push(probe);
+    }
+    for endpoint in endpoints {
+        push_unique(&mut urls, endpoint.url);
+    }
+    urls
 }
 
 #[cfg(test)]
@@ -954,6 +1101,82 @@ mod tests {
         let reply = discovery_reply(IP, &[data], &[], &mut Vec::new());
         assert!(!reply.via_lds);
         assert_eq!(reply.servers[0].endpoints[0].url.as_str(), IP);
+    }
+
+    #[test]
+    fn u17_direct_plain_endpoint_keeps_the_responding_ip_and_server_resource() {
+        let advertised = "opc.tcp://factory.invalid:4850/Area/PLC?x=1";
+        let data = application("urn:plant", ApplicationType::Server, Some(advertised));
+        let plain = EndpointDescription {
+            endpoint_url: advertised.into(),
+            server: data.clone(),
+            security_policy_uri: "http://opcfoundation.org/UA/SecurityPolicy#None".into(),
+            security_mode: opcua::types::MessageSecurityMode::None,
+            ..Default::default()
+        };
+        let mut secure = plain.clone();
+        secure.security_policy_uri =
+            "http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256".into();
+        secure.security_mode = opcua::types::MessageSecurityMode::SignAndEncrypt;
+        let peer = "opc.tcp://[2001:db8::1]:4850";
+        let endpoints = [plain, secure];
+        let reply = discovery_reply(
+            peer,
+            std::slice::from_ref(&data),
+            &endpoints,
+            &mut Vec::new(),
+        );
+        let [plain, secure] = reply.servers[0].endpoints.as_slice() else {
+            panic!("expected both security choices");
+        };
+        assert_eq!(
+            plain.url.as_str(),
+            "opc.tcp://[2001:db8::1]:4850/Area/PLC?x=1"
+        );
+        assert_eq!(
+            secure.url.as_str(),
+            advertised,
+            "certificate identity must stay intact"
+        );
+
+        let lds = application("urn:lds", ApplicationType::DiscoveryServer, Some(peer));
+        let reply = discovery_reply(peer, &[lds, data], &endpoints, &mut Vec::new());
+        assert!(
+            reply.servers[0]
+                .endpoints
+                .iter()
+                .all(|ep| ep.url.as_str() == advertised)
+        );
+        let other_port = discovery_reply(IP, &[], &endpoints, &mut Vec::new());
+        assert!(
+            other_port.servers[0]
+                .endpoints
+                .iter()
+                .all(|ep| ep.url.as_str() == advertised)
+        );
+    }
+
+    #[test]
+    fn u17_direct_and_mdns_results_offer_the_paths_instead_of_the_discovery_root() {
+        let data = application(
+            "urn:plant",
+            ApplicationType::Server,
+            Some("opc.tcp://plc.invalid:4840/"),
+        );
+        let endpoints = ["A", "B"].map(|path| EndpointDescription {
+            endpoint_url: format!("opc.tcp://plc.invalid:4840/UA/{path}").into(),
+            server: data.clone(),
+            security_policy_uri: "http://opcfoundation.org/UA/SecurityPolicy#None".into(),
+            security_mode: opcua::types::MessageSecurityMode::None,
+            ..Default::default()
+        });
+        let mut reply = discovery_reply(IP, &[data], &endpoints, &mut Vec::new());
+        let server = reply.servers.pop().unwrap();
+        assert_eq!(server.endpoints.len(), 2);
+        let urls = verified_mdns_urls(IP.parse().unwrap(), server.endpoints);
+        assert_eq!(urls.len(), 2);
+        assert_eq!(urls[0].as_str(), format!("{IP}/UA/A"));
+        assert_eq!(urls[1].as_str(), format!("{IP}/UA/B"));
     }
 
     #[test]

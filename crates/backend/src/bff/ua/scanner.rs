@@ -1,7 +1,5 @@
-use super::discovery::build_discovery_client;
-use crate::bff::model::{
-    BackendMsg, Event, EventKind, ScanEnd, ScanId, UaEndpointInfo, UaServerInfo,
-};
+use super::discovery::{build_discovery_client, discovery_reply};
+use crate::bff::model::{BackendMsg, Event, EventKind, ScanEnd, ScanId, UaServerInfo};
 use crate::bff::net::{BoundConnectorBuilder, NetworkBinding, endpoint_url_for, tcp_probe};
 use crate::constants::{
     DEFAULT_UA_PORT, SCAN_ADDRESS_TIMEOUT, SCAN_CONFIRM_THRESHOLD, SCAN_PARALLELISM,
@@ -344,37 +342,11 @@ async fn scan_ua_server_at(
         .get_server_endpoints_from_url(connector)
         .await
         .map_err(|error| error.to_string())?;
-    let Some(first) = endpoints.first() else {
-        return Err("the endpoint returned no descriptions".to_string());
-    };
-    let mut invalid = false;
-    let endpoints = endpoints
-        .iter()
-        .filter_map(|endpoint| {
-            let url = match endpoint.endpoint_url.to_string().parse() {
-                Ok(url) => url,
-                Err(_) => {
-                    invalid = true;
-                    return None;
-                }
-            };
-            Some(UaEndpointInfo {
-                url,
-                security_policy: crate::bff::model::AdvertisedPolicy::from_wire(
-                    &endpoint.security_policy_uri.to_string(),
-                ),
-                security_mode: super::security::advertised_mode(endpoint.security_mode),
-            })
-        })
-        .collect();
-    Ok((
-        vec![UaServerInfo {
-            application_name: first.server.application_name.text.to_string(),
-            application_uri: first.server.application_uri.to_string(),
-            endpoints,
-        }],
-        invalid,
-    ))
+    // Keep the address that answered and apply the same application-type
+    // and security checks as a single-host search.
+    let mut notes = Vec::new();
+    let reply = discovery_reply(url, &[], &endpoints, &mut notes);
+    Ok((reply.servers, !notes.is_empty()))
 }
 
 /// Merge one scanner result batch into the servers already found by earlier

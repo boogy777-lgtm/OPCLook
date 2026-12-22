@@ -1220,6 +1220,30 @@ fn connect_security_cannot_borrow_none_from_another_endpoint() {
 }
 
 #[test]
+fn u17_numeric_target_matches_only_one_dns_alias_with_the_same_resource() {
+    let target = "opc.tcp://192.0.2.10:4850/Plant?line=2".parse().unwrap();
+    let other = anonymous_endpoint("opc.tcp://plc.invalid:4850/Plant?line=1", "other");
+    let selected = anonymous_endpoint("opc.tcp://plc.invalid:4850/Plant?line=2", "selected");
+    let select = |descriptions| {
+        super::session::endpoint_description_for(
+            descriptions,
+            &target,
+            UaSecurityPolicy::Auto,
+            UaSecurityMode::Auto,
+            |_| panic!("unexpected discovery error"),
+        )
+    };
+    let (matched, _) = select(vec![other, selected.clone()]).unwrap();
+    assert_eq!(matched.endpoint_url.as_ref(), target.as_str());
+    assert_eq!(matched.user_identity_tokens, selected.user_identity_tokens);
+    let ambiguous = anonymous_endpoint("opc.tcp://other.invalid:4850/Plant?line=2", "other");
+    assert!(matches!(
+        select(vec![selected, ambiguous]),
+        Err(BackendMsg::UaEndpointAmbiguous)
+    ));
+}
+
+#[test]
 fn connect_description_rejects_missing_or_ambiguous_aliases() {
     for servers in [
         vec![],

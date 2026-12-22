@@ -128,15 +128,16 @@ fn discovery_selects_a_security_variant_and_shows_only_its_url() {
     rt.click("ua-found-trigger");
     rt.frame(0.);
     let menu = rt.accessibility_json();
-    let first = find(&menu, "ua-found-option-0").unwrap();
-    let second = find(&menu, "ua-found-option-1").unwrap();
-    assert_ne!(first["name"], second["name"]);
-    assert!(
-        second["name"]
-            .as_str()
-            .is_some_and(|text| text.starts_with(url))
+    let options = rt.find_all_by_role("option", url);
+    assert_eq!(options.len(), 2);
+    let first = find(&menu, options[0].key.as_deref().unwrap()).unwrap();
+    let second = find(&menu, options[1].key.as_deref().unwrap()).unwrap();
+    assert_eq!(first["name"].as_str(), Some(url));
+    assert_ne!(
+        first["description"], second["description"],
+        "{first:?} {second:?}"
     );
-    rt.click("ua-found-option-1");
+    rt.click(options[1].key.as_deref().unwrap());
     rt.frame(0.);
     let tree = rt.accessibility_json();
     let field = find(&tree, "ua-found-trigger").unwrap();
@@ -146,6 +147,133 @@ fn discovery_selects_a_security_variant_and_shows_only_its_url() {
     assert_eq!(d.ua_security_policy, UaSecurityPolicy::Basic256Sha256);
     assert_eq!(d.ua_security_mode, UaSecurityMode::SignAndEncrypt);
     assert_eq!(d.error, None);
+}
+
+fn begin_scan(app: &mut App) {
+    use crate::app::UaSearch;
+    use crate::bff::model::ScanId;
+    app.record_dispatches_for_test();
+    let d = &mut app.dialogs.connect;
+    d.ua_search = UaSearch::Subnet {
+        scan_id: ScanId::new(1).unwrap(),
+    };
+    d.ua_scan_total = 254;
+    d.ua_scan_checked = 12;
+}
+
+fn show_scan_hit(app: &mut App, url: &str, name: &str) {
+    use crate::bff::model::{
+        AdvertisedMode, AdvertisedPolicy, EventKind, UaEndpointInfo, UaSecurityMode,
+        UaSecurityPolicy, UaServerInfo,
+    };
+    let scan_id = app.dialogs.connect.ua_search.scan_id().unwrap();
+    app.on_event_for_test(EventKind::UaScanFound {
+        scan_id,
+        servers: vec![UaServerInfo {
+            application_name: name.into(),
+            application_uri: format!("urn:fixture:{name}"),
+            endpoints: vec![UaEndpointInfo {
+                url: url.parse().unwrap(),
+                security_policy: AdvertisedPolicy::Known(UaSecurityPolicy::None),
+                security_mode: AdvertisedMode::Known(UaSecurityMode::None),
+            }],
+        }],
+    });
+    app.dialogs.connect.ua_scan_found = app.dialogs.connect.ua_search_results().len();
+}
+
+#[test]
+fn ua_results_start_empty_and_a_partial_hit_can_connect_before_scan_finishes() {
+    use crate::bff::model::{CommandKind, UaSecurityMode, UaSecurityPolicy};
+    let mut app = App::new_test();
+    app.settings.set_lang(Lang::Ru);
+    let stale = "opc.tcp://previous.invalid:4840";
+    app.settings.recent_endpoints.push(EndpointSpec::ua(stale));
+    app.open_connect_dialog();
+    let mut rt = desktop(app, MIN_WINDOW);
+    assert!(rt.find("recent-endpoint-trigger").is_none());
+    assert!(
+        rt.find_by_role("combobox", tr(Lang::Ru, Tr::FoundServers))
+            .unwrap()
+            .disabled
+    );
+    assert!(
+        rt.find_by_role("button", tr(Lang::Ru, Tr::Connect))
+            .unwrap()
+            .disabled
+    );
+    assert!(rt.state.app.dialogs.connect.ua_url.is_empty());
+    assert!(!format!("{:?}", rt.accessibility_json()).contains(stale));
+
+    begin_scan(&mut rt.state.app);
+    rt.invalidate();
+    rt.frame(0.);
+    assert!(rt.find("ua-found-loading").is_some());
+    assert!(rt.find("ua-found-trigger").is_none());
+    let url = "opc.tcp://127.0.0.1:4840/Plant";
+    show_scan_hit(&mut rt.state.app, url, "Controller");
+    rt.invalidate();
+    rt.frame(0.);
+    assert!(rt.find("ua-found-loading").is_none());
+    assert!(rt.state.app.dialogs.connect.ua_url.is_empty());
+    rt.click("ua-found-trigger");
+    show_scan_hit(
+        &mut rt.state.app,
+        "opc.tcp://127.0.0.1:4850/Other",
+        "Second",
+    );
+    rt.invalidate();
+    rt.frame(0.);
+    assert!(
+        rt.find_by_role("option", "opc.tcp://127.0.0.1:4850/Other")
+            .is_ok()
+    );
+    rt.click_by_role("option", url);
+    let d = &rt.state.app.dialogs.connect;
+    assert_eq!(d.ua_url, url);
+    assert_eq!(d.ua_security_policy, UaSecurityPolicy::None);
+    assert_eq!(d.ua_security_mode, UaSecurityMode::None);
+    assert!(d.ua_search.busy());
+    rt.click_by_role("button", tr(Lang::Ru, Tr::Connect));
+    let commands = rt.state.app.dispatched_for_test();
+    let mut iter = commands.iter().map(|cmd| &cmd.kind);
+    assert!(iter.any(|cmd| matches!(cmd, CommandKind::CancelUaScan { .. })));
+    assert!(
+        iter.any(|cmd| matches!(cmd, CommandKind::Connect { endpoint }
+        if endpoint.address == url && endpoint.ua_security_mode == UaSecurityMode::None
+        && endpoint.ua_security_policy == UaSecurityPolicy::None))
+    );
+}
+
+#[test]
+fn long_ua_rows_wrap_without_losing_the_distinguishing_suffix() {
+    let url = format!(
+        "opc.tcp://controller.invalid:4840/{}/A",
+        "ProcessLine".repeat(12)
+    );
+    let other = format!("{url}B");
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    begin_scan(&mut app);
+    show_scan_hit(&mut app, &url, &"Длинное имя контроллера ".repeat(6));
+    show_scan_hit(&mut app, &other, "Other");
+    let mut rt = desktop(app, MIN_WINDOW);
+    rt.click("ua-found-trigger");
+    let first = rt.find_by_role("option", &url).unwrap();
+    let second = rt.find_by_role("option", &other).unwrap();
+    assert!(
+        first.rect[3] > 60.0 && first.rect[2] > 500.0,
+        "{:?}",
+        first.rect
+    );
+    assert!(second.rect[1] >= first.rect[1] + first.rect[3] - 1.0);
+    rt.click_by_role("option", &other);
+    assert_eq!(rt.state.app.dialogs.connect.ua_url, other);
+    rt.click("ua-found-trigger");
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(0.);
+    assert!(rt.state.app.dialogs.connect.open);
+    assert!(rt.find("ua-found-content").is_none());
 }
 
 #[test]
@@ -184,6 +312,9 @@ fn render_desktop_gallery() {
     let (width, height) = (1440u32, 900u32);
     let render = |app: App, file: &str| {
         let mut rt = desktop(app, (width as f32, height as f32));
+        if file == "OPCLook-Discovery.png" {
+            rt.click("ua-found-trigger");
+        }
         for _ in 0..30 {
             rt.frame(1. / 60.);
         }
@@ -323,6 +454,29 @@ fn render_desktop_gallery() {
         crate::bff::model::UaSecurityPolicy::Basic256Sha256;
     connect.dialogs.connect.ua_security_mode = crate::bff::model::UaSecurityMode::SignAndEncrypt;
     render(connect, "OPCLook-Connect.png");
+    for (file, theme) in [
+        ("OPCLook-Searching.png", Theme::Dark),
+        ("OPCLook-Discovery.png", Theme::Light),
+    ] {
+        let mut app = App::new_test();
+        app.settings.set_lang(Lang::Ru);
+        app.settings.view.options.theme = theme;
+        app.open_connect_dialog();
+        begin_scan(&mut app);
+        if theme == Theme::Light {
+            show_scan_hit(
+                &mut app,
+                "opc.tcp://192.0.2.14:4840/UA/Line-01/WaterTreatment/Controllers/PumpStation/ControlRoom/OPC-UA",
+                "Насосная станция · Контроллер основного технологического оборудования первой линии водоподготовки",
+            );
+            show_scan_hit(
+                &mut app,
+                "opc.tcp://192.0.2.21:4840/UA/Line-02",
+                "Насосная станция · Линия 2",
+            );
+        }
+        render(app, file);
+    }
     let mut settings = demo(Theme::Dark);
     settings.open_options_dialog();
     render(settings, "OPCLook-Settings.png");

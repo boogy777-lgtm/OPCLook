@@ -1,5 +1,5 @@
 use super::present::{compose_server_name, localize_scan_error, operation_label};
-use super::search::{merge_ua_scan_servers, merge_ua_servers, refresh_ua_combos};
+use super::search::{merge_ua_scan_servers, merge_ua_servers};
 use super::tree::{insert_children, replace_roots, set_children};
 use super::*;
 use crate::bff::model::{
@@ -1038,60 +1038,53 @@ impl App {
     ) {
         let lang = self.lang();
         match kind {
-            EventKind::UaServersFound {
-                servers,
-                host: _,
-                port: _,
-            } => {
-                if !self.dialogs.connect.open {
-                    return;
-                }
+            EventKind::UaServersFound { servers, .. } => {
                 let Some(request) = request_id else {
                     return;
                 };
-                if self.ua_auto_step_done(request, |d| merge_ua_servers(d, servers.clone())) {
+                if !self.finish_ua_request(request, Operation::SearchServers) {
                     return;
                 }
-                if !matches!(self.dialogs.connect.ua_search, UaSearch::SingleHost { request: active } if active == request)
-                {
-                    return;
-                }
-                self.dialogs.connect.ua_search = UaSearch::Idle;
-                self.dialogs.connect.ua_search_results.clone_from(&servers);
-                refresh_ua_combos(&mut self.dialogs.connect);
                 self.journal
                     .info_l(Tr::ServersFoundUa, &[&servers.len().to_string()]);
+                merge_ua_servers(&mut self.dialogs.connect, servers);
+            }
+            EventKind::UaDiscoveryProgress { request, servers } => {
+                let d = &mut self.dialogs.connect;
+                if d.open
+                    && (d.ua_search.network_request() == Some(request)
+                        || d.ua_search.host_request() == Some(request))
+                {
+                    merge_ua_servers(d, servers);
+                }
             }
             EventKind::UaNetworkFound { servers } => {
-                if !self.dialogs.connect.open {
-                    return;
-                }
                 let Some(request) = request_id else {
                     return;
                 };
-                if self.ua_auto_step_done(request, |d| d.ua_network_results.extend(servers.clone()))
-                {
+                let standalone = matches!(self.dialogs.connect.ua_search, UaSearch::Network { .. });
+                if !self.finish_ua_request(request, Operation::SearchNetwork) {
                     return;
                 }
-                if !matches!(self.dialogs.connect.ua_search, UaSearch::Network { request: active } if active == request)
+                if standalone
+                    && servers.is_empty()
+                    && self.dialogs.connect.ua_search_results.is_empty()
                 {
-                    return;
-                }
-                self.dialogs.connect.ua_search = UaSearch::Idle;
-                let count = servers.len();
-                self.dialogs.connect.ua_network_results = servers;
-                // The standalone LDS/mDNS action must publish its results to
-                // the list that the popup actually renders.
-                super::search::merge_ua_results(&mut self.dialogs.connect);
-                if count == 0 {
                     self.dialogs.connect.show_search_error(
                         ConnectPane::Ua,
                         tr(lang, Tr::NetworkServersNotFound).to_string(),
                     );
                 } else {
                     self.journal
-                        .info_l(Tr::ServersFoundUa, &[&count.to_string()]);
+                        .info_l(Tr::ServersFoundUa, &[&servers.len().to_string()]);
                 }
+                let entries = servers
+                    .into_iter()
+                    .filter(|s| {
+                        !s.application_uri.trim().is_empty() || !s.discovery_urls.is_empty()
+                    })
+                    .map(Into::into);
+                merge_ua_servers(&mut self.dialogs.connect, entries);
             }
             EventKind::UaScanProgress {
                 scan_id,
@@ -1160,11 +1153,6 @@ impl App {
                     }
                 }
             }
-            EventKind::UaEndpointsFound { endpoints, .. } => {
-                if self.dialogs.connect.open {
-                    self.dialogs.connect.ua_discovered_endpoints = endpoints;
-                }
-            }
             EventKind::Servers { host, servers } => {
                 self.release_da_discovery_route(&host);
                 if self.dialogs.connect.open {
@@ -1224,20 +1212,12 @@ impl App {
                     .error_l(Tr::ErrorOp, &[&operation_label(lang, operation), &message]);
                 match operation {
                     Operation::SearchServers | Operation::SearchNetwork => {
-                        if self.dialogs.connect.open {
-                            if let Some(request) = request_id {
-                                let auto = self.ua_auto_step_done(request, |_| {});
-                                let active = matches!(self.dialogs.connect.ua_search,
-                                    UaSearch::SingleHost { request: id } | UaSearch::Network { request: id } if id == request);
-                                if active {
-                                    self.dialogs.connect.ua_search = UaSearch::Idle;
-                                }
-                                if auto || active {
-                                    self.dialogs
-                                        .connect
-                                        .show_search_error(ConnectPane::Ua, message);
-                                }
-                            }
+                        if let Some(request) = request_id
+                            && self.finish_ua_request(request, operation)
+                        {
+                            self.dialogs
+                                .connect
+                                .show_search_error(ConnectPane::Ua, message);
                         }
                     }
                     Operation::Discover => self.da_discovery_failed(&ctx, message),

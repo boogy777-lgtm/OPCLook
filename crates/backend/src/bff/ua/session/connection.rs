@@ -409,7 +409,20 @@ pub(in crate::bff::ua) fn endpoint_description_for(
     let candidates = match by_url.remove(&target.identity()) {
         Some(exact) => exact,
         None if by_url.len() > 1 => {
-            return Err(BackendMsg::UaEndpointAmbiguous);
+            // A direct scan may have substituted the responding IP. Match
+            // the advertised resource before resolving security, and reject
+            // different hostnames claiming the same path on this port.
+            let mut aliases = by_url.into_values().filter(|group| {
+                group
+                    .first()
+                    .and_then(|(_, info)| info.url.direct_ip_alias(target))
+                    .is_some_and(|alias| alias.same_endpoint(target))
+            });
+            let alias = aliases.next().ok_or(BackendMsg::UaEndpointAmbiguous)?;
+            if aliases.next().is_some() {
+                return Err(BackendMsg::UaEndpointAmbiguous);
+            }
+            alias
         }
         None => by_url.into_values().next().unwrap_or_default(),
     };

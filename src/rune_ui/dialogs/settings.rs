@@ -104,21 +104,31 @@ impl Form<'_> {
             freshness,
             move |app, v| profile.change(app, |c| c.poll_freshness = v),
         );
+        let interval = self.number(
+            "profile-interval",
+            Tr::AcquisitionInterval,
+            config.interval_ms as f64,
+            ACQUISITION_INTERVAL_MIN_MS as f64..=ACQUISITION_INTERVAL_MAX_MS as f64,
+            move |app, v| profile.change(app, |c| c.interval_ms = v as u64),
+        );
+        let readback = self.check(
+            Tr::AcquisitionReadback,
+            config.read_after_write,
+            caps.read_after_write,
+            move |app| profile.change(app, |c| c.read_after_write = !c.read_after_write),
+        );
         body = body
             .child(line().child(mode.shrink()).child(source.shrink()))
-            .child(self.number(
-                "profile-interval",
-                Tr::AcquisitionInterval,
-                config.interval_ms as f64,
-                ACQUISITION_INTERVAL_MIN_MS as f64..=ACQUISITION_INTERVAL_MAX_MS as f64,
-                move |app, v| profile.change(app, |c| c.interval_ms = v as u64),
-            ))
-            .child(self.check(
-                Tr::AcquisitionReadback,
-                config.read_after_write,
-                caps.read_after_write,
-                move |app| profile.change(app, |c| c.read_after_write = !c.read_after_write),
-            ));
+            .child(
+                line().items_end().child(interval.shrink()).child(
+                    col()
+                        .w_full()
+                        .shrink()
+                        .min_h(self.k.text_size(28.0))
+                        .justify_center()
+                        .child(readback),
+                ),
+            );
         if !caps.read_after_write || !caps.subscription || !caps.fresh_source || !caps.cache_allowed
         {
             body = body.child(self.note(tr(lang, Tr::AcquisitionUnsupported)));

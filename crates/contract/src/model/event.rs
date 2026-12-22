@@ -205,6 +205,13 @@ pub enum EventKind {
         port: u16,
         servers: Vec<UaServerInfo>,
     },
+    /// Nonterminal host, LDS or mDNS discoveries. The request travels in the payload
+    /// so Origin::Unsolicited cannot consume the search's only reply slot.
+    UaDiscoveryProgress {
+        request: super::RequestId,
+        servers: Vec<UaServerInfo>,
+    },
+    /// Complete, merged network search result, including earlier progress.
     UaNetworkFound {
         servers: Vec<UaNetworkInfo>,
     },

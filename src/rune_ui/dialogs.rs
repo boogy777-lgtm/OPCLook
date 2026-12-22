@@ -287,6 +287,9 @@ impl Form<'_> {
                     set(&mut s.app, v);
                 }
             });
+        if matches!(label, Tr::SessionTimeoutLabel | Tr::AcquisitionInterval) {
+            field = field.width(None);
+        }
         if matches!(
             label,
             Tr::UpdateInterval | Tr::OpTimeoutLabel | Tr::TestIntervalLabel

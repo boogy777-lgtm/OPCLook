@@ -182,7 +182,7 @@ impl TestServer {
         // retried on a port the OS picks as free; tests read `server.port`.
         let mut port = port;
         for _ in 0..4 {
-            match Self::try_start(port, &limits) {
+            match Self::try_start(port, |builder| limits(builder.limits_mut())) {
                 Ok(server) => return server,
                 Err(taken) => {
                     eprintln!("test server port {taken} taken, retrying on a free port");
@@ -195,7 +195,7 @@ impl TestServer {
 
     /// One start attempt; reserve the listener before constructing the server.
     /// `Err(port)` means the requested bind or subsequent start failed.
-    fn try_start(port: u16, limits: &impl Fn(&mut opcua::server::Limits)) -> Result<Self, u16> {
+    fn try_start(port: u16, configure: impl FnOnce(&mut ServerBuilder)) -> Result<Self, u16> {
         let listener = bind_test_listener(port).map_err(|_| port)?;
         let port = listener.local_addr().expect("listener address").port();
         listener
@@ -213,14 +213,14 @@ impl TestServer {
         let url = format!("opc.tcp://127.0.0.1:{port}/");
         // `build()` spawns background samplers: it needs the runtime context.
         let guard = rt.enter();
-        let mut builder = ServerBuilder::new_sample();
-        limits(builder.limits_mut());
-        let (server, handle) = builder
+        let mut builder = ServerBuilder::new_sample()
             .host("127.0.0.1")
             .port(port)
             .pki_dir(&dir)
             .trust_client_certs(true)
-            .discovery_urls(vec![url.clone()])
+            .discovery_urls(vec![url.clone()]);
+        configure(&mut builder);
+        let (server, handle) = builder
             .with_node_manager(simple_node_manager(
                 NamespaceMetadata {
                     namespace_uri: NS_URI.to_string(),
@@ -1591,6 +1591,62 @@ fn u15_host_search_on_loopback_finds_the_server_without_lds_noise() {
     assert!(
         noise.is_none(),
         "loopback is not asked for an LDS: {noise:?}"
+    );
+}
+
+#[test]
+fn u17_scan_then_auto_connect_to_plain_server_with_unresolvable_dns() {
+    use crate::bff::model::ScanId;
+    use crate::bff::net::NetworkBinding;
+
+    // The sample server listens on our loopback socket but publishes a plant
+    // hostname that cannot resolve on the engineering workstation.
+    let server = TestServer::try_start(0, |builder| {
+        let config = builder.config_mut();
+        config.tcp_config.host = "controller.invalid".into();
+        config.discovery_urls = vec![format!(
+            "opc.tcp://controller.invalid:{}/",
+            config.tcp_config.port
+        )];
+        config.endpoints.retain(|name, _| name == "none");
+    })
+    .expect("start plain server");
+    let (tx, rx) = channel();
+    server.rt.block_on(super::scanner::run_scan_job(
+        ScanId::new(1).unwrap(),
+        NetworkBinding::loopback(),
+        None,
+        std::net::Ipv4Addr::LOCALHOST.into(),
+        server.port,
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        &tx,
+    ));
+    let found = rx
+        .try_iter()
+        .find_map(|event| match event.kind {
+            EventKind::UaScanFound { servers, .. } => servers.into_iter().next(),
+            _ => None,
+        })
+        .expect("server published during scan");
+    let [hit] = found.endpoints.as_slice() else {
+        panic!("unexpected results: {found:?}")
+    };
+    assert_eq!(hit.url.as_str(), server.url);
+    assert_eq!(hit.security_policy.known(), Some(UaSecurityPolicy::None));
+    assert_eq!(hit.security_mode.known(), Some(UaSecurityMode::None));
+
+    let mut endpoint = EndpointSpec::ua(hit.url.as_str());
+    endpoint.ua_bind = Some(NetworkBinding::loopback());
+    let mut app = Harness::new();
+    let info = app.connect(SessionId::FIRST, endpoint).expect("Auto/Auto");
+    assert!(info.contains("not encrypted"), "{info:?}");
+    let key = ItemKey::FIRST;
+    let items = app.add_items(SessionId::FIRST, &[(key, server.node("Level"))]);
+    assert!(matches!(items.as_slice(), [(_, Ok(_))]), "{items:?}");
+    server.set("Level", Variant::Double(42.5));
+    assert!(
+        app.value_of(key, Duration::from_secs(10), |v| *v == Value::F64(42.5))
+            .is_some()
     );
 }
 

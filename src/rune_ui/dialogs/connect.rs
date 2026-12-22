@@ -7,15 +7,21 @@ use crate::net::{AdapterInfo, AdapterSelection, selectable_adapters};
 
 mod discovery;
 
+// Leave space for endpoint paths and security choices. Rune clamps the dialog
+// to the viewport and keeps the footer outside the scrollable body.
+const CONNECT_WIDTH: f32 = 640.0;
+
 impl Form<'_> {
     pub(super) fn connect(&mut self) -> Dialog {
         let d = &self.s.app.dialogs.connect;
         let lang = self.lang;
-        let dialog = self.dialog(
-            "connect",
-            tr(lang, Tr::ConnectToServer),
-            App::close_connect_dialog,
-        );
+        let dialog = self
+            .dialog(
+                "connect",
+                tr(lang, Tr::ConnectToServer),
+                App::close_connect_dialog,
+            )
+            .width(CONNECT_WIDTH);
         let mut actions = footer().child(self.action(Tr::Cancel, true, App::close_connect_dialog));
         if d.connecting.is_some() {
             return dialog
@@ -47,31 +53,38 @@ impl Form<'_> {
                     .build(self.k),
             );
         }
+        if d.pane == ConnectPane::Ua {
+            tabs = tabs.child(rune::el().grow(1.0)).child(
+                text(fmt(
+                    lang,
+                    Tr::UaSessionCounter,
+                    &[&self.s.app.ua_session_count(), &MAX_UA_SESSIONS],
+                ))
+                .font(self.k.ty.small)
+                .color(self.k.c.text_muted),
+            );
+        }
         let mut body = stack().child(tabs);
         if matches!(d.pane, ConnectPane::Network { .. }) {
             body = body.child(self.network());
         } else {
-            if let Some(recent) = self.recent(protocol) {
-                body = body.child(recent);
-            }
             let valid = match protocol {
                 Protocol::OpcDa => {
+                    // UA discovery only shows live results, never saved history.
+                    if let Some(recent) = self.recent(protocol) {
+                        body = body.child(recent);
+                    }
                     body = body.child(self.da_discovery());
                     !d.da_manual.trim().is_empty() || d.da_selected.is_some()
                 }
                 Protocol::OpcUa => {
-                    body = body
-                        .child(self.note(fmt(
-                            lang,
-                            Tr::UaSessionCounter,
-                            &[&self.s.app.ua_session_count(), &MAX_UA_SESSIONS],
-                        )))
-                        .child(self.ua_discovery())
-                        .child(self.ua_security());
-                    !d.ua_url.trim().is_empty() && !d.ua_search.subnet_active()
+                    body = body.child(self.ua_discovery()).child(self.ua_security());
+                    ua_can_connect(d)
                 }
             };
-            body = body.child(self.profile(Profile::Connection(protocol), protocol));
+            body = body
+                .child(super::super::line(self.k))
+                .child(self.profile(Profile::Connection(protocol), protocol));
             actions = actions.child(self.action(Tr::Connect, valid, connect));
         }
         let actions = if let Some(error) = &d.error {
@@ -137,14 +150,24 @@ impl Form<'_> {
                     },
                 )
                 .help(tr(lang, Tr::TrustServerCertTip)),
+            );
+        let identity = self.select(
+            "ua-identity",
+            Tr::IdentityLabel,
+            Some(&d.ua_identity),
+            identities,
+            |app, identity| app.dialogs.connect.ua_identity = identity,
+        );
+        let timeout = self
+            .number(
+                "session-timeout",
+                Tr::SessionTimeoutLabel,
+                f64::from(d.ua_session_timeout),
+                f64::from(SESSION_TIMEOUT_MIN_MS)..=f64::from(SESSION_TIMEOUT_MAX_MS),
+                |app, v| app.dialogs.connect.ua_session_timeout = v as u32,
             )
-            .child(self.select(
-                "ua-identity",
-                Tr::IdentityLabel,
-                Some(&d.ua_identity),
-                identities,
-                |app, identity| app.dialogs.connect.ua_identity = identity,
-            ));
+            .help(tr(lang, Tr::SessionTimeoutInfo));
+        fields = fields.child(line().child(identity.shrink()).child(timeout.shrink()));
         if d.ua_identity == UaIdentity::UserName {
             fields = fields.child(
                 line()
@@ -171,14 +194,6 @@ impl Form<'_> {
             );
         }
         fields
-            .child(self.number(
-                "session-timeout",
-                Tr::SessionTimeoutLabel,
-                f64::from(d.ua_session_timeout),
-                f64::from(SESSION_TIMEOUT_MIN_MS)..=f64::from(SESSION_TIMEOUT_MAX_MS),
-                |app, v| app.dialogs.connect.ua_session_timeout = v as u32,
-            ))
-            .child(self.note(tr(lang, Tr::SessionTimeoutInfo)))
     }
 
     fn recent(&mut self, protocol: Protocol) -> Option<El> {
@@ -371,6 +386,16 @@ pub(super) fn security_mode_label(lang: Lang, mode: UaSecurityMode) -> &'static 
         UaSecurityMode::SignAndEncrypt => tr(lang, Tr::SecModeSignAndEncrypt),
     }
 }
+fn ua_can_connect(dialog: &ConnectDialog) -> bool {
+    !dialog.ua_url.trim().is_empty()
+        && dialog.ua_search.confirmation_count().is_none()
+        && (dialog.ua_search.scan_id().is_none()
+            || dialog
+                .ua_discovered_endpoints
+                .iter()
+                .any(|ep| ep.url.as_str() == dialog.ua_url.trim()))
+}
+
 fn connect(app: &mut App) {
     let lang = app.lang();
     if !app.dialogs.connect.open || app.dialogs.connect.connecting.is_some() {
@@ -388,6 +413,11 @@ fn connect(app: &mut App) {
         return;
     };
     if protocol == Protocol::OpcUa {
+        // A selected result can be used immediately. Validate it first so an
+        // invalid identity or security setting never interrupts discovery.
+        if app.dialogs.connect.ua_search.scan_id().is_some() {
+            app.cancel_ua_subnet_scan();
+        }
         // Certificate trust is scoped to one endpoint, never a global setting.
         app.settings.ua.ua_security_policy = endpoint.ua_security_policy;
         app.settings.ua.ua_security_mode = endpoint.ua_security_mode;
@@ -415,7 +445,7 @@ fn endpoint_from_dialog(dialog: &ConnectDialog) -> Option<EndpointSpec> {
             Some(endpoint)
         }
         ConnectPane::Ua => {
-            if dialog.ua_search.subnet_active() || dialog.ua_url.trim().is_empty() {
+            if !ua_can_connect(dialog) {
                 return None;
             }
             let mut endpoint = EndpointSpec::ua(dialog.ua_url.trim().to_owned());

@@ -776,6 +776,135 @@ fn start_recorded_auto(app: &mut App) -> (RequestId, RequestId) {
 }
 
 #[test]
+fn fresh_ua_dialog_neither_probes_nor_lists_saved_endpoints() {
+    let saved = "opc.tcp://previous.invalid:4840";
+    let mut app = App::new_test_with_settings(Settings {
+        recent_endpoints: vec![EndpointSpec::ua(saved)],
+        last_ua_url: saved.into(),
+        ..Settings::default()
+    });
+    app.record_dispatches_for_test();
+    app.open_connect_dialog();
+    let d = &app.dialogs.connect;
+    assert!(!d.ua_search.busy());
+    assert!(d.ua_search_host.is_empty() && d.ua_url.is_empty());
+    assert!(d.ua_search_results().is_empty() && d.ua_discovered_endpoints.is_empty());
+    assert!(app.dispatched_for_test().is_empty());
+    assert_eq!(app.settings.recent_endpoints.len(), 1);
+}
+
+fn network_hit(url: &str) -> crate::bff::model::UaNetworkInfo {
+    crate::bff::model::UaNetworkInfo {
+        application_name: "Station".into(),
+        application_uri: "urn:station".into(),
+        discovery_urls: vec![url.parse().unwrap()],
+    }
+}
+
+#[test]
+fn network_progress_is_scoped_to_the_active_search_and_deduplicated() {
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    app.record_dispatches_for_test();
+    app.dialogs.connect.ua_lds_host = "127.0.0.1".into();
+    app.search_ua_network();
+    let request = app.dialogs.connect.ua_search.network_request().unwrap();
+    let url = "opc.tcp://10.1.0.5:4840/Plant";
+    let progress = |request, url: &str| EventKind::UaDiscoveryProgress {
+        request,
+        servers: vec![network_hit(url).into()],
+    };
+    app.on_event_for_test(progress(request.successor().unwrap(), url));
+    assert!(app.dialogs.connect.ua_discovered_endpoints.is_empty());
+    app.on_event_for_test(progress(request, url));
+    assert!(app.dialogs.connect.ua_search.network_searching());
+    assert_eq!(app.dialogs.connect.ua_discovered_endpoints.len(), 1);
+    assert!(app.dialogs.connect.ua_url.is_empty());
+    app.on_event_for_test_with_request(
+        Owner::Discovery,
+        request,
+        EventKind::UaNetworkFound {
+            servers: vec![network_hit(url)],
+        },
+    );
+    app.on_event_for_test(progress(request, "opc.tcp://late.invalid:4840"));
+    assert!(!app.dialogs.connect.ua_search.busy());
+    assert_eq!(app.dialogs.connect.ua_search_results.len(), 1);
+    assert_eq!(app.dialogs.connect.ua_search_results[0].endpoints.len(), 1);
+    assert_eq!(app.dialogs.connect.ua_discovered_endpoints.len(), 1);
+
+    app.dialogs.connect.ua_scan_error = Some("old scan".into());
+    app.search_ua_network();
+    let current = app.dialogs.connect.ua_search.network_request().unwrap();
+    app.on_event_for_test(progress(request, url));
+    let d = &app.dialogs.connect;
+    assert!(d.ua_scan_error.is_none());
+    assert!(d.ua_search_results.is_empty() && d.ua_discovered_endpoints.is_empty());
+    app.close_connect_dialog();
+    app.on_event_for_test(progress(current, url));
+    assert!(app.dialogs.connect.ua_discovered_endpoints.is_empty());
+}
+
+#[test]
+fn network_hits_are_selectable_while_host_reply_is_pending() {
+    use crate::bff::model::{
+        AdvertisedMode, AdvertisedPolicy, UaEndpointInfo, UaSecurityMode, UaSecurityPolicy,
+        UaServerInfo,
+    };
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    let (host, network) = start_recorded_auto(&mut app);
+    let first = "opc.tcp://10.1.0.5:4840/Plant";
+    let second = "opc.tcp://10.1.0.6:4840/Plant";
+    app.on_event_for_test(EventKind::UaDiscoveryProgress {
+        request: network,
+        servers: vec![network_hit(first).into()],
+    });
+    assert_eq!(app.dialogs.connect.ua_search.auto_pending_count(), 2);
+    assert_eq!(app.dialogs.connect.ua_discovered_endpoints.len(), 1);
+    app.dialogs.connect.ua_url = first.into();
+    app.on_event_for_test_with_request(
+        Owner::Discovery,
+        network,
+        EventKind::UaNetworkFound {
+            servers: vec![network_hit(first), network_hit(second)],
+        },
+    );
+    assert!(app.dialogs.connect.ua_search.host_searching());
+    assert!(!app.dialogs.connect.ua_search.network_searching());
+    assert_eq!(app.dialogs.connect.ua_discovered_endpoints.len(), 2);
+    app.on_event_for_test_with_request(
+        Owner::Discovery,
+        host,
+        EventKind::UaServersFound {
+            host: "127.0.0.1".into(),
+            port: 4840,
+            servers: vec![UaServerInfo {
+                application_name: "Station".into(),
+                application_uri: "urn:station".into(),
+                endpoints: vec![UaEndpointInfo {
+                    url: first.parse().unwrap(),
+                    security_policy: AdvertisedPolicy::Known(UaSecurityPolicy::None),
+                    security_mode: AdvertisedMode::Known(UaSecurityMode::None),
+                }],
+            }],
+        },
+    );
+    let d = &app.dialogs.connect;
+    assert_eq!(d.ua_search, UaSearch::Idle);
+    assert_eq!(d.ua_url, first);
+    assert_eq!(d.ua_discovered_endpoints.len(), 2);
+    assert!(
+        d.ua_discovered_endpoints
+            .iter()
+            .any(|e| e.url.as_str() == first && !e.is_discovery_url())
+    );
+    assert_eq!(d.ua_security_policy, UaSecurityPolicy::Auto);
+    assert_eq!(d.ua_security_mode, UaSecurityMode::Auto);
+    assert!(app.validate_ua_security());
+}
+
+#[test]
 fn combined_ua_search_preserves_security_variants_at_same_url() {
     use crate::bff::model::{UaEndpointInfo, UaServerInfo};
     let mut app = App::new_test();
@@ -827,6 +956,12 @@ fn combined_ua_search_shows_a_loopback_server_once_while_running() {
             security_mode: crate::bff::model::AdvertisedMode::from_wire("None"),
         }],
     };
+    app.on_event_for_test(EventKind::UaDiscoveryProgress {
+        request: host,
+        servers: vec![server.clone()],
+    });
+    assert_eq!(app.dialogs.connect.ua_discovered_endpoints.len(), 1);
+    assert_eq!(app.dialogs.connect.ua_search.auto_pending_count(), 2);
     app.on_event_for_test_with_request(
         Owner::Discovery,
         host,
