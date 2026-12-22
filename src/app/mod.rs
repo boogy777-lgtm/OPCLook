@@ -237,6 +237,9 @@ impl App {
         for notice in loaded.notices {
             app.report_settings_notice(notice);
         }
+        if app.settings.check_updates_on_start {
+            app.dialogs.about.updates.check();
+        }
         app.journal.info_l(Tr::AppStarted, &[]);
         app
     }
@@ -691,6 +694,12 @@ impl App {
         self.engine
             .set_auto_reconnect(self.settings.view.options.auto_reconnect);
         let mut changed = self.poll_events();
+        if self.dialogs.about.updates.poll() {
+            if let crate::updates::Status::Failed(error) = self.dialogs.about.updates.status {
+                self.journal.error(error.message(self.lang()));
+            }
+            changed = true;
+        }
         changed |= self.tick();
         changed |= self.drain_read_observations();
         changed |= self.table_view_session != self.active_session;
@@ -1383,6 +1392,7 @@ impl App {
     /// localized diagnostics so the host can display failures on its own surface.
     #[must_use]
     pub fn shutdown(&mut self) -> Vec<String> {
+        self.dialogs.about.updates.shutdown();
         let save_error = self.save_settings();
         let sessions: Vec<(SessionId, Protocol)> = self
             .sessions

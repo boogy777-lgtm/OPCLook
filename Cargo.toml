@@ -58,6 +58,9 @@ serde_json = "1"
 thiserror = "2"
 chrono = "0.4"
 rfd = "0.15"
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b", default-features = false, features = ["net"] }
+semver = "1"
+tempfile = "3"
 
 [workspace.dependencies]
 opc_da_bindings = { git = "https://github.com/Ronbb/rust_opc", rev = "da44a99265f9706618bbe506c98f714f2aa46f0b" }

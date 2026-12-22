@@ -444,6 +444,26 @@ fn render_desktop_gallery() {
         app.select_only(1);
         app
     };
+    for (name, theme) in [
+        ("OPCLook-About.png", Theme::Light),
+        ("OPCLook-Update.png", Theme::Dark),
+    ] {
+        use crate::updates::{Package, Status, fixture};
+        let mut app = demo(theme);
+        app.dialogs.about.open = true;
+        let mut release = fixture(Package::Setup);
+        release.size = 15_744_530;
+        app.dialogs.about.updates.status = if theme == Theme::Light {
+            Status::Available(release)
+        } else {
+            app.settings.check_updates_on_start = true;
+            Status::Downloading {
+                release,
+                done: 9_750_000,
+            }
+        };
+        render(app, name);
+    }
     render(demo(Theme::Dark), "OPCLook-Monitor.png");
     let mut connect = demo(Theme::Light);
     connect.open_connect_dialog();
@@ -481,4 +501,144 @@ fn render_desktop_gallery() {
     settings.open_options_dialog();
     render(settings, "OPCLook-Settings.png");
     render(demo(Theme::Light), "OPCLook-Light.png");
+}
+
+#[test]
+fn about_defaults_to_offline_and_persists_opt_in_without_starting_a_download() {
+    use crate::updates::{PROJECT, RELEASES, Status};
+    let mut app = App::new_test();
+    app.settings.set_lang(Lang::Ru);
+    let mut rt = desktop(app, MIN_WINDOW);
+    rt.click("action-About");
+    rt.frame(0.);
+    assert!(rt.state.app.dialogs.about.open);
+    assert!(!rt.state.app.settings.check_updates_on_start);
+    assert!(matches!(
+        rt.state.app.dialogs.about.updates.status,
+        Status::Idle
+    ));
+    rt.click("update-auto");
+    rt.frame(0.);
+    assert!(rt.state.app.settings.check_updates_on_start);
+    assert!(
+        crate::settings::Settings::load()
+            .settings
+            .check_updates_on_start
+    );
+    assert!(matches!(
+        rt.state.app.dialogs.about.updates.status,
+        Status::Idle
+    ));
+    rt.click("about-project");
+    rt.frame(0.);
+    rt.click("about-releases");
+    rt.frame(0.);
+    assert_eq!(rt.take_url_requests(), vec![PROJECT, RELEASES]);
+    rt.click("about-details");
+    rt.state.sync();
+    rt.frame(0.);
+    assert!(rt.state.app.dialogs.about.diagnostics);
+    assert!(rt.state.app.dialogs.about.certificate_subject.is_some());
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(0.);
+    assert!(!rt.state.app.dialogs.about.open);
+}
+
+#[test]
+fn about_keeps_progress_on_reopen_and_never_offers_a_second_download() {
+    use crate::updates::{Failure, Package, Status, fixture};
+    for lang in [Lang::Ru, Lang::En, Lang::Zh] {
+        let mut app = App::new_test();
+        app.settings.set_lang(lang);
+        let release = fixture(Package::Setup);
+        app.dialogs.about.updates.status = Status::Available(release.clone());
+        let mut rt = desktop(app, MIN_WINDOW);
+        rt.click("update-notice");
+        rt.frame(0.);
+        assert!(
+            !rt.find_by_role("button", tr(lang, Tr::UpdateDownload))
+                .unwrap()
+                .disabled
+        );
+        rt.state.app.dialogs.about.updates.status = Status::Downloading { release, done: 2 };
+        rt.invalidate();
+        rt.frame(0.);
+        rt.click("about-close");
+        rt.frame(0.);
+        rt.click("action-About");
+        rt.frame(0.);
+        assert!(
+            rt.find_by_role("button", tr(lang, Tr::UpdateDownload))
+                .unwrap()
+                .disabled
+        );
+        rt.state.app.dialogs.about.updates.status = Status::Failed(Failure::Integrity);
+        rt.invalidate();
+        rt.frame(0.);
+        assert!(
+            !rt.find_by_role("button", tr(lang, Tr::UpdateRetry))
+                .unwrap()
+                .disabled
+        );
+        assert!(
+            rt.find_all_by_role("button", tr(lang, Tr::UpdateInstall))
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn about_dismisses_one_version_and_retains_manual_access() {
+    use crate::updates::{Package, Status, fixture};
+    let mut app = App::new_test();
+    app.settings.set_lang(Lang::En);
+    let mut release = fixture(Package::Portable);
+    app.dialogs.about.updates.status = Status::Available(release.clone());
+    let mut rt = desktop(app, MIN_WINDOW);
+    rt.click("update-dismiss");
+    rt.frame(0.);
+    assert_eq!(
+        crate::settings::Settings::load()
+            .settings
+            .dismissed_update
+            .as_deref(),
+        Some("0.2.0")
+    );
+    assert!(panels::about::notice(&rt.state, &Kit::neutral(false)).is_none());
+    rt.click("action-About");
+    rt.frame(0.);
+    assert!(
+        rt.find_by_role("button", tr(Lang::En, Tr::UpdateDownload))
+            .is_ok()
+    );
+    rt.click("about-close");
+    rt.frame(0.);
+    release.version = "0.3.0".to_owned();
+    rt.state.app.dialogs.about.updates.status = Status::Available(release);
+    assert!(panels::about::notice(&rt.state, &Kit::neutral(false)).is_some());
+}
+
+#[test]
+fn about_reveals_a_portable_package_without_installing_or_dropping_the_session() {
+    use crate::updates::{Package, ready_for_test};
+    let mut app = App::new_test();
+    app.seed_session(SessionId::FIRST, EndpointSpec::ua("opc.tcp://demo.invalid"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("OPCLook-0.2.0-Portable-x64.zip");
+    let file = std::fs::File::create(&path).unwrap();
+    app.dialogs.about.open = true;
+    app.dialogs.about.updates.status = ready_for_test(Package::Portable, file, path.clone());
+    let mut rt = desktop(app, MIN_WINDOW);
+    assert!(
+        rt.find_all_by_role("button", tr(rt.state.app.lang(), Tr::UpdateInstall))
+            .is_empty()
+    );
+    assert!(rt.take_path_requests().is_empty());
+    rt.click("update-action");
+    rt.frame(0.);
+    let paths = rt.take_path_requests();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].path, path);
+    assert_eq!(paths[0].action, rune::PathAction::Reveal);
+    assert_eq!(rt.state.active().unwrap().state, SessionState::Connected);
 }

@@ -270,7 +270,11 @@ pub struct OptionsDialog {
     pub focus_pending: bool,
 }
 
+#[derive(Default)]
 pub struct AboutDialog {
+    pub(crate) updates: crate::updates::Updater,
+    pub(crate) diagnostics: bool,
+    pub(crate) error: Option<String>,
     pub open: bool,
     pub(crate) certificate_subject: Option<Option<String>>,
 }
@@ -359,10 +363,7 @@ impl Default for Dialogs {
                 draft: Options::default(),
                 focus_pending: false,
             },
-            about: AboutDialog {
-                open: false,
-                certificate_subject: None,
-            },
+            about: AboutDialog::default(),
             message: None,
             confirm: None,
         }

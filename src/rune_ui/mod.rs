@@ -133,6 +133,9 @@ fn toolbar(s: &State, k: &Kit) -> El {
         }
     }
     bar = bar.child(el().grow(1.0));
+    if let Some(notice) = panels::about::notice(s, k) {
+        bar = bar.child(notice);
+    }
     for action in [Import, Export, Palette, Journal, Script, Settings, About] {
         bar = bar.child(action.button(s, k, false));
     }

@@ -24,3 +24,4 @@ pub mod journal;
 pub use opclook_engine::metadata as net;
 pub mod rune_ui;
 pub mod settings;
+mod updates;

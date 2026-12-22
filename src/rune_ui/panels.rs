@@ -1,6 +1,7 @@
 //! Auxiliary views share the application model with the main workspace.
 //! Rune owns transient editing, focus and drag state.
 
+pub(super) mod about;
 pub mod csv;
 mod files;
 mod palette;
@@ -8,7 +9,7 @@ mod palette;
 pub(super) use files::{load_tree_csv, save_tree_csv};
 
 use super::State;
-use crate::app::{App, BottomTab, CsvImportJob, CsvImportState, SessionState};
+use crate::app::{App, BottomTab, CsvImportJob, CsvImportState};
 use crate::columns::ColumnId;
 use crate::constants::{BOTTOM_PANEL_DEFAULT_HEIGHT, ITEM_SPACING, TABLE_ROW_HEIGHT};
 use crate::i18n::{Tr, fmt, tr};
@@ -38,7 +39,7 @@ pub(super) fn sync(s: &mut State) -> bool {
         dirty = true;
     }
     let about = &mut s.app.dialogs.about;
-    if about.open && about.certificate_subject.is_none() {
+    if about.open && about.diagnostics && about.certificate_subject.is_none() {
         about.certificate_subject = Some(crate::bff::ua::client_cert_subject());
         dirty = true;
     } else if !about.open {
@@ -240,7 +241,7 @@ pub(super) fn modal(s: &State, _cx: &mut Cx<State>, k: &Kit) -> Option<El> {
     } else if app.dialogs.palette.open {
         palette::dialog(s, k)
     } else if app.dialogs.about.open {
-        about(app, k)
+        about::dialog(app, k)
     } else {
         return None;
     };
@@ -438,73 +439,6 @@ fn columns(s: &State, k: &Kit) -> Dialog {
                         .build(k),
                 ),
         )
-}
-
-fn about(app: &App, k: &Kit) -> Dialog {
-    let lang = app.lang();
-    let heading = |label| {
-        text(tr(lang, label))
-            .font(k.ty.ui_medium)
-            .color(k.c.text_base)
-            .wrap()
-    };
-    let detail = |value: String| {
-        text(value)
-            .font(k.ty.ui)
-            .color(k.c.text_muted)
-            .w_full()
-            .wrap_anywhere()
-            .selectable(true)
-    };
-    let mut body = col()
-        .w_full()
-        .gap(ITEM_SPACING.1)
-        .child(heading(Tr::ConnectedServers));
-    if app.sessions.is_empty() {
-        body = body.child(detail(tr(lang, Tr::NoConnectedServers).to_owned()));
-    }
-    for session in &app.sessions {
-        let state = match session.state {
-            SessionState::Connected => Tr::Connected,
-            SessionState::Connecting => Tr::Connecting,
-            SessionState::Disconnected => Tr::NoLink,
-        };
-        body = body.child(detail(format!(
-            "{} ({}) · {}",
-            session.display_name,
-            session.protocol(),
-            tr(lang, state)
-        )));
-        if !session.info.is_empty() {
-            body = body.child(detail(session.info.clone()));
-        }
-    }
-    let pki = crate::bff::ua::pki_dir_public();
-    body = body
-        .child(heading(Tr::PkiPathLabel))
-        .child(detail(pki.display().to_string()))
-        .child(heading(Tr::ClientCertSubjectLabel));
-    if let Some(subject) = &app.dialogs.about.certificate_subject {
-        body = body.child(detail(
-            subject
-                .as_deref()
-                .unwrap_or_else(|| tr(lang, Tr::NoClientCert))
-                .to_owned(),
-        ));
-    }
-    let close = |s: &mut State| {
-        s.app.dialogs.about.open = false;
-        s.app.dialogs.about.certificate_subject = None;
-    };
-    Dialog::new("about", tr(lang, Tr::AboutTitle))
-        .description(format!(
-            "{} {}",
-            tr(lang, Tr::TestOpcClient),
-            env!("CARGO_PKG_VERSION")
-        ))
-        .on_close(close)
-        .child(body)
-        .footer(Button::new(tr(lang, Tr::Close)).on_press(close).build(k))
 }
 
 #[cfg(test)]

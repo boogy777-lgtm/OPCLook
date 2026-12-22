@@ -217,6 +217,11 @@ pub struct Settings {
     pub ua: UaPrefs,
     #[serde(flatten)]
     pub network: NetworkPrefs,
+    /// Only contact GitHub at startup when explicitly enabled in About.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub check_updates_on_start: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dismissed_update: Option<String>,
     pub last_da_host: String,
     pub last_da_server: String,
     pub last_ua_url: String,
