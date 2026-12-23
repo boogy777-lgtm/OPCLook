@@ -56,26 +56,6 @@ jobs:
         env:
           OPCLOOK_HELPER_TEST_NO_MANIFEST: "1"
         run: cargo test --locked -p opclook-nethelper
-      - name: Build x64 debug package and test both installer scopes
-        shell: pwsh
-        run: |
-          ./scripts/build-windows-release.ps1 -Target $env:CARGO_BUILD_TARGET -Configuration debug -TestAllUsers -Destination "$env:RUNNER_TEMP/installer"
-      - name: Keep the verified setup wizard for PR reviewers
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: OPCLook-Windows-x64-setup-debug
-          path: ${{ runner.temp }}/installer/*-Setup-x64-debug.exe
-          if-no-files-found: error
-          retention-days: 7
-      - name: Keep the verified test build for PR reviewers
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: OPCLook-Windows-x64-debug
-          path: target/x86_64-pc-windows-msvc/debug/package/
-          if-no-files-found: error
-          retention-days: 7
       - name: OPC UA loopback probe (diagnostic)
         continue-on-error: true
         run: cargo test --locked -p opclook-backend --lib loopback_tcp_without_opc_ua_is_not_a_scan_result -- --nocapture
@@ -125,9 +105,9 @@ jobs:
           path: ${{ runner.temp }}/screenshots/*.png
           if-no-files-found: error
 
-  package:
+  build-windows:
     # A new release note matching Cargo.toml opts a main commit into publishing.
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: windows-2025
     timeout-minutes: 100
     outputs:
@@ -148,18 +128,99 @@ jobs:
           $notes = "docs/releases/$version.md"
           $changed = git diff --name-only --diff-filter=A 'HEAD^' HEAD -- $notes
           if ($LASTEXITCODE -ne 0) { throw 'Failed to inspect release notes' }
-          if (($changed -contains $notes) -or ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and (Test-Path $notes))) {
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -or ($changed -contains $notes) -or ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and (Test-Path $notes))) {
             "version=$version" >> $env:GITHUB_OUTPUT
           }
-      - name: Build optimized x64 client, ZIP and installer, then verify installation
+      - name: Install pinned cargo-about
+        if: steps.plan.outputs.version != ''
+        shell: pwsh
+        run: |
+          $tool = 'cargo-about-0.9.3-x86_64-pc-windows-msvc'
+          $archive = "$env:RUNNER_TEMP/$tool.tar.gz"
+          Invoke-WebRequest "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$tool.tar.gz" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02') {
+            throw 'Unexpected cargo-about archive'
+          }
+          tar -xzf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot extract cargo-about' }
+          "$env:RUNNER_TEMP\$tool" >> $env:GITHUB_PATH
+      - name: Build the release binaries once and collect notices
         if: steps.plan.outputs.version != ''
         shell: pwsh
         env:
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-        run: ./scripts/build-windows-release.ps1 -TestAllUsers -Destination "$env:RUNNER_TEMP/release"
+        run: |
+          ./scripts/package-release.ps1 -Configuration release
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (!$dumpbin) { throw 'Cannot verify the static CRT without dumpbin' }
+          foreach ($exe in Get-ChildItem 'target/x86_64-pc-windows-msvc/release/package/*.exe') {
+            $imports = & $dumpbin /nologo /dependents $exe.FullName
+            if ($LASTEXITCODE -ne 0 -or ($imports -match '(VCRUNTIME|MSVCP|ucrtbase|api-ms-win-crt-).*\.dll')) {
+              throw "Unexpected dynamic C runtime or invalid imports in $exe"
+            }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.version != ''
+        with:
+          name: Windows-x64-stage
+          path: target/x86_64-pc-windows-msvc/release/package/
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    needs: build-windows
+    if: needs.build-windows.outputs.version != ''
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Windows-x64-stage
+          path: ${{ runner.temp }}/stage
+      - name: Verify the previous full installer for upgrade tests
+        shell: pwsh
+        run: |
+          $previous = "$env:RUNNER_TEMP/previous.exe"
+          Invoke-WebRequest 'https://github.com/boogy777-lgtm/OPCLook/releases/download/v0.3.1/OPCLook-0.3.1-Setup-x64.exe' -OutFile $previous
+          if ((Get-FileHash $previous).Hash -ne 'f7576848332e452c70b7c685653fd8f83ecb744c4109da545813d5678a240fff') {
+            throw 'Unexpected OPCLook 0.3.1 installer'
+          }
+      - name: Import optional Windows signing key on main only
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (!$env:WINDOWS_CERTIFICATE) { return }
+          $pfx = Join-Path $env:RUNNER_TEMP 'opclook-sign.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+            $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+            $certs = @(Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My |
+              Where-Object HasPrivateKey)
+            if ($certs.Count -ne 1) { throw 'Expected one Windows code signing key' }
+            "OPCLOOK_SIGN_THUMBPRINT=$($certs[0].Thumbprint)" >> $env:GITHUB_ENV
+          } finally {
+            Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+          }
+      - name: Package Setup, Portable and EXE and verify both installation scopes
+        shell: pwsh
+        run: |
+          $sign = @{}
+          if ($env:OPCLOOK_SIGN_THUMBPRINT) { $sign.SigningThumbprint = $env:OPCLOOK_SIGN_THUMBPRINT }
+          ./scripts/build-windows-release.ps1 -PackageDir "$env:RUNNER_TEMP/stage" -TestAllUsers @sign `
+            -PreviousInstaller "$env:RUNNER_TEMP/previous.exe" -Destination "$env:RUNNER_TEMP/release"
+      - name: Remove temporary Windows signing key
+        if: always() && env.OPCLOOK_SIGN_THUMBPRINT != ''
+        shell: pwsh
+        run: Remove-Item -LiteralPath "Cert:\CurrentUser\My\$env:OPCLOOK_SIGN_THUMBPRINT" -DeleteKey -Force
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Windows-x64
           path: ${{ runner.temp }}/release/*
@@ -167,11 +228,13 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: [windows, linux, cli-win32, package]
-    if: github.ref == 'refs/heads/main' && needs.package.outputs.version != ''
+    needs: [windows, linux, cli-win32, build-windows, package]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build-windows.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,14 +243,30 @@ jobs:
         with:
           name: Windows-x64
           path: dist
+      - name: Verify the exact set of release assets
+        working-directory: dist
+        env:
+          VERSION: ${{ needs.build-windows.outputs.version }}
+        run: |
+          set -euo pipefail
+          sha256sum --strict --check SHA256SUMS.txt
+          for suffix in Setup-x64.exe Portable-x64.zip x64.exe; do
+            test -s "OPCLook-$VERSION-$suffix"
+          done
+          test -s THIRD-PARTY-LICENSES.html
+          test "$(find . -type f | wc -l)" -eq 5
+      - name: Attest the release artifacts
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
       - name: Publish the verified build for this commit
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.package.outputs.version }}
+          VERSION: ${{ needs.build-windows.outputs.version }}
         run: |
           set -euo pipefail
-          (cd dist && sha256sum --check SHA256SUMS.txt)
           gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" \
             --title "OPCLook $VERSION · Windows x64" --notes-file "docs/releases/$VERSION.md"
           gh release view "v$VERSION" --json url,assets
