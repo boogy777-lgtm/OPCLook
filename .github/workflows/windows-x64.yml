@@ -106,7 +106,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    # A new release note matching Cargo.toml opts a main commit into publishing.
+    # Build for PRs; on main, publish only a version with notes and no existing tag.
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: windows-2025
     timeout-minutes: 100
@@ -120,16 +120,35 @@ jobs:
       - name: Identify a new release
         id: plan
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           $metadata = cargo metadata --format-version 1 --no-deps --locked
           if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
           $version = (($metadata | ConvertFrom-Json).packages | Where-Object name -eq 'opclook').version
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a stable version' }
           $notes = "docs/releases/$version.md"
-          $changed = git diff --name-only --diff-filter=A 'HEAD^' HEAD -- $notes
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to inspect release notes' }
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -or ($changed -contains $notes) -or ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and (Test-Path $notes))) {
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
             "version=$version" >> $env:GITHUB_OUTPUT
+          } elseif (Test-Path -LiteralPath $notes -PathType Leaf) {
+            # Never republish an existing version. Query the remote, not a shallow checkout:
+            # fetch-depth: 2 does not necessarily include release tags.
+            $tagUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/git/ref/tags/v$version"
+            $headers = @{
+              Authorization = "Bearer $env:GITHUB_TOKEN"
+              Accept = 'application/vnd.github+json'
+              'X-GitHub-Api-Version' = '2022-11-28'
+            }
+            try {
+              Invoke-RestMethod -Uri $tagUrl -Headers $headers -ErrorAction Stop | Out-Null
+              Write-Host "Release v$version already exists; skip publishing."
+            } catch {
+              if ($_.Exception.Response.StatusCode -ne [System.Net.HttpStatusCode]::NotFound) { throw }
+              Write-Host "Release v$version is not tagged; package and publish."
+              "version=$version" >> $env:GITHUB_OUTPUT
+            }
+          } else {
+            Write-Host "No release notes at $notes; skip publishing."
           }
       - name: Install pinned cargo-about
         if: steps.plan.outputs.version != ''
