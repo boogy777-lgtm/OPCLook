@@ -1,16 +1,14 @@
-# Stage a release, verify a real per-user installation, then publish only verified files.
+# Compile and verify the same installer for PR builds and release packages.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Target = 'x86_64-pc-windows-msvc'
+    [string]$Target = 'x86_64-pc-windows-msvc',
+    [ValidateSet('release', 'debug')]
+    [string]$Configuration = 'release',
+    [switch]$TestAllUsers
 )
 $ErrorActionPreference = 'Stop'
 if (Test-Path Env:OPCLOOK_CHECK_ONLY_SKIP_RESOURCES) { throw 'Windows resources are required' }
-
-function Invoke-SetupCheck([string]$Exe, [string[]]$Options) {
-    $process = Start-Process -FilePath $Exe -ArgumentList $Options -Wait -PassThru
-    if ($process.ExitCode -ne 0) { throw "$Exe failed with code $($process.ExitCode)" }
-}
 
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
@@ -24,33 +22,17 @@ try {
     if (!$iscc) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
     if (!(Test-Path -LiteralPath $iscc)) { throw 'Install Inno Setup 6 before packaging' }
 
-    & "$PSScriptRoot/package-release.ps1" -Configuration release -Target $Target
-    $package = Join-Path $metadata.target_directory "$Target/release/package"
+    & "$PSScriptRoot/package-release.ps1" -Configuration $Configuration -Target $Target
+    $package = Join-Path $metadata.target_directory "$Target/$Configuration/package"
     $out = (New-Item -ItemType Directory -Force -Path $Destination).FullName
     $setupName = "$name-Setup-x64"
+    if ($Configuration -eq 'debug') { $setupName += '-debug' }
     $installer = Join-Path $out "$setupName.exe"
     & $iscc "/DPackageDir=$package" "/DOutputDirPath=$out" "/DOutputName=$setupName" "/DAppVersion=$version" "$PSScriptRoot/opclook.iss"
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
 
-    $work = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
-    $app = Join-Path $work 'OPCLook test'
-    $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
-    Invoke-SetupCheck $installer ($silent + @('/TASKS=""', "/DIR=`"$app`""))
-    $exe = Join-Path $app 'opclook.exe'
-    try {
-        foreach ($file in Get-ChildItem -LiteralPath $package -File -Recurse) {
-            $copy = Join-Path $app ([IO.Path]::GetRelativePath($package, $file.FullName))
-            if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $copy).Hash) {
-                throw "Installed file does not match the release payload: $copy"
-            }
-        }
-        & (Join-Path $app 'opclook-cli.exe') --help
-        if ($LASTEXITCODE -ne 0) { throw 'Installed CLI did not start' }
-    } finally {
-        Invoke-SetupCheck (Join-Path $app 'unins000.exe') $silent
-    }
-    if (Test-Path -LiteralPath $exe) { throw 'The installed client was not removed' }
-    Write-Host 'Installer verification passed: installed files, CLI launch, uninstall.'
+    & "$PSScriptRoot/test-windows-installer.ps1" -Installer $installer -Package $package -TestAllUsers:$TestAllUsers
+    if ($Configuration -eq 'debug') { return }
 
     $standalone = Join-Path $out "$name-x64.exe"
     Copy-Item (Join-Path $package 'opclook.exe') -Destination $standalone

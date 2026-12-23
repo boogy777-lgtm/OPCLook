@@ -12,8 +12,12 @@ AppPublisherURL=https://github.com/boogy777-lgtm/OPCLook
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+; Keep an update in the original scope (including per-user installs from 0.3.0).
+UsePreviousPrivileges=yes
 DefaultDirName={autopf}\{#Product}
 DisableProgramGroupPage=yes
+RestartApplications=no
 WizardStyle=modern
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\{#Client}
@@ -36,3 +40,6 @@ Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 [Icons]
 Name: "{autoprograms}\{#Product}"; Filename: "{app}\{#Client}"; WorkingDir: "{app}"
 Name: "{autodesktop}\{#Product}"; Filename: "{app}\{#Client}"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#Client}"; Description: "{cm:LaunchProgram,{#Product}}"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
