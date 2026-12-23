@@ -172,14 +172,13 @@ fn empty_advertised_name_falls_back_to_address() {
 /// add-children job actually issued (request-id correlation).
 #[track_caller]
 fn feed_browse(app: &mut App, session: SessionId, node_id: &str, children: Vec<BrowseNode>) {
+    // These synthetic replies bypass App::poll and its end-of-tick pump.
+    app.pump_tree_browses();
     let request_id = app
         .add_children
-        .as_ref()
-        .and_then(|job| {
-            job.in_flight
-                .iter()
-                .find_map(|(rid, node)| (node == node_id).then_some(*rid))
-        })
+        .get(&session)
+        .and_then(|job| job.in_flight.as_ref())
+        .and_then(|(rid, node, _)| (node == node_id).then_some(*rid))
         .unwrap_or_else(|| panic!("no in-flight add-children browse for {node_id}"));
     app.on_event_for_test_with_request(
         session,
@@ -252,7 +251,10 @@ fn add_children_handles_branch_with_only_nested_items() {
     let ids: Vec<&str> = app.rows.iter().map(|r| r.item_id.as_str()).collect();
     assert!(ids.contains(&"i1"), "nested item must be added: {ids:?}");
     assert_eq!(app.rows.len(), 1);
-    assert!(app.add_children.is_none(), "job must self-cancel when done");
+    assert!(
+        app.add_children.is_empty(),
+        "job must self-cancel when done"
+    );
 }
 
 #[test]
@@ -308,7 +310,7 @@ fn add_children_walks_three_levels_and_deduplicates() {
     let mut ids: Vec<&str> = app.rows.iter().map(|r| r.item_id.as_str()).collect();
     ids.sort();
     assert_eq!(ids, vec!["d1", "d2", "deep"]);
-    assert!(app.add_children.is_none());
+    assert!(app.add_children.is_empty());
 }
 
 #[test]
@@ -346,7 +348,7 @@ fn add_children_cycles_are_guarded() {
         vec![branch_node("a", "A", true), item_node("x", "X")],
     );
     // The cycle node 'a' must not be re-browsed; the job completes.
-    assert!(app.add_children.is_none());
+    assert!(app.add_children.is_empty());
     let ids: Vec<&str> = app.rows.iter().map(|r| r.item_id.as_str()).collect();
     assert_eq!(ids, vec!["x"]);
 }
@@ -376,12 +378,9 @@ fn add_children_ignores_unrelated_browse_request_id() {
 
     let job_request = app
         .add_children
-        .as_ref()
-        .and_then(|job| {
-            job.in_flight
-                .iter()
-                .find_map(|(rid, node)| (node == "a").then_some(*rid))
-        })
+        .get(&SessionId::FIRST)
+        .and_then(|job| job.in_flight.as_ref())
+        .and_then(|(rid, node, _)| (node == "a").then_some(*rid))
         .expect("job browse in flight");
     // A manual browse of the same node gets its own request id.
     let manual_request = app
@@ -405,7 +404,7 @@ fn add_children_ignores_unrelated_browse_request_id() {
         "manual browse must not advance the job"
     );
     assert!(
-        app.add_children.is_some(),
+        !app.add_children.is_empty(),
         "job must still await its own reply"
     );
 
@@ -418,7 +417,7 @@ fn add_children_ignores_unrelated_browse_request_id() {
         },
     );
     assert_eq!(app.rows.len(), 1, "job reply must add the item");
-    assert!(app.add_children.is_none(), "job completes after its reply");
+    assert!(app.add_children.is_empty(), "job completes after its reply");
 }
 
 #[test]
@@ -442,11 +441,14 @@ fn add_children_disconnect_cancels_job() {
     );
     app.set_tree_focus(crate::bff::model::SessionId::new(1).unwrap(), 1);
     app.add_selected_children();
-    assert!(app.add_children.is_some());
+    assert!(!app.add_children.is_empty());
 
     // A disconnect during the job cancels it.
     app.disconnect_session(crate::bff::model::SessionId::new(1).unwrap());
-    assert!(app.add_children.is_none(), "disconnect must cancel the job");
+    assert!(
+        app.add_children.is_empty(),
+        "disconnect must cancel the job"
+    );
     // Reconnect through a real correlated Connect before simulating link loss.
     let session = SessionId::new(1).unwrap();
     let endpoint = EndpointSpec::da("", "Srv.Test");
@@ -480,14 +482,14 @@ fn add_children_disconnect_cancels_job() {
     );
     app.set_tree_focus(session, 1);
     app.add_selected_children();
-    assert!(app.add_children.is_some());
+    assert!(!app.add_children.is_empty());
     app.on_event_for_test_at(
         crate::bff::model::SessionId::new(1).unwrap(),
         EventKind::Disconnected {
             reason: BackendMsg::raw("lost"),
         },
     );
-    assert!(app.add_children.is_none());
+    assert!(app.add_children.is_empty());
 }
 
 /// OPC UA Part 4 requires the initial value notification for a new monitored
@@ -553,35 +555,262 @@ fn add_items_reply_reads_confirmed_keys_once() {
 }
 
 #[test]
-fn starting_new_job_replaces_previous_for_same_session() {
+fn add_children_queues_multiple_selections_without_losing_focus_or_duplicates() {
     let mut app = App::new_test();
-    app.seed_session(
-        crate::bff::model::SessionId::new(1).unwrap(),
-        EndpointSpec::da("", "Srv.Test"),
+    let session = SessionId::FIRST;
+    app.seed_session(session, EndpointSpec::da("", "Srv.Test"));
+    let a = app.seed_tree_item(session, None, 0, branch_node("a", "A", true));
+    let b = app.seed_tree_item(session, None, 0, branch_node("b", "B", true));
+    let c = app.seed_tree_item(session, None, 0, branch_node("c", "C", true));
+    app.set_tree_focus(session, a);
+    app.add_selected_tree();
+    app.set_tree_focus(session, b);
+    app.add_selected_tree();
+    app.add_dropped_tree(session, vec![b, c, a]);
+    feed_browse(&mut app, session, "a", vec![item_node("x", "X")]);
+    feed_browse(&mut app, session, "b", vec![item_node("y", "Y")]);
+    feed_browse(&mut app, session, "c", vec![item_node("z", "Z")]);
+    assert!(app.add_children.is_empty());
+    assert_eq!(app.rows.len(), 3);
+    assert_eq!(app.selected_tree, Some((session, b)));
+    assert_eq!(app.tree_focus, Some((session, b)));
+    assert!(app.tree_focused);
+    assert!(!app.tree_item(session, b).unwrap().expanded);
+}
+
+#[test]
+fn add_children_ua_follows_structured_variables_but_single_add_does_not() {
+    let mut app = tree_app();
+    let session = SessionId::FIRST;
+    let folder = app.seed_tree_item(session, None, 0, branch_node("p", "P", true));
+    let mut parent = item_node("v", "V");
+    parent.has_children = true;
+    let variable = app.seed_tree_item(session, Some(folder), 1, parent.clone());
+    app.set_tree_focus(session, variable);
+    app.add_selected_tree();
+    assert_eq!(app.rows.len(), 1);
+    assert!(app.add_children.is_empty());
+    app.set_tree_focus(session, folder);
+    app.add_selected_tree();
+    app.set_tree_focus(session, variable);
+    feed_browse(
+        &mut app,
+        session,
+        "p",
+        vec![parent.clone(), branch_node("f", "F", true)],
     );
-    for node_id in ["a", "b"] {
-        app.seed_tree_item(
-            crate::bff::model::SessionId::new(1).unwrap(),
-            None,
-            0,
-            BrowseNode {
-                node_id: node_id.to_string(),
-                name: node_id.to_string(),
-                kind: NodeKind::Branch,
-                has_children: true,
-            },
-        );
-    }
-    app.set_tree_focus(crate::bff::model::SessionId::new(1).unwrap(), 1);
-    app.add_selected_children();
+    // Browse real folders ahead of potential properties, and guard aliases.
+    feed_browse(&mut app, session, "f", vec![parent]);
+    feed_browse(
+        &mut app,
+        session,
+        "v",
+        vec![branch_node("p", "P", true), item_node("prop", "Prop")],
+    );
+    assert!(app.add_children.is_empty());
     assert_eq!(
-        app.add_children.as_ref().map(|j| j.session),
-        Some(crate::bff::model::SessionId::new(1).unwrap())
+        app.rows
+            .iter()
+            .map(|r| r.item_id.as_str())
+            .collect::<Vec<_>>(),
+        ["v", "prop"]
     );
-    // Starting another job for the same session replaces the in-flight one.
-    app.set_tree_focus(crate::bff::model::SessionId::new(1).unwrap(), 2);
-    app.add_selected_children();
-    assert!(app.add_children.is_some());
+    assert_eq!(app.tree_focus, Some((session, variable)));
+    assert!(app.tree_item(session, variable).is_some());
+}
+
+#[test]
+fn add_children_ua_skips_freshly_browsed_empty_variable() {
+    let mut app = tree_app();
+    let session = SessionId::FIRST;
+    let folder = app.seed_tree_item(session, None, 0, branch_node("p", "P", true));
+    let mut variable = item_node("v", "V");
+    variable.has_children = true;
+    let leaf = app.seed_tree_item(session, Some(folder), 1, variable.clone());
+    let request = app.browse_item(session, leaf).unwrap();
+    app.on_event_for_test_with_request(
+        session,
+        request,
+        EventKind::Browse {
+            node_id: "v".to_string(),
+            children: vec![],
+        },
+    );
+    app.set_tree_focus(session, folder);
+    app.add_selected_tree();
+    feed_browse(&mut app, session, "p", vec![variable]);
+    assert_eq!(app.rows.len(), 1);
+    assert!(app.add_children.is_empty());
+}
+
+#[test]
+fn add_children_browse_error_releases_only_failed_request_and_continues() {
+    let mut app = tree_app();
+    let session = SessionId::FIRST;
+    let a = app.seed_tree_item(session, None, 0, branch_node("a", "A", true));
+    let b = app.seed_tree_item(session, None, 0, branch_node("b", "B", true));
+    app.add_dropped_tree(session, vec![a, b]);
+    let request = app.add_children[&session].in_flight.as_ref().unwrap().0;
+    app.on_event_for_test_with_request(
+        session,
+        request,
+        EventKind::Error {
+            operation: Operation::Browse,
+            message: BackendMsg::TimeoutBrowse,
+        },
+    );
+    assert!(!app.tree_item(session, a).unwrap().loading);
+    feed_browse(&mut app, session, "b", vec![item_node("ok", "OK")]);
+    assert_eq!(app.rows.len(), 1);
+    assert!(app.add_children.is_empty());
+}
+
+#[test]
+fn add_children_session_cancel_preserves_other_job_and_ignores_late_reply() {
+    let mut app = tree_app();
+    let one = SessionId::FIRST;
+    let two = one.successor().unwrap();
+    let a = app.seed_tree_item(one, None, 0, branch_node("a", "A", true));
+    app.set_tree_focus(one, a);
+    app.add_selected_tree();
+    let request = app.add_children[&one].in_flight.as_ref().unwrap().0;
+    app.seed_session(two, EndpointSpec::da("", "Other.Test"));
+    let b = app.seed_tree_item(two, None, 0, branch_node("b", "B", true));
+    app.set_tree_focus(two, b);
+    app.add_selected_tree();
+    assert_eq!(app.add_children.len(), 2);
+    app.cancel_add_children(one);
+    assert!(!app.tree_item(one, a).unwrap().loading);
+    app.on_event_for_test_with_request(
+        one,
+        request,
+        EventKind::Browse {
+            node_id: "a".to_string(),
+            children: vec![item_node("late", "Late")],
+        },
+    );
+    assert_eq!(app.session(one).unwrap().tree.len(), 1);
+    feed_browse(&mut app, two, "b", vec![item_node("ok", "OK")]);
+    assert_eq!(app.rows.len(), 1);
+    assert_eq!(app.rows[0].session, two);
+    assert!(app.add_children.is_empty());
+}
+
+#[test]
+fn add_children_reports_a_possibly_truncated_single_browse() {
+    let mut app = tree_app();
+    let limit = opclook_engine::metadata::MAX_BROWSE_NODES;
+    let id = app.seed_tree_item(SessionId::FIRST, None, 0, branch_node("wide", "Wide", true));
+    app.set_tree_focus(SessionId::FIRST, id);
+    app.add_selected_tree();
+    let children = (0..limit)
+        .map(|i| branch_node(&i.to_string(), "method", false))
+        .collect();
+    feed_browse(&mut app, SessionId::FIRST, "wide", children);
+    assert!(
+        journal_lines(&app)
+            .iter()
+            .any(|line| { line.contains("wide") && line.contains(&limit.to_string()) })
+    );
+}
+
+#[test]
+fn add_children_cap_rejects_excess_without_losing_already_queued_work() {
+    let mut app = tree_app();
+    let session = SessionId::FIRST;
+    let id = app.seed_tree_item(session, None, 0, branch_node("p", "P", true));
+    app.set_tree_focus(session, id);
+    app.add_selected_tree();
+    app.add_children.get_mut(&session).unwrap().cap = 3;
+    feed_browse(
+        &mut app,
+        session,
+        "p",
+        vec![
+            branch_node("a", "A", true),
+            branch_node("b", "B", true),
+            branch_node("e", "Excess", true),
+        ],
+    );
+    assert_eq!(app.add_children[&session].visited.len(), 3);
+    assert!(app.add_children[&session].capped);
+    feed_browse(&mut app, session, "a", vec![item_node("x", "X")]);
+    feed_browse(&mut app, session, "b", vec![item_node("y", "Y")]);
+    assert_eq!(app.rows.len(), 2);
+    assert!(app.add_children.is_empty());
+}
+
+#[test]
+fn add_children_deeper_folder_displaces_only_unsent_variable_probe_at_cap() {
+    let mut app = tree_app();
+    let session = SessionId::FIRST;
+    let id = app.seed_tree_item(session, None, 0, branch_node("p", "P", true));
+    app.set_tree_focus(session, id);
+    app.add_selected_tree();
+    app.add_children.get_mut(&session).unwrap().cap = 3;
+    let mut variable = item_node("v", "V");
+    variable.has_children = true;
+    feed_browse(
+        &mut app,
+        session,
+        "p",
+        vec![variable, branch_node("a", "A", true)],
+    );
+    assert_eq!(app.add_children[&session].probes.len(), 1);
+    feed_browse(&mut app, session, "a", vec![branch_node("b", "B", true)]);
+    assert_eq!(app.add_children[&session].visited.len(), 3);
+    assert!(app.add_children[&session].probes.is_empty());
+    assert!(app.add_children[&session].capped);
+    feed_browse(&mut app, session, "b", vec![item_node("deep", "Deep")]);
+    assert!(app.add_children.is_empty());
+    assert_eq!(
+        app.rows
+            .iter()
+            .map(|r| r.item_id.as_str())
+            .collect::<Vec<_>>(),
+        ["v", "deep"]
+    );
+}
+
+#[test]
+fn add_children_yields_to_periodic_poll_between_browse_requests() {
+    use crate::bff::model::{AcquisitionConfig, UpdateMode};
+    let mut app = App::new_test();
+    let session = SessionId::FIRST;
+    let mut endpoint = EndpointSpec::ua("opc.tcp://fixture.invalid");
+    let mut profile = AcquisitionConfig::ua_default();
+    profile.update_mode = UpdateMode::Poll;
+    profile.interval_ms = 1000;
+    endpoint.acquisition = Some(profile);
+    app.seed_session(session, endpoint);
+    app.record_dispatches_for_test();
+    let existing = app.seed_row(session, "existing", "Existing", Value::I64(5));
+    app.sync_fixture_sessions();
+    let folder = app.seed_tree_item(session, None, 0, branch_node("p", "P", true));
+    app.set_tree_focus(session, folder);
+    app.add_selected_tree();
+    let mut variable = item_node("v", "V");
+    variable.has_children = true;
+    feed_browse(&mut app, session, "p", vec![variable]);
+    app.tick_at(Instant::now() + Duration::from_secs(2));
+    let read = app
+        .dispatched_for_test()
+        .into_iter()
+        .find_map(|command| match command.kind {
+            CommandKind::Read { keys } if keys.contains(&existing) => command.request_id,
+            _ => None,
+        })
+        .expect("periodic read must run before the variable probe");
+    assert!(app.add_children[&session].in_flight.is_none());
+    app.on_event(Event {
+        owner: session.into(),
+        origin: Origin::Reply(read),
+        kind: EventKind::Values { values: vec![] },
+    });
+    let job = &app.add_children[&session];
+    assert!(matches!(&job.in_flight, Some((_, node, _)) if node == "v"));
+    feed_browse(&mut app, session, "v", vec![]);
+    assert!(app.add_children.is_empty());
 }
 
 #[test]
@@ -4142,6 +4371,79 @@ fn p2_oversized_action_is_visible_and_never_dispatched() {
     }
 }
 
+fn deferred_expansion_fixture() -> (App, RequestId, u64) {
+    let mut app = tree_app();
+    let session = SessionId::FIRST;
+    app.record_dispatches_for_test();
+    let key = app.seed_row(session, "tag", "Tag", Value::I64(1));
+    app.sync_fixture_sessions();
+    let read = app
+        .send(
+            session,
+            Protocol::OpcUa,
+            CommandKind::Read { keys: vec![key] },
+        )
+        .unwrap();
+    let id = app.seed_tree_item(session, None, 0, branch_node("folder", "Folder", true));
+    app.sessions[0].tree[0].loaded = false;
+    assert!(app.sessions[0].toggle_tree(id));
+    app.expand_tree_item(session, id);
+    app.expand_tree_item(session, id);
+    assert_eq!(app.dispatched_for_test().len(), 1);
+    assert_eq!(app.sessions[0].deferred_expansions.len(), 1);
+    (app, read, id)
+}
+
+#[test]
+fn deferred_expansion_resumes_once_and_late_reply_respects_collapse() {
+    let (mut app, read, id) = deferred_expansion_fixture();
+    let session = SessionId::FIRST;
+    app.on_event(Event {
+        owner: session.into(),
+        origin: Origin::Reply(read),
+        kind: EventKind::Values { values: vec![] },
+    });
+    assert!(app.tree_item(session, id).unwrap().loading);
+    app.expand_tree_item(session, id);
+    let commands = app.dispatched_for_test();
+    assert_eq!(commands.len(), 2);
+    assert!(
+        matches!(&commands[1].kind, CommandKind::Browse { node_id, .. } if node_id == "folder")
+    );
+    assert!(!app.sessions[0].toggle_tree(id));
+    app.on_event_for_test_with_request(
+        session,
+        commands[1].request_id.unwrap(),
+        EventKind::Browse {
+            node_id: "folder".into(),
+            children: vec![item_node("child", "Child")],
+        },
+    );
+    let parent = app.tree_item(session, id).unwrap();
+    assert!(parent.loaded && !parent.loading && !parent.expanded);
+    assert_eq!(app.sessions[0].visible_tree_indices().len(), 1);
+}
+
+#[test]
+fn deferred_expansion_drops_collapsed_and_superseded_requests() {
+    for suspend in [false, true] {
+        let (mut app, read, id) = deferred_expansion_fixture();
+        if suspend {
+            app.sessions[0].suspend_ua_tree();
+            app.resume_ua_tree(SessionId::FIRST, false);
+        } else {
+            assert!(!app.sessions[0].toggle_tree(id));
+        }
+        assert!(app.sessions[0].deferred_expansions.is_empty());
+        app.on_event(Event {
+            owner: SessionId::FIRST.into(),
+            origin: Origin::Reply(read),
+            kind: EventKind::Values { values: vec![] },
+        });
+        assert_eq!(app.dispatched_for_test().len(), 1);
+    }
+}
+
 #[test]
 fn deferred_add_children_keeps_exact_item_until_read_reply() {
     let (mut app, _) = profile_fixture();
@@ -4171,18 +4473,23 @@ fn deferred_add_children_keeps_exact_item_until_read_reply() {
     let before = app.dispatched_for_test().len();
     app.set_tree_focus(session, selected);
     app.add_selected_children();
-    let job = app.add_children.as_ref().expect("deferred job retained");
-    assert_eq!(job.queue.front().map(String::as_str), Some("duplicate"));
-    assert_eq!(job.initial_item_id, Some(selected));
-    assert!(job.in_flight.is_empty());
+    let job = app
+        .add_children
+        .get(&session)
+        .expect("deferred job retained");
+    assert_eq!(
+        job.queue.front(),
+        Some(&("duplicate".into(), Some(selected)))
+    );
+    assert!(job.in_flight.is_none());
     assert_eq!(app.dispatched_for_test().len(), before);
     app.on_event(Event {
         owner: session.into(),
         origin: Origin::Reply(read),
         kind: EventKind::Values { values: vec![] },
     });
-    let job = app.add_children.as_ref().expect("job resumed");
-    let browse = *job.in_flight.keys().next().expect("one browse issued");
+    let job = app.add_children.get(&session).expect("job resumed");
+    let browse = job.in_flight.as_ref().expect("one browse issued").0;
     assert!(job.queue.is_empty());
     app.on_event(Event {
         owner: session.into(),
@@ -4313,7 +4620,7 @@ fn ua_recovery_invalidates_palette_and_cancels_recursive_browse_without_clearing
     let session = SessionId::FIRST;
     app.record_dispatches_for_test();
     app.start_add_children(session, "ns=2;s=old");
-    assert!(app.add_children.is_some());
+    assert!(!app.add_children.is_empty());
     app.open_command_palette();
     app.dialogs.palette.browse_node = "ns=2;s=old".into();
     let epoch = app.engine.connection_id(session);
@@ -4323,7 +4630,7 @@ fn ua_recovery_invalidates_palette_and_cancels_recursive_browse_without_clearing
             state: UaRecoveryState::ConnectionLost { status: 1 },
         },
     );
-    assert!(app.add_children.is_none());
+    assert!(app.add_children.is_empty());
     app.on_synced_event_for_test_at(
         session,
         EventKind::UaRecovery {

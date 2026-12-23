@@ -3,6 +3,11 @@ use crate::bff::model::{EndpointSpec, SessionId, Value};
 use crate::i18n::Lang;
 use rune::{Env, Key, KeyEvent, Runtime};
 
+#[path = "browse_tests.rs"]
+mod browse_tests;
+#[path = "write_tests.rs"]
+mod write_tests;
+
 fn desktop(app: App, size: (f32, f32)) -> Runtime<State> {
     let mut rt = Runtime::new(State::new(app), view, size, Env::new(false, 1.0));
     rt.frame(0.);
@@ -483,6 +488,27 @@ fn render_desktop_gallery() {
         render(app, "OPCLook-Restart.png");
     }
     render(demo(Theme::Dark), "OPCLook-Monitor.png");
+    for (name, confirm) in [("OPCLook-Write.png", false), ("OPCLook-Confirm.png", true)] {
+        let mut app = demo(Theme::Light);
+        app.record_dispatches_for_test();
+        app.settings.view.options.confirm_write = true;
+        let target = app.seed_writable_row(
+            SessionId::FIRST,
+            "ns=2;s=Pump1/SpeedSP",
+            "SpeedSP",
+            Value::I64(1480),
+        );
+        app.rows_mut_for_test().last_mut().unwrap().data_type = Some("Int32".into());
+        app.select_only(app.rows().len() - 1);
+        app.open_write_dialog(vec![target]);
+        if confirm {
+            app.dialogs.write.text = "1400".into();
+            app.apply_write();
+            assert!(app.dialogs.confirm.is_some());
+        }
+        assert!(app.dispatched_for_test().is_empty());
+        render(app, name);
+    }
     let mut connect = demo(Theme::Light);
     connect.open_connect_dialog();
     connect.dialogs.connect.pane = ConnectPane::Ua;

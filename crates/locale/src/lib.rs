@@ -749,6 +749,7 @@ translation_keys! {
     AddChildrenProgress,
     /// Warning journaled when a recursive add-children job hits the node cap.
     AddChildrenCapHit,
+    BrowseResultLimit,
     /// Journaled when a dropped Branch (recursive job) produced nothing to add.
     FolChildrenNone,
 
@@ -1421,7 +1422,7 @@ fn ru(key: Tr) -> &'static str {
         WriteTypeLabel => "Тип записи:",
         ValueLabel => "Значение:",
         HintWriteValue => "true / 123 / 12.5 / текст / 2026-01-31 12:00:00",
-        ConfirmAfterWrite => "После нажатия \"Записать\" потребуется подтверждение.",
+        ConfirmAfterWrite => "Нажмите Enter или «Записать», затем подтвердите запись.",
         Write => "Записать",
 
         // ---- Columns dialog ----
@@ -1652,8 +1653,11 @@ fn ru(key: Tr) -> &'static str {
         DropCrossSession => "Перетаскивать можно только узлы активного сервера",
         DropEmptyBranch => "В ветке нет сигналов для добавления",
         AddChildrenProgress => "Добавление дочерних: {0}…",
-        AddChildrenCapHit => "Достигнут предел узлов ({0}); добавление дочерних остановлено",
-        FolChildrenNone => "Рекурсивное добавление не нашло сигналов в ветке",
+        AddChildrenCapHit => "Достигнут предел обхода ({0} узлов). Часть ветвей пропущена",
+        BrowseResultLimit => {
+            "В узле {0} получено предельное число элементов ({1}). Список может быть неполным"
+        }
+        FolChildrenNone => "Обход завершён без добавления новых сигналов",
 
         // ---- Session tabs ----
         AddTabTooltip => "Открыть диалог подключения",
@@ -2223,7 +2227,7 @@ fn en(key: Tr) -> &'static str {
         WriteTypeLabel => "Write type:",
         ValueLabel => "Value:",
         HintWriteValue => "true / 123 / 12.5 / text / 2026-01-31 12:00:00",
-        ConfirmAfterWrite => "Clicking \"Write\" will require confirmation.",
+        ConfirmAfterWrite => "Press Enter or click “Write”, then confirm the write.",
         Write => "Write",
 
         // ---- Columns dialog ----
@@ -2438,8 +2442,9 @@ fn en(key: Tr) -> &'static str {
         DropCrossSession => "Only nodes of the active server can be dragged here",
         DropEmptyBranch => "The branch has no signals to add",
         AddChildrenProgress => "Adding children: {0}…",
-        AddChildrenCapHit => "Node cap reached ({0}); adding children stopped",
-        FolChildrenNone => "Recursive add found no signals in the branch",
+        AddChildrenCapHit => "Browse limit reached ({0} nodes). Some branches were skipped",
+        BrowseResultLimit => "Node {0} reached the result limit ({1}). The list may be incomplete",
+        FolChildrenNone => "Browse finished without adding new signals",
 
         // ---- Session tabs ----
         AddTabTooltip => "Open the connect dialog",
@@ -2983,7 +2988,7 @@ fn zh(key: Tr) -> &'static str {
         WriteTypeLabel => "写入类型:",
         ValueLabel => "值:",
         HintWriteValue => "true / 123 / 12.5 / 文本 / 2026-01-31 12:00:00",
-        ConfirmAfterWrite => "点击 \"写入\" 后将需要确认。",
+        ConfirmAfterWrite => "按 Enter 键或点击“写入”，然后确认写入。",
         Write => "写入",
 
         // ---- Columns dialog ----
@@ -3190,8 +3195,9 @@ fn zh(key: Tr) -> &'static str {
         DropCrossSession => "只能拖放来自活动服务器的节点",
         DropEmptyBranch => "该分支没有可添加的信号",
         AddChildrenProgress => "正在添加子项: {0}…",
-        AddChildrenCapHit => "已达节点上限 ({0})；已停止添加子项",
-        FolChildrenNone => "递归添加未在此分支找到信号",
+        AddChildrenCapHit => "已达浏览节点上限（{0}），部分分支已跳过",
+        BrowseResultLimit => "节点 {0} 已达到结果数量上限（{1}），列表可能不完整",
+        FolChildrenNone => "浏览完成，未添加新信号",
 
         // ---- Session tabs ----
         AddTabTooltip => "打开连接对话框",

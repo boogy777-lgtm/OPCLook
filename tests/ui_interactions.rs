@@ -1207,12 +1207,9 @@ fn feed_job_browse(
 ) {
     let request_id = app
         .add_children
-        .as_ref()
-        .and_then(|job| {
-            job.in_flight
-                .iter()
-                .find_map(|(rid, node)| (node == node_id).then_some(*rid))
-        })
+        .get(&session)
+        .and_then(|job| job.in_flight.as_ref())
+        .and_then(|(rid, node, _)| (node == node_id).then_some(*rid))
         .unwrap_or_else(|| panic!("no in-flight add-children browse for {node_id}"));
     app.on_event_for_test_with_request(
         session,

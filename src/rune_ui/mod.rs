@@ -67,6 +67,12 @@ impl State {
     }
 }
 
+// Every step of a write needs its own plain Return, including when
+// confirmation is disabled. Preview runs after Rune handles IME composition.
+fn ignore_modified_enter(_: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    event.key == rune::Key::Enter && (tx.key_repeat() || !event.mods.is_empty())
+}
+
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let dirty = s.app.poll() | s.sync();
     tx.wake_after(MAILBOX_INTERVAL);

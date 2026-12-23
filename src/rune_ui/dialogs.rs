@@ -212,6 +212,18 @@ impl Form<'_> {
         get: fn(&App) -> &str,
         set: fn(&mut App, String),
     ) -> El {
+        self.input_with_submit(key, label, hint, get, set, None)
+    }
+
+    fn input_with_submit(
+        &self,
+        key: &'static str,
+        label: Tr,
+        hint: Option<Tr>,
+        get: fn(&App) -> &str,
+        set: fn(&mut App, String),
+        submit: Option<fn(&mut App)>,
+    ) -> El {
         let editor = move |value: &str| {
             let edit = TextEdit::new(value);
             if key == PASSWORD { edit.secure() } else { edit }
@@ -246,13 +258,28 @@ impl Form<'_> {
                     sync(s);
                 }
             });
+        if let Some(action) = submit {
+            // Rune submits only the focused field, after editing and IME handling.
+            input = input.on_submit(move |s: &mut State, tx: &mut Tx| {
+                if !tx.key_repeat() && tx.mods().is_empty() && s.dialogs.popup.is_none() {
+                    action(&mut s.app);
+                    sync(s);
+                }
+            });
+        }
         if key == PASSWORD {
             input = input.secure();
         }
         if matches!(label, Tr::SignalName | Tr::ValueLabel) {
             input = input.autofocus().select_all_on_focus(true);
         }
-        self.labeled(label, input.build(self.k).key(key))
+        let mut field = input.build(self.k).key(key);
+        if submit.is_some() {
+            // Rune scopes key previews to the modal. Its submit callback has
+            // no KeyEvent, so inspect the actual modifiers on the input first.
+            field = field.on_key_preview(super::ignore_modified_enter);
+        }
+        self.labeled(label, field)
     }
 
     fn number(

@@ -94,7 +94,7 @@ impl App {
                 }
             }
         }
-        changed |= self.pump_add_children();
+        changed |= self.pump_tree_browses();
         changed |= self.pump_ua_schema(now);
         changed
     }

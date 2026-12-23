@@ -1,5 +1,5 @@
 //! Reuse the normal tree Browse path for UA recovery and visible-folder checks.
-use super::tree::subtree_end;
+use super::tree::{BrowseMode, subtree_end};
 use super::{App, BrowseNode, SendOutcome, SessionId, SessionState, SessionView, TreeItem};
 use opclook_engine::ua_schema::Target;
 use std::ops::Range;
@@ -9,6 +9,7 @@ impl SessionView {
     pub(super) fn suspend_ua_tree(&mut self) {
         if let Some(ua) = self.ua_mut() {
             ua.schema.suspend();
+            self.deferred_expansions.clear();
             self.root_loading = false;
             for item in &mut self.tree {
                 item.loading = false;
@@ -57,10 +58,7 @@ impl App {
         let Some(session) = self.active_session else {
             return false;
         };
-        if self
-            .add_children
-            .as_ref()
-            .is_some_and(|job| job.session == session)
+        if self.add_children.contains_key(&session)
             || !self.session(session).is_some_and(|view| {
                 view.visible
                     && view.state == SessionState::Connected
@@ -87,7 +85,7 @@ impl App {
             }
         };
         if matches!(
-            self.browse_target_queued(session, node_id, item_id, true),
+            self.browse_target_queued(session, node_id, item_id, BrowseMode::Refresh),
             SendOutcome::Deferred
         ) {
             return false;
