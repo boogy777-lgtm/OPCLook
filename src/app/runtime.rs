@@ -90,11 +90,12 @@ impl App {
                 }
                 opclook_engine::Due::Reconnect { session } => {
                     self.project_session(session);
-                    self.attempt_auto_reconnect(session);
+                    self.attempt_auto_reconnect(session, now);
                 }
             }
         }
         changed |= self.pump_add_children();
+        changed |= self.pump_ua_schema(now);
         changed
     }
 }

@@ -41,6 +41,8 @@ fn setup(now: Instant) -> (Engine<()>, SessionId, ItemKey) {
             Protocol::OpcUa,
             CommandKind::AddItems {
                 items: vec![ItemSpec {
+                    ua_revision: 0,
+                    ua_expected: None,
                     key,
                     item_id: "ns=2;s=tag".into(),
                 }],
@@ -57,6 +59,7 @@ fn setup(now: Instant) -> (Engine<()>, SessionId, ItemKey) {
                     results: vec![(
                         key,
                         Ok(ItemInfo {
+                            ua_binding: None,
                             data_type: None,
                             type_id: None,
                             writable: true,
@@ -174,6 +177,8 @@ fn register_as(
                 Protocol::OpcUa,
                 CommandKind::AddItems {
                     items: vec![ItemSpec {
+                        ua_revision: 0,
+                        ua_expected: None,
                         key,
                         item_id: "ns=2;s=tag".into(),
                     }],
@@ -190,6 +195,7 @@ fn register_as(
                         results: vec![(
                             key,
                             Ok(ItemInfo {
+                                ua_binding: None,
                                 data_type: None,
                                 type_id: None,
                                 writable: true,
@@ -277,6 +283,7 @@ fn d_csv_128_cases_exercise_real_demand_creation_and_dispatch() {
                     Protocol::OpcUa,
                     CommandKind::Write {
                         request: WriteRequest {
+                            ua_revision: 0,
                             key,
                             value: Value::I64(42),
                             type_hint: None,
@@ -662,6 +669,7 @@ fn ua_read_timeout_does_not_schedule_pending_write_readback_before_disconnect() 
             Protocol::OpcUa,
             CommandKind::Write {
                 request: WriteRequest {
+                    ua_revision: 0,
                     key,
                     value: Value::I64(42),
                     type_hint: None,
@@ -927,6 +935,8 @@ fn ua_timeout_for_removed_inflight_key_still_stops_other_pending_read() {
             Protocol::OpcUa,
             CommandKind::AddItems {
                 items: vec![ItemSpec {
+                    ua_revision: 0,
+                    ua_expected: None,
                     key: other,
                     item_id: "ns=2;s=other".into(),
                 }],
@@ -943,6 +953,7 @@ fn ua_timeout_for_removed_inflight_key_still_stops_other_pending_read() {
                     results: vec![(
                         other,
                         Ok(ItemInfo {
+                            ua_binding: None,
                             data_type: None,
                             type_id: None,
                             writable: true,
@@ -1192,6 +1203,7 @@ fn held_browse_coalesces_strong_demands_without_blocking_another_session() {
             Protocol::OpcUa,
             CommandKind::Write {
                 request: WriteRequest {
+                    ua_revision: 0,
                     key,
                     value: Value::I64(42),
                     type_hint: None,
@@ -1353,6 +1365,7 @@ fn writes_before_dispatch_coalesce_but_later_write_and_push_need_another_read() 
                 Protocol::OpcUa,
                 CommandKind::Write {
                     request: WriteRequest {
+                        ua_revision: 0,
                         key,
                         value: Value::I64(42),
                         type_hint: None,
@@ -1563,6 +1576,8 @@ fn multi_key_batch_reports_independent_needs_and_missing_value() {
             Protocol::OpcUa,
             CommandKind::AddItems {
                 items: vec![ItemSpec {
+                    ua_revision: 0,
+                    ua_expected: None,
                     key: second,
                     item_id: "ns=2;s=second".into(),
                 }],
@@ -1579,6 +1594,7 @@ fn multi_key_batch_reports_independent_needs_and_missing_value() {
                     results: vec![(
                         second,
                         Ok(ItemInfo {
+                            ua_binding: None,
                             data_type: None,
                             type_id: None,
                             writable: true,
@@ -1606,6 +1622,7 @@ fn multi_key_batch_reports_independent_needs_and_missing_value() {
             Protocol::OpcUa,
             CommandKind::Write {
                 request: WriteRequest {
+                    ua_revision: 0,
                     key: first,
                     value: Value::I64(10),
                     type_hint: None,

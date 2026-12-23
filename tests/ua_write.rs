@@ -153,6 +153,8 @@ fn add_items(gateway: &Gateway, session: u64, items: &[String]) -> Event {
         .iter()
         .enumerate()
         .map(|(i, id)| ItemSpec {
+            ua_revision: 0,
+            ua_expected: None,
             key: ItemKey::new((i + 1) as u32).unwrap(),
             item_id: id.clone(),
         })
@@ -212,6 +214,7 @@ fn write_value(gateway: &Gateway, session: u64, key: ItemKey, value: Value) {
             protocol: Protocol::OpcUa,
             kind: CommandKind::Write {
                 request: WriteRequest {
+                    ua_revision: 0,
                     key,
                     value,
                     type_hint: None,
@@ -317,6 +320,7 @@ fn find_writable(
                 protocol: Protocol::OpcUa,
                 kind: CommandKind::Write {
                     request: WriteRequest {
+                        ua_revision: 0,
                         key,
                         value: trial.clone(),
                         type_hint: None,
@@ -345,6 +349,7 @@ fn find_writable(
                     protocol: Protocol::OpcUa,
                     kind: CommandKind::Write {
                         request: WriteRequest {
+                            ua_revision: 0,
                             key,
                             value: original.clone(),
                             type_hint: None,

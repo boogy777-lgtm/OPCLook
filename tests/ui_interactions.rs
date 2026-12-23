@@ -965,10 +965,16 @@ fn ua_reconnect_resubscribes_rows_and_resets_subscription_flag() {
         SubscriptionState::Inactive,
         "state must reset so a new subscription is created on re-add"
     );
-    assert_eq!(
-        view.ua().unwrap().ua_view_id.as_deref(),
-        Some("ns=1;s=view")
-    );
+    // A numeric namespace index can refer to a different View in the new session.
+    assert!(view.ua().unwrap().ua_view_id.is_none());
+    assert!(app.dispatched_for_test().iter().any(|cmd| matches!(
+        &cmd.kind,
+        opclook::bff::model::CommandKind::Browse {
+            node_id,
+            filter: opclook::bff::model::NodeClassFilter::Variables,
+            view_id: None,
+        } if node_id.is_empty()
+    )));
     assert_eq!(
         view.ua().unwrap().ua_browse_filter,
         opclook::bff::model::NodeClassFilter::Variables

@@ -446,7 +446,7 @@ impl App {
     /// Automatic reconnect fired by the timer. The `Waiting` attempt number is
     /// kept during the attempt so the counter keeps showing it; a failure
     /// schedules the next attempt, a `Connected` moves to `Idle`.
-    pub(super) fn attempt_auto_reconnect(&mut self, session: SessionId) {
+    pub(super) fn attempt_auto_reconnect(&mut self, session: SessionId, now: Instant) {
         let Some((endpoint, attempt)) =
             self.session(session).and_then(|view| match view.reconnect {
                 ReconnectState::Waiting { attempt, .. } => Some((view.endpoint().clone(), attempt)),
@@ -455,6 +455,32 @@ impl App {
         else {
             return;
         };
+        if endpoint.protocol == Protocol::OpcUa {
+            let dispatch = match self.engine.retry_ua(session, now, PendingCtx::None) {
+                Ok(None) => return,
+                Ok(Some(request)) => Ok(request),
+                Err(error) => Err(error),
+            };
+            self.project_session(session);
+            if matches!(
+                self.project_dispatch(
+                    session.into(),
+                    Protocol::OpcUa,
+                    Operation::Connect,
+                    dispatch,
+                    false
+                ),
+                SendOutcome::Sent(_)
+            ) {
+                let info = tr(self.lang(), Tr::Reconnecting).to_string();
+                if let Some(view) = self.session_mut(session) {
+                    view.info = info;
+                }
+                self.journal
+                    .info_l(Tr::AutoReconnectAtt, &[&attempt.to_string()]);
+            }
+            return;
+        }
         if attempt > RECONNECT_MAX_ATTEMPTS {
             if let Some(view) = self.session_mut(session) {
                 view.reconnect = ReconnectState::Exhausted;
@@ -495,30 +521,16 @@ impl App {
             return;
         }
         self.clear_pending_requests(session);
-        if protocol == Protocol::OpcDa {
-            if let Err(error) =
-                self.send_da_prepared(session, CommandKind::Connect { endpoint }, PendingCtx::None)
-            {
-                let message = error.localized(self.lang());
-                self.engine.manual_disconnect(session);
-                if let Some(view) = self.session_mut(session) {
-                    view.state = SessionState::Disconnected;
-                    view.info.clone_from(&message);
-                }
-                self.journal.error(message);
+        if let Err(error) =
+            self.send_da_prepared(session, CommandKind::Connect { endpoint }, PendingCtx::None)
+        {
+            let message = error.localized(self.lang());
+            self.engine.manual_disconnect(session);
+            if let Some(view) = self.session_mut(session) {
+                view.state = SessionState::Disconnected;
+                view.info.clone_from(&message);
             }
-        } else {
-            if self
-                .send(session, protocol, CommandKind::Connect { endpoint })
-                .is_none()
-            {
-                self.engine.manual_disconnect(session);
-                if let Some(view) = self.sessions.iter_mut().find(|s| s.id == session) {
-                    view.state = SessionState::Disconnected;
-                    view.info.clone_from(&self.status);
-                }
-                return;
-            }
+            self.journal.error(message);
         }
         self.journal
             .info_l(Tr::AutoReconnectAtt, &[&attempt.to_string()]);
@@ -675,6 +687,12 @@ impl App {
         view.reconnect = ReconnectState::Idle;
         view.read_in_flight = false;
         let protocol = endpoint.protocol;
+        if protocol == Protocol::OpcUa {
+            self.mark_session_rows_stale(session);
+            if let Some(view) = self.session_mut(session) {
+                view.suspend_ua_tree();
+            }
+        }
         self.cancel_write_confirmation_for_session(session);
         if let Err(cause) = self.engine.disconnect_untracked(session, protocol) {
             let message = opclook_locale::send_error_text(self.lang(), cause).to_string();

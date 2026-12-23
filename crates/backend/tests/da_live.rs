@@ -99,7 +99,12 @@ fn browse_and_read_scalar() {
         &gateway,
         3,
         CommandKind::AddItems {
-            items: vec![ItemSpec { key, item_id }],
+            items: vec![ItemSpec {
+                ua_revision: 0,
+                ua_expected: None,
+                key,
+                item_id,
+            }],
         },
     );
     assert!(

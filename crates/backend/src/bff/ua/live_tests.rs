@@ -561,6 +561,8 @@ impl Harness {
                 items: items
                     .iter()
                     .map(|(key, item_id)| ItemSpec {
+                        ua_revision: 0,
+                        ua_expected: None,
                         key: *key,
                         item_id: item_id.clone(),
                     })
@@ -696,6 +698,7 @@ fn added_node_is_reused_for_reads_and_writes() {
             session.into(),
             CommandKind::Write {
                 request: crate::bff::model::WriteRequest {
+                    ua_revision: 0,
                     key,
                     value: Value::Array(vec![Value::Array(vec![Value::I64(1)])]),
                     type_hint: None,
@@ -739,6 +742,7 @@ fn added_node_is_reused_for_reads_and_writes() {
         session.into(),
         CommandKind::Write {
             request: crate::bff::model::WriteRequest {
+                ua_revision: 0,
                 key,
                 value: Value::F64(12.5),
                 type_hint: None,
@@ -1033,6 +1037,7 @@ fn u1_commands_for_a_session_without_connection_get_exactly_one_error_each() {
         SessionId::new(5).unwrap().into(),
         CommandKind::Write {
             request: crate::bff::model::WriteRequest {
+                ua_revision: 0,
                 key: ItemKey::new(1).unwrap(),
                 value: Value::I64(1),
                 type_hint: None,
@@ -1946,6 +1951,8 @@ fn p1_run(server: &TestServer, total: usize, pushed: usize) -> (usize, usize, Ve
             .iter()
             .enumerate()
             .map(|(i, node)| ItemSpec {
+                ua_revision: 0,
+                ua_expected: None,
                 key: ItemKey::new((batch * 100 + i + 1) as u32).unwrap(),
                 item_id: node.clone(),
             })
@@ -2982,6 +2989,7 @@ fn new_session_scenario(swapped_namespace: bool) {
             session.into(),
             CommandKind::Write {
                 request: crate::bff::model::WriteRequest {
+                    ua_revision: 0,
                     key,
                     value: Value::F64(77.5),
                     type_hint: None,
@@ -3266,6 +3274,7 @@ fn browse_rejects_actual_delayed_sdk_reply_when_identity_gate_closes() {
         )
         .await
         .unwrap();
+        session.refresh_namespace_context().await.unwrap();
         let gate = session.identity_gate.clone();
         gate.store(false, Ordering::SeqCst);
         assert!(matches!(
@@ -3293,6 +3302,8 @@ fn browse_rejects_actual_delayed_sdk_reply_when_identity_gate_closes() {
         let (results, _) = session
             .add_items(
                 &[ItemSpec {
+                    ua_revision: 0,
+                    ua_expected: None,
                     key,
                     item_id: server.node("Level"),
                 }],
@@ -3328,6 +3339,8 @@ fn browse_rejects_actual_delayed_sdk_reply_when_identity_gate_closes() {
         proxy.hold_read.store(true, Ordering::SeqCst);
         proxy.armed.store(true, Ordering::SeqCst);
         let request = [ItemSpec {
+            ua_revision: 0,
+            ua_expected: None,
             key,
             item_id: server.node("Level"),
         }];
@@ -3346,7 +3359,8 @@ fn browse_rejects_actual_delayed_sdk_reply_when_identity_gate_closes() {
             "stale metadata must not become writable success"
         );
         assert!(!session.items.contains_key(&key));
-        assert!(!session.namespace_uris.contains_key(&key));
+        assert!(!session.bindings.contains_key(&key));
+        assert!(!session.write_allowed.contains(&key));
         gate.store(true, Ordering::SeqCst);
         // Model a completed recovery at the adapter seam: the gate is ready
         // again, but the held request belongs to the previous SDK revision.
@@ -3515,6 +3529,8 @@ fn add_recovery_during_create(kind: ObjectId, service: crate::bff::model::UaServ
         session.into(),
         CommandKind::AddItems {
             items: vec![ItemSpec {
+                ua_revision: 0,
+                ua_expected: None,
                 key,
                 item_id: server.node("Counter"),
             }],
@@ -3589,6 +3605,8 @@ fn add_timeout_during_create_subscription_is_not_success() {
         session.into(),
         CommandKind::AddItems {
             items: vec![ItemSpec {
+                ua_revision: 0,
+                ua_expected: None,
                 key,
                 item_id: server.node("Counter"),
             }],

@@ -135,15 +135,12 @@ impl UaSession {
         );
         // Keep an unambiguous SDK ID for deletion of blocked registrations;
         // it never authorizes values or appears in negotiated item facts.
-        for &key in &identity_missing {
-            let mut matches = snapshot
-                .iter()
-                .filter(|(sub, candidate, id)| *candidate == key && *sub != 0 && *id != 0);
-            if let Some(&(sub, _, id)) = matches.next()
-                && matches.next().is_none()
-            {
-                result.monitored.insert(key, (sub, id));
-            }
+        if !identity_missing.is_empty() {
+            super::recovery::retain_unique_handles(
+                &mut snapshot,
+                &identity_missing_set,
+                &mut result.monitored,
+            );
         }
         // A subsequent SDK event makes this sampled view obsolete; leave the
         // existing registration map intact and process the newer revision.

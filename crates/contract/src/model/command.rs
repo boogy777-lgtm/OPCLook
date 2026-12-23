@@ -34,8 +34,25 @@ impl BrowseNode {
     }
 }
 
+/// Identity and write contract observed on first registration. An empty
+/// binding represents an interrupted registration and cannot authorize reuse.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UaBinding {
+    pub server_uri: std::sync::Arc<str>,
+    pub namespace_uri: std::sync::Arc<str>,
+    pub identifier: std::sync::Arc<str>,
+    pub data_type: Option<std::sync::Arc<str>>,
+    pub value_rank: Option<i32>,
+    pub array_dimensions: Option<Vec<u32>>,
+    pub user_access_level: Option<u8>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ItemSpec {
+    /// An unsolicited SDK recovery cannot reinterpret a queued initial Add.
+    pub ua_revision: u64,
+    /// Set by the Engine when it restores a logical UA item.
+    pub ua_expected: Option<std::sync::Arc<UaBinding>>,
     pub key: ItemKey,
     pub item_id: String,
 }
@@ -74,6 +91,8 @@ impl VarType {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WriteRequest {
+    /// Captured by Engine before queuing. Initial UA sessions start at zero.
+    pub ua_revision: u64,
     pub key: ItemKey,
     pub value: Value,
     /// Optional OPC DA VARIANT type; UA writes do not use this hint.

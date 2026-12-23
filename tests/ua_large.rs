@@ -367,6 +367,8 @@ fn ua_large_browse_read_and_cycles() {
         .iter()
         .enumerate()
         .map(|(index, node_id)| ItemSpec {
+            ua_revision: 0,
+            ua_expected: None,
             key: opclook::bff::model::ItemKey::new((index + 1) as u32).unwrap(),
             item_id: node_id.clone(),
         })
@@ -440,6 +442,8 @@ fn ua_large_browse_read_and_cycles() {
         let cycle_specs: Vec<ItemSpec> = specs
             .iter()
             .map(|spec| ItemSpec {
+                ua_revision: 0,
+                ua_expected: None,
                 key: spec.key,
                 item_id: spec.item_id.clone(),
             })

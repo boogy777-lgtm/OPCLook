@@ -289,6 +289,7 @@ impl DataValue {
 
 #[derive(Clone, Debug)]
 pub struct ItemInfo {
+    pub ua_binding: Option<std::sync::Arc<super::UaBinding>>,
     pub data_type: Option<String>,
     /// OPC DA canonical VT_* code (None for OPC UA).
     pub type_id: Option<u16>,

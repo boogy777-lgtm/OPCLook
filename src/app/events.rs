@@ -420,8 +420,11 @@ impl App {
                     view.root_loading = true;
                     view.read_in_flight = false;
                     view.clear_tree();
-                    view.next_tree_id = 1;
+                    if !is_ua {
+                        view.next_tree_id = 1;
+                    }
                     if let Some(ua) = view.ua_mut() {
+                        ua.ua_view_id = None;
                         ua.ua_session_timeout_ms = endpoint
                             .ua_session_timeout
                             .unwrap_or_else(crate::settings::default_session_timeout);
@@ -431,6 +434,10 @@ impl App {
                     view.last_test = now;
                 } else {
                     return;
+                }
+                if is_ua {
+                    self.selected_tree = self.selected_tree.filter(|(id, _)| *id != session);
+                    self.tree_focus = self.tree_focus.filter(|(id, _)| *id != session);
                 }
                 self.journal
                     .info_l(Tr::ConnectedInfo, &[&endpoint.display_name(), &info]);
@@ -485,12 +492,10 @@ impl App {
                         if let Some(view) = self.session_mut(session) {
                             view.context_generation =
                                 view.context_generation.and_then(|n| n.checked_add(1));
-                            view.clear_tree();
-                            view.root_loaded = false;
-                            view.root_loading = false;
+                            view.suspend_ua_tree();
                         }
-                        self.selected_tree = self.selected_tree.filter(|(id, _)| *id != session);
-                        self.tree_focus = self.tree_focus.filter(|(id, _)| *id != session);
+                        self.mark_session_rows_stale(session);
+                        self.cancel_write_confirmation_for_session(session);
                         if self.dialogs.add_signal.session == Some(session) {
                             self.dialogs.add_signal.open = false;
                             self.dialogs.add_signal.resolving = None;
@@ -499,14 +504,7 @@ impl App {
                     }
                     UaRecoveryState::Reconnected { mode } => {
                         if mode == UaRecoveryMode::NewSession {
-                            if let Some(view) = self.session_mut(session) {
-                                view.clear_tree();
-                                view.root_loaded = false;
-                                view.root_loading = false;
-                            }
-                            self.selected_tree =
-                                self.selected_tree.filter(|(id, _)| *id != session);
-                            self.tree_focus = self.tree_focus.filter(|(id, _)| *id != session);
+                            self.discard_ua_tree(session);
                             for row in self.rows.iter_mut().filter(|row| row.session == session) {
                                 row.data_type = None;
                                 row.canonical_vt = None;
@@ -526,6 +524,7 @@ impl App {
                         .to_string()
                     }
                     UaRecoveryState::Reconciled { missing, ambiguous } => {
+                        self.resume_ua_tree(session, ambiguous || !missing.is_empty());
                         let detail = tr(lang, Tr::RecoveryMissing).to_string();
                         for key in &missing {
                             self.journal.error(format!("{}: {}", detail, key.get()));
@@ -554,7 +553,14 @@ impl App {
                         &[&known.to_string(), &total.to_string()],
                     ),
                     UaRecoveryState::Stopped { status } => {
-                        fmt(lang, Tr::RecoveryStopped, &[&format!("0x{status:08X}")])
+                        self.mark_session_rows_stale(session);
+                        self.cancel_write_confirmation_for_session(session);
+                        let detail = fmt(lang, Tr::RecoveryStopped, &[&format!("0x{status:08X}")]);
+                        if self.dialogs.connect.connecting == Some(session) {
+                            self.dialogs.connect.connecting = None;
+                            self.dialogs.connect.error = Some(detail.clone());
+                        }
+                        detail
                     }
                 };
                 self.status = text.clone();
@@ -724,16 +730,18 @@ impl App {
                         };
                         if let Some(item_id) = item_id {
                             if insert_children(view, item_id, children) {
+                                let is_ua = view.ua().is_some();
                                 if let Some(item) = view.tree.iter_mut().find(|t| t.id == item_id) {
+                                    item.expanded |= !is_ua || !item.loaded || !item.loading;
                                     item.loaded = true;
                                     item.loading = false;
-                                    item.expanded = true;
                                 }
                                 target = Some(item_id);
                             }
                         }
                     }
                 }
+                self.prune_tree_focus(session);
                 if palette_id_exhausted {
                     self.status = tr(self.lang(), Tr::PaletteBrowseLimit).to_string();
                     self.journal.error_l(Tr::PaletteBrowseLimit, &[]);
@@ -962,7 +970,7 @@ impl App {
                 }
                 self.log_reconnect(session);
             }
-            Operation::Browse => {
+            Operation::Browse | Operation::BrowseViews => {
                 if let Some(view) = self.session_mut(session) {
                     view.root_loading = false;
                     for item in &mut view.tree {
@@ -1006,7 +1014,6 @@ impl App {
                 }
             }
             Operation::Disconnect
-            | Operation::BrowseViews
             | Operation::Write
             | Operation::RemoveItems
             | Operation::Add

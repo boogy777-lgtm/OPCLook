@@ -75,7 +75,12 @@ impl App {
                 value_text_cache: Default::default(),
                 timestamp_text_cache: Default::default(),
             });
-            specs.push(ItemSpec { key, item_id });
+            specs.push(ItemSpec {
+                ua_revision: 0,
+                ua_expected: None,
+                key,
+                item_id,
+            });
             added += 1;
         }
         if specs.is_empty() {
@@ -107,19 +112,35 @@ impl App {
             return;
         };
         let protocol = view.protocol();
-        let mut specs = Vec::new();
+        let mut specs = self
+            .engine
+            .session(session)
+            .filter(|_| protocol == Protocol::OpcUa)
+            .map(|runtime| runtime.ua_restore_items())
+            .unwrap_or_default();
+        let initial = specs.is_empty();
         for row in self.rows.iter_mut().filter(|r| r.session == session) {
             row.pending = true;
+            if protocol == Protocol::OpcUa {
+                row.writable = false;
+                row.ua_access_known = false;
+                row.ua_type_id = None;
+                row.write_type = None;
+            }
             row.pending_push = None;
             row.last_read = None;
             row.times = Default::default();
             row.time_selection = Default::default();
             // The new session decides again which items it can push (P1).
             row.poll_only = false;
-            specs.push(ItemSpec {
-                key: row.key,
-                item_id: row.item_id.clone(),
-            });
+            if initial {
+                specs.push(ItemSpec {
+                    ua_revision: 0,
+                    ua_expected: None,
+                    key: row.key,
+                    item_id: row.item_id.clone(),
+                });
+            }
         }
         if !specs.is_empty() {
             let keys: Vec<ItemKey> = specs.iter().map(|spec| spec.key).collect();
@@ -132,7 +153,7 @@ impl App {
                 )
                 .is_none()
             {
-                for row in self.rows.iter_mut().filter(|row| keys.contains(&row.key)) {
+                for row in self.rows.iter_mut().filter(|row| row.session == session) {
                     row.pending = false;
                     row.pending_push = None;
                 }
@@ -354,6 +375,13 @@ impl App {
             if !row.writable {
                 return Err(fmt(lang, Tr::NotWritable, &[&row.display_name]));
             }
+            if self
+                .engine
+                .session(session)
+                .is_some_and(|view| view.ua_write_blocked(key))
+            {
+                return Err(tr(lang, Tr::StaleData).to_owned());
+            }
             Ok(pos)
         })
         .collect()
@@ -391,6 +419,7 @@ impl App {
                 Protocol::OpcUa => None,
             };
             requests.push(WriteRequest {
+                ua_revision: 0,
                 key: row.key,
                 value,
                 type_hint,

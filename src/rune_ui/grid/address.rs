@@ -187,6 +187,7 @@ fn ua_ready(s: &State, session: SessionId) -> bool {
     s.active().is_some_and(|view| {
         view.id == session
             && view.ua().is_some()
+            && view.tree_available()
             && view.state == SessionState::Connected
             && !view.root_loading
     })
@@ -196,8 +197,7 @@ fn change_view(s: &mut State, session: SessionId, view: Option<String>) {
     if ua_ready(s, session) {
         // Invalidate the previous subtree, selection and recursive operation
         // before any new browse can inherit the selected View.
-        s.app.set_ua_view(session, view);
-        s.app.reread_tree(session);
+        s.app.view_browse(session, view);
         sync(s);
     }
 }
@@ -228,6 +228,9 @@ fn activate(s: &mut State, key: &str) {
 }
 
 fn drag(s: &State, key: &str) -> Option<DragPayload> {
+    if !s.active()?.tree_available() {
+        return None;
+    }
     let tree = &s.grid.tree;
     let source = tree.get(key).filter(|node| node.kind.subscribable())?;
     let ids = if tree.is_selected(key) {
@@ -252,6 +255,7 @@ pub(super) fn drop_nodes(s: &mut State, drag: &DragNodes) {
     if s.app.sessions.iter().any(|view| {
         view.id == drag.session
             && view.context_generation == drag.generation
+            && view.tree_available()
             && view.state == SessionState::Connected
     }) {
         s.app.add_dropped_tree(drag.session, drag.ids.clone());
@@ -354,7 +358,7 @@ fn outline(s: &State, kit: &Kit) -> El {
     }
     let lang = s.app.lang();
     let controls = kit.clone();
-    let live = session.state == SessionState::Connected;
+    let live = session.state == SessionState::Connected && session.tree_available();
     Tree::new(
         |s: &State| &s.grid.tree,
         |s: &mut State| &mut s.grid.tree,

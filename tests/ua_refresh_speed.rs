@@ -97,11 +97,15 @@ fn browse_refresh_jumps_over_queued_reads() {
         // nodes; repeat the standard nodes to reach 10 subscriptions.
         let mut items = Vec::new();
         items.push(ItemSpec {
+            ua_revision: 0,
+            ua_expected: None,
             key: opclook::bff::model::ItemKey::FIRST,
             item_id: CODESYS_VAR.to_string(),
         });
         for i in 0..9 {
             items.push(ItemSpec {
+                ua_revision: 0,
+                ua_expected: None,
                 key: opclook::bff::model::ItemKey::new(2 + i as u32).unwrap(),
                 item_id: if i % 2 == 0 {
                     "i=2259".to_string()

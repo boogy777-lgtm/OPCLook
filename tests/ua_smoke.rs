@@ -134,10 +134,14 @@ fn server_browse_add_and_read() {
                 kind: CommandKind::AddItems {
                     items: vec![
                         ItemSpec {
+                            ua_revision: 0,
+                            ua_expected: None,
                             key: opclook::bff::model::ItemKey::new(1).unwrap(),
                             item_id: "i=2259".to_string(),
                         },
                         ItemSpec {
+                            ua_revision: 0,
+                            ua_expected: None,
                             key: opclook::bff::model::ItemKey::new(2).unwrap(),
                             item_id: "i=2258".to_string(),
                         },
@@ -231,6 +235,8 @@ fn server_invalid_node_read_does_not_panic() {
                 protocol: Protocol::OpcUa,
                 kind: CommandKind::AddItems {
                     items: vec![ItemSpec {
+                        ua_revision: 0,
+                        ua_expected: None,
                         key: opclook::bff::model::ItemKey::new(1).unwrap(),
                         item_id: "ns=999;s=does-not-exist".to_string(),
                     }],

@@ -135,6 +135,8 @@ fn in_process_da_roundtrip_preserves_handle_error_source_and_cleanup() {
     for key in keys {
         let (_, info) = session
             .add(&ItemSpec {
+                ua_revision: 0,
+                ua_expected: None,
                 key,
                 item_id: key.to_string(),
             })
@@ -145,6 +147,7 @@ fn in_process_da_roundtrip_preserves_handle_error_source_and_cleanup() {
     let write = |key| {
         session
             .write(&WriteRequest {
+                ua_revision: 0,
                 key,
                 value: Value::I64(83),
                 type_hint: None,

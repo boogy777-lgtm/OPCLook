@@ -174,6 +174,8 @@ fn exercise(server: &Server, endpoint: EndpointSpec, explicit: bool) {
                 Protocol::OpcUa,
                 CommandKind::AddItems {
                     items: vec![ItemSpec {
+                        ua_revision: 0,
+                        ua_expected: None,
                         key,
                         item_id: server.node(name),
                     }],
