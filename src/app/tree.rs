@@ -4,6 +4,81 @@ use crate::constants::ADD_CHILDREN_CAP;
 use crate::i18n::{Tr, tr};
 use std::collections::HashSet;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BrowseMode {
+    Manual,
+    Expand,
+    Refresh,
+    AddChildren,
+}
+
+impl AddChildrenJob {
+    fn new(view: &SessionView, epoch: Option<RequestId>) -> Self {
+        let mut fresh_leaves = HashSet::new();
+        if let Some(ua) = view.ua() {
+            let now = Instant::now();
+            for (index, item) in view.tree.iter().enumerate() {
+                if fresh_leaves.len() >= ADD_CHILDREN_CAP {
+                    break;
+                }
+                if item.node.kind == NodeKind::Item
+                    && item.node.has_children
+                    && item.loaded
+                    && !ua
+                        .schema
+                        .stale(opclook_engine::ua_schema::Target::Branch(item.id), now)
+                    && view
+                        .tree
+                        .get(index.saturating_add(1))
+                        .is_none_or(|next| next.depth <= item.depth)
+                {
+                    fresh_leaves.insert(item.node.node_id.clone());
+                }
+            }
+        }
+        Self {
+            epoch,
+            queue: Default::default(),
+            probes: Default::default(),
+            visited: HashSet::new(),
+            fresh_leaves,
+            in_flight: None,
+            added: 0,
+            cap: ADD_CHILDREN_CAP,
+            capped: false,
+        }
+    }
+
+    fn enqueue(&mut self, node: &str, item_id: Option<u64>, probe: bool) {
+        if node.is_empty()
+            || node == BrowseNode::VIEWS_ROOT_ID
+            || self.visited.contains(node)
+            || (probe && self.fresh_leaves.contains(node))
+        {
+            return;
+        }
+        if self.visited.len() >= self.cap {
+            self.capped = true;
+            // A wide UA folder can fill the budget with speculative probes
+            // before a deeper folder is discovered. Displace an unsent probe
+            // only. Issued requests remain in visited to prevent cycles.
+            if probe {
+                return;
+            }
+            let Some(displaced) = self.probes.pop_back() else {
+                return;
+            };
+            self.visited.remove(&displaced);
+        }
+        self.visited.insert(node.to_owned());
+        if probe {
+            self.probes.push_back(node.to_owned());
+        } else {
+            self.queue.push_back((node.to_owned(), item_id));
+        }
+    }
+}
+
 impl App {
     /// Browse `node_id` and return the request id when the command was actually
     /// dispatched (`None` for the synthetic views root or a dead worker). The
@@ -42,13 +117,44 @@ impl App {
         self.browse_target(session, node_id, Some(item_id))
     }
 
+    /// Called only on disclosure. Unlike manual Refresh, a right-arrow press
+    /// should survive ReadPending without another gesture from the operator.
+    pub(crate) fn expand_tree_item(&mut self, session: SessionId, id: u64) {
+        let Some(view) = self.session(session).filter(|v| {
+            v.state == SessionState::Connected
+                && v.tree_available()
+                && !v.deferred_expansions.contains(&id)
+        }) else {
+            return;
+        };
+        let Some(item) = view
+            .tree
+            .iter()
+            .find(|t| t.id == id && t.expanded && !t.loading)
+        else {
+            return;
+        };
+        if item.node.is_views_root() {
+            self.browse_views(session);
+            return;
+        }
+        let node = item.node.node_id.clone();
+        if matches!(
+            self.browse_target_queued(session, node, Some(id), BrowseMode::Expand),
+            SendOutcome::Deferred
+        ) && let Some(view) = self.session_mut(session)
+        {
+            view.deferred_expansions.push_back(id);
+        }
+    }
+
     fn browse_target(
         &mut self,
         session: SessionId,
         node_id: String,
         item_id: Option<u64>,
     ) -> Option<RequestId> {
-        match self.browse_target_queued(session, node_id, item_id, false) {
+        match self.browse_target_queued(session, node_id, item_id, BrowseMode::Manual) {
             SendOutcome::Sent(id) => Some(id),
             SendOutcome::Deferred | SendOutcome::Failed => None,
         }
@@ -59,7 +165,7 @@ impl App {
         session: SessionId,
         node_id: String,
         item_id: Option<u64>,
-        defer: bool,
+        mode: BrowseMode,
     ) -> SendOutcome {
         let Some(view) = self.session_mut(session) else {
             return SendOutcome::Failed;
@@ -79,8 +185,10 @@ impl App {
             .map_or((crate::bff::model::NodeClassFilter::All, None), |ua| {
                 (ua.ua_browse_filter, ua.ua_view_id.clone())
             });
-        let ctx = match item_id {
-            Some(id) if !node_id.is_empty() => PendingCtx::TreeItem(id),
+        let ctx = match (mode, item_id) {
+            (BrowseMode::AddChildren, _) => PendingCtx::AddChildren,
+            (BrowseMode::Expand, Some(id)) => PendingCtx::ExpandTree(id),
+            (_, Some(id)) if !node_id.is_empty() => PendingCtx::TreeItem(id),
             _ => PendingCtx::None,
         };
         let is_root = node_id.is_empty();
@@ -94,7 +202,7 @@ impl App {
             },
             ctx,
             None,
-            defer,
+            mode != BrowseMode::Manual,
         );
         if !matches!(outcome, SendOutcome::Sent(_)) {
             if let Some(view) = self.session_mut(session) {
@@ -212,300 +320,288 @@ impl App {
             .map(|row| row.key)
     }
 
+    /// Keyboard, mouse and drag-and-drop share the same selection semantics.
+    /// A variable is added by itself even when the server lets us browse it.
     pub fn add_selected_tree(&mut self) {
-        let Some((session, id)) = self.selected_tree else {
-            return;
-        };
-        let Some(item) = self.tree_item(session, id) else {
-            return;
-        };
-        if item.node.kind != NodeKind::Item {
-            let lang = self.lang();
-            self.dialogs.message = Some(MessageDialog {
-                title: tr(lang, Tr::AddSignalTitle).to_string(),
-                text: tr(lang, Tr::AddSignalBadNode).to_string(),
-                details: String::new(),
-            });
-            return;
+        if let Some((session, id)) = self.selected_tree {
+            self.add_dropped_tree(session, vec![id]);
         }
-        let node_id = item.node.node_id.clone();
-        let name = item.node.name.clone();
-        self.add_items(session, vec![(node_id, name)]);
     }
 
     pub fn add_selected_children(&mut self) {
-        let Some((session, id)) = self.selected_tree else {
-            return;
-        };
-        let Some(view) = self.session(session) else {
-            return;
-        };
-        if !view.tree_available() {
-            return;
-        }
-        let Some(item) = view.tree.iter().find(|t| t.id == id) else {
-            return;
-        };
-        if item.node.kind == NodeKind::Item {
-            return;
-        }
-        let node_id = item.node.node_id.clone();
-        self.start_add_children_at(session, &node_id, Some(id));
-    }
-
-    /// Start (or restart) a recursive «Добавить дочерние» job for `branch_node`.
-    ///
-    /// A running job for the same session is cancelled first. The job walks the
-    /// branch depth-first through the existing `Browse` event state machine:
-    /// each browse response inserts the branch's children into the tree, adds
-    /// every direct Item to the table, and enqueues every Branch child for a
-    /// further browse. Cycles and duplicates are guarded by a visited set.
-    pub fn start_add_children(&mut self, session: SessionId, branch_node: &str) {
-        self.start_add_children_at(session, branch_node, None);
-    }
-
-    /// [`App::start_add_children`] for a known tree item (the one the user
-    /// selected), so the first browse is routed to that exact item.
-    fn start_add_children_at(
-        &mut self,
-        session: SessionId,
-        branch_node: &str,
-        item_id: Option<u64>,
-    ) {
-        // A new job for the same session replaces the previous one.
-        if let Some(job) = self.add_children.as_ref() {
-            if job.session == session {
-                self.add_children = None;
-            }
-        }
-        let mut visited = HashSet::new();
-        visited.insert(branch_node.to_string());
-        if branch_node == BrowseNode::VIEWS_ROOT_ID {
-            self.browse_views(session);
-            return;
-        }
-        let mut queue = std::collections::VecDeque::new();
-        queue.push_back(branch_node.to_string());
-        self.add_children = Some(AddChildrenJob {
-            session,
-            epoch: self.engine.connection_id(session),
-            initial_item_id: item_id,
-            queue,
-            visited,
-            in_flight: std::collections::HashMap::new(),
-            added: 0,
-            cap: ADD_CHILDREN_CAP,
-            capped: false,
-        });
-        self.pump_add_children();
-        if self.add_children.is_none() {
-            return;
-        }
-        self.journal
-            .info_l(Tr::AddChildrenProgress, &[&"1".to_string()]);
-    }
-
-    /// Advance the recursive add-children job after a `Browse` response for a
-    /// branch the job itself browsed. `request_id` is the correlation key: a
-    /// reply for a manual/other browse is ignored even when the node id is the
-    /// same.
-    pub(super) fn advance_add_children(
-        &mut self,
-        session: SessionId,
-        request_id: RequestId,
-        node_id: &str,
-        target_item: Option<u64>,
-    ) {
-        let job_active = match self.add_children {
-            Some(ref job) => job.session == session,
-            None => false,
-        };
-        if !job_active {
-            return;
-        }
-        let (items, keep) = {
-            let Some(job) = self.add_children.as_mut() else {
-                return;
-            };
-            // Only the exact browse the job issued may advance it.
-            let Some(expected) = job.in_flight.remove(&request_id) else {
-                return;
-            };
-            if expected != node_id {
-                return;
-            }
-            // Collect direct Item children and Branch children of `node_id`.
-            let mut items: Vec<(String, String)> = Vec::new();
-            let mut branches: Vec<String> = Vec::new();
-            if let Some(view) = self.sessions.iter().find(|s| s.id == session) {
-                let parent = match target_item {
-                    Some(id) => view.tree.iter().find(|t| t.id == id),
-                    None => view.tree.iter().find(|t| t.node.node_id == node_id),
-                };
-                if let Some(parent) = parent {
-                    for child in view.tree.iter().filter(|t| t.parent == Some(parent.id)) {
-                        match child.node.kind {
-                            NodeKind::Item => {
-                                items.push((child.node.node_id.clone(), child.node.name.clone()));
-                            }
-                            NodeKind::Branch if child.node.has_children => {
-                                branches.push(child.node.node_id.clone());
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            let cap_reached = job.visited.len() >= job.cap;
-            for b in &branches {
-                if job.visited.insert(b.clone()) {
-                    job.queue.push_back(b.clone());
-                }
-            }
-            (items, !cap_reached)
-        };
-        if !keep {
-            if let Some(job) = self.add_children.as_mut() {
-                if !job.capped {
-                    job.capped = true;
-                    self.journal
-                        .warn_l(Tr::AddChildrenCapHit, &[&job.cap.to_string()]);
-                }
-            }
-            // Drop queued work but keep processing in-flight browses.
-            if let Some(job) = self.add_children.as_mut() {
-                job.queue.clear();
-            }
-        }
-        if !items.is_empty() {
-            let before = self.rows.len();
-            let sent = self.add_items(session, items);
-            if sent && let Some(job) = self.add_children.as_mut() {
-                job.added += self.rows.len().saturating_sub(before);
-            }
-        }
-        if keep {
-            self.pump_add_children();
-        }
-        let done = {
-            let job = self.add_children.as_ref();
-            job.map(|j| j.queue.is_empty() && j.in_flight.is_empty())
-                .unwrap_or(false)
-        };
-        if done {
-            let added = self.add_children.as_ref().map(|j| j.added).unwrap_or(0);
-            self.add_children = None;
-            if added == 0 {
-                self.journal.warn_l(Tr::FolChildrenNone, &[]);
-            } else {
-                self.journal.info_l(Tr::AddedSignals, &[&added.to_string()]);
-            }
-        } else {
-            let n = self.add_children.as_ref().map(|j| j.added).unwrap_or(0);
-            self.journal
-                .info_l(Tr::AddChildrenProgress, &[&n.to_string()]);
+        if let Some((session, id)) = self.selected_tree
+            && self
+                .tree_item(session, id)
+                .is_some_and(|item| item.node.kind == NodeKind::Branch)
+        {
+            self.add_selected_tree();
         }
     }
 
-    /// Resume the existing job only after its pending read has had a turn.
-    pub(super) fn pump_add_children(&mut self) -> bool {
-        let Some(job) = self.add_children.as_ref() else {
-            return false;
-        };
-        if !job.in_flight.is_empty() {
-            return false;
-        }
-        let Some(node) = job.queue.front().cloned() else {
-            return false;
-        };
-        let session = job.session;
-        if job.epoch != self.engine.connection_id(session) {
-            self.add_children = None;
-            return true;
-        }
-        if self.engine.browse_deferred_at(session, Instant::now()) {
-            return false;
-        }
-        let item_id = job.initial_item_id.or_else(|| {
-            self.session(session).and_then(|view| {
-                view.tree
-                    .iter()
-                    .find(|item| !node.is_empty() && item.node.node_id == node)
-                    .map(|item| item.id)
-            })
-        });
-        match self.browse_target_queued(session, node.clone(), item_id, true) {
-            SendOutcome::Sent(id) => {
-                if let Some(job) = self.add_children.as_mut() {
-                    job.queue.pop_front();
-                    job.initial_item_id = None;
-                    job.in_flight.insert(id, node);
-                }
-            }
-            SendOutcome::Deferred => return false,
-            SendOutcome::Failed => self.add_children = None,
-        }
-        true
-    }
-
-    /// Cancel any running add-children job for `session` (on disconnect or a
-    /// fresh job replacing it).
-    pub fn cancel_add_children(&mut self, session: SessionId) {
-        if let Some(job) = self.add_children.as_ref() {
-            if job.session == session {
-                self.add_children = None;
-            }
-        }
-    }
-
-    /// Add tree nodes (branches and/or items) received from a drag-and-drop
-    /// onto the signal table. Only nodes of the active session are accepted.
-    ///
-    /// - Item nodes are added directly (deduplicated by `add_items`).
-    /// - Branch nodes start a recursive add-children job («Добавить дочерние
-    ///   сигналы» semantics) that walks every descendant, browsing on demand.
     pub fn add_dropped_tree(&mut self, session: SessionId, node_ids: Vec<u64>) {
         if self.active_session != Some(session) {
             self.journal.warn_l(Tr::DropCrossSession, &[]);
             return;
         }
-        let mut items: Vec<(String, String)> = Vec::new();
-        let mut branch_to_add: Option<String> = None;
-        let mut had_items = false;
-        let mut dropped_any = false;
-        {
-            let Some(view) = self.session(session) else {
-                return;
+        let Some(view) = self
+            .session(session)
+            .filter(|view| view.state == SessionState::Connected && view.tree_available())
+        else {
+            return;
+        };
+        let mut items = Vec::new();
+        let mut folders = Vec::new();
+        for id in node_ids {
+            let Some(item) = view.tree.iter().find(|t| t.id == id) else {
+                continue;
             };
-            if !view.tree_available() {
-                return;
-            }
-            for id in &node_ids {
-                let Some(item) = view.tree.iter().find(|t| &t.id == id) else {
-                    continue;
-                };
-                dropped_any = true;
-                match item.node.kind {
-                    NodeKind::Item => {
-                        items.push((item.node.node_id.clone(), item.node.name.clone()));
-                        had_items = true;
-                    }
-                    NodeKind::Branch => {
-                        if branch_to_add.is_none() {
-                            branch_to_add = Some(item.node.node_id.clone());
-                        }
-                    }
+            match item.node.kind {
+                NodeKind::Item => items.push((item.node.node_id.clone(), item.node.name.clone())),
+                NodeKind::Branch if item.node.has_children && !item.node.is_views_root() => {
+                    folders.push((item.node.node_id.clone(), Some(id)));
                 }
+                NodeKind::Branch => {}
             }
         }
         if !items.is_empty() {
             self.add_items(session, items);
-        }
-        if let Some(branch_node) = branch_to_add {
-            self.start_add_children(session, &branch_node);
-        } else if dropped_any && !had_items {
-            // Dropped only unknown/leaf nodes with nothing to add.
+        } else if folders.is_empty() {
             self.journal.warn_l(Tr::DropEmptyBranch, &[]);
+        }
+        if !folders.is_empty() {
+            self.enqueue_folders(session, folders);
+        }
+    }
+
+    pub fn start_add_children(&mut self, session: SessionId, branch_node: &str) {
+        if branch_node == BrowseNode::VIEWS_ROOT_ID {
+            self.browse_views(session);
+            return;
+        }
+        self.enqueue_folders(session, vec![(branch_node.to_owned(), None)]);
+    }
+
+    fn enqueue_folders(&mut self, session: SessionId, folders: Vec<(String, Option<u64>)>) {
+        let epoch = self.engine.connection_id(session);
+        if self
+            .add_children
+            .get(&session)
+            .is_some_and(|job| job.epoch != epoch)
+        {
+            self.cancel_add_children(session);
+        }
+        if !self.add_children.contains_key(&session) {
+            let Some(view) = self.session(session) else {
+                return;
+            };
+            let job = AddChildrenJob::new(view, epoch);
+            self.add_children.insert(session, job);
+        }
+        let Some(job) = self.add_children.get_mut(&session) else {
+            return;
+        };
+        let was_capped = job.capped;
+        for (node_id, item_id) in folders {
+            job.enqueue(&node_id, item_id, false);
+        }
+        if job.capped && !was_capped {
+            self.journal
+                .warn_l(Tr::AddChildrenCapHit, &[&job.cap.to_string()]);
+        }
+        self.journal
+            .info_l(Tr::AddChildrenProgress, &[&job.added.to_string()]);
+        self.pump_folder(session);
+    }
+
+    /// Consume the server's reply directly, even when a manual refresh has
+    /// moved the selected instance. An error is already in the journal and
+    /// releases only its own slot so siblings can still complete.
+    pub(super) fn advance_add_children(
+        &mut self,
+        session: SessionId,
+        request_id: RequestId,
+        response: Option<(String, Vec<BrowseNode>)>,
+    ) {
+        let Some(job) = self.add_children.get_mut(&session) else {
+            return;
+        };
+        if job.epoch != self.engine.connection_id(session) {
+            self.cancel_add_children(session);
+            return;
+        }
+        if !matches!(&job.in_flight, Some((id, _, _)) if *id == request_id) {
+            return;
+        }
+        let Some((_, expected, item_id)) = job.in_flight.take() else {
+            return;
+        };
+        let response = response.filter(|(node_id, _)| {
+            if *node_id == expected {
+                true
+            } else {
+                self.journal.error_l(Tr::PaletteBrowseMismatch, &[]);
+                false
+            }
+        });
+        if let Some((_, children)) = response {
+            let limit = opclook_engine::metadata::MAX_BROWSE_NODES;
+            if children.len() >= limit {
+                self.journal
+                    .warn_l(Tr::BrowseResultLimit, &[&expected, &limit.to_string()]);
+            }
+            let was_capped = job.capped;
+            // Direct items are always added, even if the browse budget is
+            // exhausted. Reserve it for real folders before optional probes.
+            for child in &children {
+                if child.kind == NodeKind::Branch && child.has_children {
+                    job.enqueue(&child.node_id, None, false);
+                }
+            }
+            let mut items = Vec::new();
+            for child in &children {
+                if child.kind == NodeKind::Item {
+                    if child.has_children {
+                        job.enqueue(&child.node_id, None, true);
+                    }
+                    items.push((child.node_id.clone(), child.name.clone()));
+                }
+            }
+            if job.capped && !was_capped {
+                self.journal
+                    .warn_l(Tr::AddChildrenCapHit, &[&job.cap.to_string()]);
+            }
+            // Only project the requested folder itself. Reconcile by stable
+            // sibling identity for DA too, preserving disclosure and any
+            // selection the operator moved to while this request was pending.
+            if let Some(id) = item_id
+                && let Some(view) = self.session_mut(session)
+                && let Some(index) = view.tree.iter().position(|item| item.id == id)
+            {
+                super::ua_tree::reconcile(view, Some(index), children);
+                if let Some(item) = view.tree.get_mut(index) {
+                    item.loaded = true;
+                    item.loading = false;
+                }
+                self.prune_tree_focus(session);
+            }
+            if !items.is_empty() {
+                let before = self.rows.len();
+                if self.add_items(session, items)
+                    && let Some(job) = self.add_children.get_mut(&session)
+                {
+                    job.added = job
+                        .added
+                        .saturating_add(self.rows.len().saturating_sub(before));
+                    self.journal
+                        .info_l(Tr::AddChildrenProgress, &[&job.added.to_string()]);
+                }
+            }
+        } else {
+            self.clear_folder_loading(session, item_id);
+        }
+        // A pending Browse blocks periodic polling in Engine::due. Finish
+        // synchronously, but let tick_at offer reads first between pages.
+        if self
+            .add_children
+            .get(&session)
+            .is_some_and(|job| job.queue.is_empty() && job.probes.is_empty())
+        {
+            self.pump_folder(session);
+        }
+    }
+
+    /// Each session yields to its own pending reads, never to another session.
+    pub(super) fn pump_tree_browses(&mut self) -> bool {
+        let mut changed = false;
+        for index in 0..self.sessions.len() {
+            if let Some(view) = self.sessions.get(index)
+                && (!view.deferred_expansions.is_empty()
+                    || self.add_children.contains_key(&view.id))
+            {
+                changed |= self.pump_session_browse(view.id);
+            }
+        }
+        changed
+    }
+
+    pub(super) fn pump_session_browse(&mut self, session: SessionId) -> bool {
+        if !self.engine.browse_deferred_at(session, Instant::now())
+            && let Some(id) = self
+                .session_mut(session)
+                .and_then(|view| view.deferred_expansions.pop_front())
+        {
+            self.expand_tree_item(session, id);
+            return true;
+        }
+        self.pump_folder(session)
+    }
+
+    fn pump_folder(&mut self, session: SessionId) -> bool {
+        let Some(job) = self.add_children.get(&session) else {
+            return false;
+        };
+        if job.epoch != self.engine.connection_id(session) {
+            self.cancel_add_children(session);
+            return true;
+        }
+        if job.in_flight.is_some() {
+            return false;
+        }
+        let Some((node, item_id)) = job
+            .queue
+            .front()
+            .cloned()
+            .or_else(|| job.probes.front().map(|node| (node.clone(), None)))
+        else {
+            let added = job.added;
+            self.add_children.remove(&session);
+            if added == 0 {
+                self.journal.warn_l(Tr::FolChildrenNone, &[]);
+            } else {
+                self.journal.info_l(Tr::AddedSignals, &[&added.to_string()]);
+            }
+            return true;
+        };
+        if self.engine.browse_deferred_at(session, Instant::now()) {
+            return false;
+        }
+        // A concurrent manual expansion owns its own loading indicator.
+        let item_id = item_id.filter(|id| {
+            self.tree_item(session, *id)
+                .is_some_and(|item| item.node.node_id == node && !item.loading)
+        });
+        let result =
+            self.browse_target_queued(session, node.clone(), item_id, BrowseMode::AddChildren);
+        if matches!(result, SendOutcome::Deferred) {
+            return false;
+        }
+        if let Some(job) = self.add_children.get_mut(&session) {
+            if job.queue.pop_front().is_none() {
+                job.probes.pop_front();
+            }
+            if let SendOutcome::Sent(id) = result {
+                job.in_flight = Some((id, node, item_id));
+            }
+        }
+        true
+    }
+
+    fn clear_folder_loading(&mut self, session: SessionId, item_id: Option<u64>) {
+        if let Some(id) = item_id
+            && let Some(view) = self.session_mut(session)
+            && let Some(item) = view.tree.iter_mut().find(|item| item.id == id)
+        {
+            item.loading = false;
+        }
+    }
+
+    pub fn cancel_add_children(&mut self, session: SessionId) {
+        if let Some((_, _, item_id)) = self
+            .add_children
+            .remove(&session)
+            .and_then(|job| job.in_flight)
+        {
+            self.clear_folder_loading(session, item_id);
         }
     }
 

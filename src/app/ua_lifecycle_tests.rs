@@ -524,3 +524,58 @@ fn moving_a_live_folder_refreshes_navigation_without_reconnecting() {
     assert_eq!(a.rows()[0].key, key);
     let _ = a.shutdown();
 }
+
+#[test]
+fn add_children_live_ua_reads_unopened_folder_and_variable_components() {
+    let lab = Lab::new(0, "initial").run();
+    lab.reorganize();
+    // Plant contains Area/A and B/C. B is itself a readable variable.
+    {
+        let nm = lab
+            .handle
+            .node_managers()
+            .get_by_name::<SimpleNodeManager>("plant")
+            .unwrap();
+        let sp = nm.address_space();
+        let mut sp = sp.write();
+        let plant = NodeId::new(lab.ns, "Plant");
+        let b = NodeId::new(lab.ns, "B");
+        let c = NodeId::new(lab.ns, "C");
+        assert!(sp.delete_reference(&plant, &c, ReferenceTypeId::Organizes));
+        sp.insert_reference(&b, &c, ReferenceTypeId::HasComponent);
+    }
+    let mut app = App::new_test();
+    assert!(
+        app.connect_from_dialog(EndpointSpec::ua(&lab.url)),
+        "{}",
+        app.status
+    );
+    wait(&mut app, "connect", |app| app.sessions[0].root_loaded);
+    let session = app.active_session.unwrap();
+    let objects = browse(&mut app, "Objects");
+    let plant = app.sessions[0]
+        .tree()
+        .iter()
+        .find(|t| t.node.name == "Plant")
+        .unwrap();
+    assert!(!plant.loaded && !plant.expanded);
+    let id = plant.id;
+    app.set_tree_focus(session, id);
+    app.add_selected_tree();
+    // The operator keeps navigating while the job runs.
+    app.set_tree_focus(session, objects);
+    wait(&mut app, "all recursive items", |app| {
+        app.add_children.is_empty()
+            && app.rows().len() == 3
+            && app.rows().iter().all(|r| {
+                !r.pending && r.value == Value::I64(1) && r.quality.kind() == QualityKind::Good
+            })
+    });
+    let mut names: Vec<_> = app.rows().iter().map(|r| r.display_name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["A", "B", "C"]);
+    assert_eq!(app.tree_focus, Some((session, objects)));
+    assert!(app.tree_focused);
+    assert!(!app.tree_item(session, id).unwrap().expanded);
+    let _ = app.shutdown();
+}

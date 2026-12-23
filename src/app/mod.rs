@@ -105,7 +105,7 @@ pub struct App {
     /// Active (or finished) modal CSV import job.
     pub csv_import: Option<CsvImportJob>,
     /// Active recursive «Добавить дочерние» job (one per session).
-    pub add_children: Option<AddChildrenJob>,
+    pub add_children: std::collections::HashMap<SessionId, AddChildrenJob>,
     next_session: Option<SessionId>,
     next_key: Option<ItemKey>,
     /// Monotonic id for streaming subnet scans (independent of request ids).
@@ -159,6 +159,10 @@ pub(super) enum PendingCtx {
     /// places of the tree, so the reply must land under the item that was
     /// expanded, not under the first node with that id).
     TreeItem(u64),
+    /// A disclosure request must respect subsequent collapse while in flight.
+    ExpandTree(u64),
+    /// A background folder walk must not expand the tree or hijack a manual browse.
+    AddChildren,
     /// A user-entered browse target not yet present in the tree.
     PaletteBrowse(String),
     /// `Discover` of one DA host: only that host's temporary route is released
@@ -336,7 +340,7 @@ impl App {
             status_popup: false,
             write_batch: WriteBatch::default(),
             csv_import: None,
-            add_children: None,
+            add_children: Default::default(),
             next_session: Some(SessionId::FIRST),
             next_key: Some(ItemKey::FIRST),
             next_scan: Some(ScanId::FIRST),
@@ -916,6 +920,7 @@ impl App {
                 view.info = reason.to_owned();
             }
             view.read_in_flight = false;
+            view.deferred_expansions.clear();
             view.root_loading = false;
             if let Some(ua) = view.ua_mut() {
                 ua.subscription = SubscriptionState::Inactive;

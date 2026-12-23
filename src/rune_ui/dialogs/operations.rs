@@ -1,5 +1,12 @@
 use super::*;
-use crate::app::{ConfirmRequest, MessageDialog, write_type_choices};
+use crate::app::{ConfirmAction, ConfirmRequest, MessageDialog, write_type_choices};
+
+fn submit_write(app: &mut App) {
+    if app.dialogs.write.open && app.dialogs.confirm.is_none() && app.dialogs.message.is_none() {
+        // App rechecks every target, connection epoch and write type before dispatch.
+        app.apply_write();
+    }
+}
 
 impl Form<'_> {
     pub(super) fn message(&self, message: &MessageDialog) -> Dialog {
@@ -14,15 +21,22 @@ impl Form<'_> {
     }
 
     pub(super) fn confirm(&self, request: &ConfirmRequest) -> Dialog {
+        let mut no = self.action(Tr::No, true, App::confirm_no);
+        let mut yes = self.action(Tr::Yes, true, App::confirm_yes);
+        if matches!(request.action, ConfirmAction::Write(_)) {
+            yes = yes
+                .autofocus()
+                .press_on_return()
+                .on_key_preview(super::super::ignore_modified_enter);
+        } else {
+            // Disconnect and removal keep the safe default.
+            no = no.autofocus();
+        }
         self.dialog("confirm", &request.title, App::confirm_no)
             .role("alertdialog")
             .click_outside(false)
             .child(self.note(&request.text))
-            .footer(
-                footer()
-                    .child(self.action(Tr::No, true, App::confirm_no).autofocus())
-                    .child(self.action(Tr::Yes, true, App::confirm_yes)),
-            )
+            .footer(footer().child(no).child(yes))
     }
 
     pub(super) fn add_signal(&mut self) -> Dialog {
@@ -105,7 +119,7 @@ impl Form<'_> {
                 .footer(actions);
         };
         let mut body = stack()
-            .child(self.note(fmt(lang, Tr::SignalLabel, &[&first.display_name])))
+            .child(self.note(fmt(lang, Tr::SignalLabel, &[&first.write_target()])))
             .child(self.note(fmt(lang, Tr::CurrentValue, &[&first.value.to_string()])))
             .child(self.note(fmt(lang, Tr::ServerTypeLabel, &[&protocol.to_string()])));
         if d.keys.len() > 1 {
@@ -124,6 +138,8 @@ impl Form<'_> {
         } else if let Some(dt) = &first.data_type {
             body = body.child(self.note(fmt(lang, Tr::ServerDataType, &[dt])));
         }
+        let unavailable = app.write_dialog_unavailable(first.session, protocol);
+        let enabled = first.writable && unavailable.is_none();
         let types = write_type_choices(protocol)
             .iter()
             .enumerate()
@@ -137,14 +153,14 @@ impl Form<'_> {
                 types,
                 |app, index| app.dialogs.write.type_index = index,
             ))
-            .child(self.input(
+            .child(self.input_with_submit(
                 "write-value",
                 Tr::ValueLabel,
                 Some(Tr::HintWriteValue),
                 |app| &app.dialogs.write.text,
                 |app, v| app.dialogs.write.text = v,
+                enabled.then_some(submit_write),
             ));
-        let unavailable = app.write_dialog_unavailable(first.session, protocol);
         if let Some(reason) = unavailable {
             body = body.child(self.error(tr(lang, reason)));
         } else if !first.writable {
@@ -162,19 +178,7 @@ impl Form<'_> {
         if let Some(error) = &d.error {
             body = body.child(self.error(error));
         }
-        actions =
-            actions.child(
-                self.action(Tr::Write, first.writable && unavailable.is_none(), |app| {
-                    if app.dialogs.write.open
-                        && app.dialogs.confirm.is_none()
-                        && app.dialogs.message.is_none()
-                    {
-                        // App rechecks every target, connection epoch and write type
-                        // immediately before staging confirmation or dispatching.
-                        app.apply_write();
-                    }
-                }),
-            );
+        actions = actions.child(self.action(Tr::Write, enabled, submit_write));
         dialog.child(body).footer(actions)
     }
 }

@@ -46,29 +46,22 @@ pub struct CsvImportJob {
     pub remaining: Vec<CsvImportRow>,
 }
 
-/// Recursive «Добавить дочерние» job: browsed branch -> every descendant Item,
-/// walking Branch children depth-first. One job per session (a new one cancels
-/// the previous). Driven by the existing `Browse` events.
+/// One non-blocking folder walk per session. A second selection extends the
+/// walk without discarding outstanding requests for earlier selections.
 #[derive(Clone, Debug)]
 pub struct AddChildrenJob {
-    /// Session whose tree is being walked.
-    pub session: SessionId,
     pub epoch: Option<RequestId>,
-    pub initial_item_id: Option<u64>,
-    /// Branch `node_id`s still to browse (BFS/DFS queue).
-    pub queue: std::collections::VecDeque<String>,
-    /// Branch `node_id`s already queued/browsed (guards cycles and duplicates).
+    /// Explicit selections retain their tree instance. Descendants are
+    /// browsed independently of the visible tree.
+    pub queue: std::collections::VecDeque<(String, Option<u64>)>,
+    /// UA variables may own properties. Probe them after known folders.
+    pub probes: std::collections::VecDeque<String>,
     pub visited: HashSet<String>,
-    /// Browses the job itself issued and is still awaiting: `request_id ->
-    /// node_id`. Only a `Browse` event whose request id is in this map may
-    /// advance the job, so a manual user browse (or a stale reply from an
-    /// earlier job) is never consumed as a job page.
-    pub in_flight: std::collections::HashMap<RequestId, String>,
-    /// Number of signals actually added to the table so far.
+    pub fresh_leaves: HashSet<String>,
+    /// Exactly one background Browse per session.
+    pub in_flight: Option<(RequestId, String, Option<u64>)>,
     pub added: usize,
-    /// Node cap: stop enqueueing below this many visited branches.
     pub cap: usize,
-    /// Whether the cap was already hit (so we journal the warning only once).
     pub capped: bool,
 }
 
@@ -141,6 +134,8 @@ pub struct SessionView {
     pub visible: bool,
     pub info: String,
     pub(super) tree: Vec<TreeItem>,
+    /// Disclosures waiting for the current read. At most one entry per item.
+    pub(super) deferred_expansions: std::collections::VecDeque<u64>,
     tree_visible_cache: std::cell::RefCell<Option<std::rc::Rc<Vec<usize>>>>,
     pub next_tree_id: u64,
     pub context_generation: Option<u64>,
@@ -167,6 +162,7 @@ impl SessionView {
             visible: true,
             info: tr(lang, Tr::Connecting).to_string(),
             tree: Vec::new(),
+            deferred_expansions: Default::default(),
             tree_visible_cache: std::cell::RefCell::new(None),
             next_tree_id: 1,
             context_generation: Some(1),
@@ -198,6 +194,7 @@ impl SessionView {
             ua.schema = Default::default();
         }
         self.tree.clear();
+        self.deferred_expansions.clear();
         self.invalidate_tree();
     }
 
@@ -239,10 +236,11 @@ impl SessionView {
         };
         item.expanded = !item.expanded;
         let browse = item.expanded
+            && !item.loading
             && item.node.has_children
             && (!item.loaded || (stale && !item.node.is_views_root()));
-        if browse {
-            item.loading = true;
+        if !item.expanded {
+            self.deferred_expansions.retain(|pending| *pending != id);
         }
         self.invalidate_tree();
         browse

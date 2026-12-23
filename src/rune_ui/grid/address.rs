@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{DragPayload, El, col, row, text, tok::space};
+use rune::{DragPayload, El, Key, KeyEvent, Tx, col, row, text, tok::space};
 use rune_kit_core::glyphs as icons;
 use rune_kit_core::{
     Button, ButtonVariant, Checkbox, ControlSize, IconButton, Kit, Tree, TreeItem, TreeModel,
@@ -10,6 +10,8 @@ use super::{State, hint};
 use crate::app::{SessionState, TreeItem as BrowseItem};
 use crate::bff::model::{NodeClassFilter, NodeKind, SessionId};
 use crate::i18n::{Tr, tr};
+
+const TREE: &str = "address-space";
 
 pub(super) struct Node {
     id: u64,
@@ -49,7 +51,7 @@ fn project(
     old: &TreeModel<Node>,
     views: Option<u64>,
 ) -> TreeModel<Node> {
-    let mut model = TreeModel::new().key("address-space").multi_select(true);
+    let mut model = TreeModel::new().key(TREE).multi_select(true);
     for item in items {
         let parent = item.parent.map(|id| key(session, id));
         let id = key(session, item.id);
@@ -173,13 +175,12 @@ fn toggle(s: &mut State, key: &str, open: bool) {
     if item.expanded == open {
         return;
     }
-    let pending = item.loading;
     let browse = view.toggle_tree(id);
     // Rune already applied this expansion locally. Don't rebuild until a new
     // browse response invalidates the application's tree projection.
     s.grid.visible = Some(view.visible_tree_indices());
-    if browse && !pending {
-        s.app.browse_item(session, id);
+    if browse {
+        s.app.expand_tree_item(session, id);
     }
 }
 
@@ -208,12 +209,12 @@ fn activate(s: &mut State, key: &str) {
     };
     if !s
         .active()
-        .is_some_and(|v| v.state == SessionState::Connected)
+        .is_some_and(|v| v.state == SessionState::Connected && v.tree_available())
     {
         return;
     }
     match s.grid.tree.get(key).map(|node| node.kind) {
-        Some(Kind::Signal) => {
+        Some(Kind::Signal | Kind::Branch) => {
             s.grid.tree.select(key);
             s.app.add_selected_tree();
         }
@@ -225,6 +226,62 @@ fn activate(s: &mut State, key: &str) {
         }
         _ => {}
     }
+}
+
+// Rune treats any expandable row as a folder, including variables whose
+// children have not been browsed yet. Enter must use the OPC node kind even
+// when the disclosure triangle appears or disappears on a Browse reply.
+fn tree_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if event.key != Key::Enter || tx.focused() != Some(TREE) {
+        return false;
+    }
+    let tree = &s.grid.tree;
+    let Some(key) = tree.cursor().filter(|key| tree.visible_row(key).is_some()) else {
+        return false;
+    };
+    if !tree.get(key).is_some_and(|node| node.kind.subscribable()) {
+        return false;
+    }
+    if !tx.key_repeat() && event.mods.is_empty() && !s.modal() {
+        let key = key.to_owned();
+        activate(s, &key);
+    }
+    true
+}
+
+fn expandable_row(mut row: El, id: &str) -> El {
+    // Keep Rune's layout, drag payload and multi-selection. Only the chevron
+    // toggles disclosure, so a first click cannot move or replace the target.
+    if let Some(chevron) = row
+        .children
+        .iter_mut()
+        .find(|e| e.key_ref() == Some("chevron"))
+    {
+        let key = id.to_owned();
+        *chevron = std::mem::replace(chevron, rune::el()).on_background_press(
+            move |s: &mut State, tx: &mut Tx| {
+                if s.grid.tree.click(&key, tx.mods()) {
+                    s.grid.tree.toggle(&key);
+                    let open = s.grid.tree.is_expanded(&key);
+                    toggle(s, &key, open);
+                } else {
+                    select(s, &key);
+                }
+                tx.focus(TREE, false);
+            },
+        );
+    }
+    let key = id.to_owned();
+    let target = key.clone();
+    row.on_press(move |s: &mut State, tx: &mut Tx| {
+        s.grid.tree.click(&key, tx.mods());
+        select(s, &key);
+    })
+    .on_double_press(move |s: &mut State, tx: &mut Tx| {
+        if tx.mods().is_empty() {
+            activate(s, &target);
+        }
+    })
 }
 
 fn drag(s: &State, key: &str) -> Option<DragPayload> {
@@ -379,7 +436,10 @@ fn outline(s: &State, kit: &Kit) -> El {
                 .control_size(ControlSize::Small)
                 .disabled(!live)
                 .help(tr(lang, help))
-                .on_press(move |s: &mut State| activate(s, &key))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    activate(s, &key);
+                    tx.focus(TREE, false);
+                })
                 .build(&controls);
             item.leading(button)
         } else {
@@ -391,13 +451,42 @@ fn outline(s: &State, kit: &Kit) -> El {
             .icon_color(controls.c.icon_muted)
         }
     })
+    .row_el(|_, node, row, el| {
+        if row.expanded.is_some() && node.kind.subscribable() {
+            expandable_row(el, row.id)
+        } else {
+            el
+        }
+    })
     .on_select(|s, key, _| {
         select(s, key);
     })
     .on_toggle(|s, key, open, _| toggle(s, key, open))
-    .on_open(|s, key, _| activate(s, key))
+    .on_open(|s, key, tx| {
+        if tx.mods().is_empty() {
+            activate(s, key);
+        }
+    })
     .on_drag_payload(drag)
     .build(s, kit)
+    .on_mount(|s: &mut State, tx: &mut Tx| {
+        // A newly connected server with an empty Watch is ready for Down.
+        // Later Browse replies must never pull focus back from a populated grid.
+        if s.app.visible_row_count() == 0
+            && !s.modal()
+            && !super::super::panels::editing(s)
+            && s.active()
+                .is_some_and(|v| v.state == SessionState::Connected)
+        {
+            tx.focus(TREE, true);
+        }
+    })
+    .on_key_preview(tree_key)
+    .on_focus_change(|s: &mut State, focused, _| {
+        if focused {
+            s.app.tree_focused = true;
+        }
+    })
     .grow(1.0)
     .min_h(0.0)
     .min_w(0.0)

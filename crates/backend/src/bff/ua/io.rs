@@ -31,6 +31,31 @@ fn identity_error(service: crate::bff::model::UaService) -> BackendMsg {
     BackendMsg::UaIdentityChanged { service }
 }
 
+fn check_browse_status(
+    status: StatusCode,
+    service: crate::bff::model::UaService,
+) -> Result<(), BackendMsg> {
+    if status.is_bad() {
+        return Err(BackendMsg::UaServiceError {
+            service,
+            detail: status.to_string(),
+        });
+    }
+    Ok(())
+}
+
+#[test]
+fn rejected_browse_is_not_an_empty_folder() {
+    use crate::bff::model::UaService;
+    for service in [UaService::Browse, UaService::BrowseNext] {
+        assert!(check_browse_status(StatusCode::Good, service).is_ok());
+        assert!(matches!(
+            check_browse_status(StatusCode::BadUserAccessDenied, service),
+            Err(BackendMsg::UaServiceError { service: failed, .. }) if failed == service
+        ));
+    }
+}
+
 pub(super) async fn browse(
     session: &mut UaSession,
     node_id: &str,
@@ -84,11 +109,12 @@ pub(super) async fn browse(
 
     let mut nodes = Vec::new();
     let mut seen = HashSet::new();
+    let mut service = UaService::Browse;
     loop {
         for result in &results {
-            if result.status_code.is_bad() {
-                continue;
-            }
+            // This request has one source node. A rejected page must not be
+            // reported as a successful empty (or complete) folder.
+            check_browse_status(result.status_code, service)?;
             for reference in result.references.iter().flatten() {
                 if nodes.len() >= MAX_BROWSE_NODES {
                     break;
@@ -169,6 +195,7 @@ pub(super) async fn browse(
             session.timed_out = true;
             return Err(BackendMsg::TimeoutBrowseNext);
         };
+        service = UaService::BrowseNext;
         results = next_result.map_err(|e| BackendMsg::UaServiceError {
             service: crate::bff::model::UaService::BrowseNext,
             detail: e.to_string(),

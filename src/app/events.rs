@@ -352,8 +352,8 @@ impl App {
                 return;
             }
         };
-        if completed_read {
-            self.pump_add_children();
+        if completed_read && let Owner::Session(session) = owner {
+            self.pump_session_browse(session);
         }
         let request_id = match event.origin {
             Origin::Reply(id) => Some(id),
@@ -673,6 +673,12 @@ impl App {
                 self.remove_rows(&keys.into_iter().collect());
             }
             EventKind::Browse { node_id, children } => {
+                if matches!(&ctx, PendingCtx::AddChildren) {
+                    if let Some(request_id) = request_id {
+                        self.advance_add_children(session, request_id, Some((node_id, children)));
+                    }
+                    return;
+                }
                 if matches!(&ctx, PendingCtx::PaletteBrowse(expected) if expected != &node_id) {
                     self.status = tr(self.lang(), Tr::PaletteBrowseMismatch).to_string();
                     self.journal.error_l(Tr::PaletteBrowseMismatch, &[]);
@@ -682,7 +688,6 @@ impl App {
                 // app remembered it per request id), not to the first node
                 // that happens to share the NodeId. Unsolicited replies
                 // (request id 0) fall back to the first matching node.
-                let mut target: Option<u64> = None;
                 let mut palette_id_exhausted = false;
                 if let Some(view) = self.session_mut(session) {
                     if node_id.is_empty() {
@@ -691,7 +696,7 @@ impl App {
                         view.root_loading = false;
                     } else {
                         let item_id = match &ctx {
-                            PendingCtx::TreeItem(id) => Some(*id),
+                            PendingCtx::TreeItem(id) | PendingCtx::ExpandTree(id) => Some(*id),
                             PendingCtx::PaletteBrowse(expected) if expected == &node_id => {
                                 if let Some(existing) =
                                     view.tree.iter().find(|item| item.node.node_id == node_id)
@@ -732,11 +737,12 @@ impl App {
                             if insert_children(view, item_id, children) {
                                 let is_ua = view.ua().is_some();
                                 if let Some(item) = view.tree.iter_mut().find(|t| t.id == item_id) {
-                                    item.expanded |= !is_ua || !item.loaded || !item.loading;
+                                    if !matches!(&ctx, PendingCtx::ExpandTree(_)) {
+                                        item.expanded |= !is_ua || !item.loaded || !item.loading;
+                                    }
                                     item.loaded = true;
                                     item.loading = false;
                                 }
-                                target = Some(item_id);
                             }
                         }
                     }
@@ -745,12 +751,6 @@ impl App {
                 if palette_id_exhausted {
                     self.status = tr(self.lang(), Tr::PaletteBrowseLimit).to_string();
                     self.journal.error_l(Tr::PaletteBrowseLimit, &[]);
-                }
-                // Drive the recursive add-children job. The job is keyed by the
-                // request id it issued, so a manual browse or a stale reply is
-                // never consumed as one of its pages.
-                if let Some(request_id) = request_id {
-                    self.advance_add_children(session, request_id, &node_id, target);
                 }
             }
             EventKind::Views { children } => {
@@ -971,10 +971,19 @@ impl App {
                 self.log_reconnect(session);
             }
             Operation::Browse | Operation::BrowseViews => {
+                if matches!(&ctx, PendingCtx::AddChildren) {
+                    if let Some(request_id) = request_id {
+                        self.advance_add_children(session, request_id, None);
+                    }
+                    return;
+                }
                 if let Some(view) = self.session_mut(session) {
-                    view.root_loading = false;
-                    for item in &mut view.tree {
-                        item.loading = false;
+                    if let PendingCtx::TreeItem(id) | PendingCtx::ExpandTree(id) = ctx {
+                        if let Some(item) = view.tree.iter_mut().find(|item| item.id == id) {
+                            item.loading = false;
+                        }
+                    } else {
+                        view.root_loading = false;
                     }
                 }
             }

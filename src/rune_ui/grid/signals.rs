@@ -108,6 +108,10 @@ fn toggle(s: &mut State, id: &str, open: bool) {
 }
 
 fn open(s: &mut State, id: &str) {
+    // Ctrl-click can leave Rune's cursor on a deselected row.
+    if !s.grid.table.is_selected(id) {
+        return;
+    }
     // A structured field is inspectable but never an independent write target.
     let Some(key) = id.parse().ok().and_then(ItemKey::new) else {
         return;
@@ -285,7 +289,11 @@ pub(super) fn view(s: &State, kit: &Kit) -> El {
     .keyboard_resize(true)
     .selectable_cells(true)
     .on_select(|s, key, _| select(s, key))
-    .on_open(|s, key, _| open(s, key))
+    .on_open(|s, key, tx| {
+        if !tx.key_repeat() && tx.mods().is_empty() && !s.modal() {
+            open(s, key);
+        }
+    })
     .on_reorder(|s, from, to, _| reorder(s, from, to));
     let mut ids = Vec::new();
     for id in columns(&s.app) {
@@ -318,6 +326,12 @@ pub(super) fn view(s: &State, kit: &Kit) -> El {
                 .map_or_else(|| Cell::text(""), |(_, id)| cell(s, i, *id, &palette))
         })
         .build(s, kit)
+        .on_key_preview(super::super::ignore_modified_enter)
+        .on_focus_change(|s: &mut State, focused, _| {
+            if focused {
+                s.app.tree_focused = false;
+            }
+        })
         .grow(1.0)
         .min_h(0.0)
         .min_w(0.0)
@@ -372,6 +386,10 @@ mod tests {
         s.grid.table.select(&parent);
         select(&mut s, &parent);
         assert!(s.app.selected_rows.contains(&key));
+        s.grid.table.clear_selection();
+        assert_eq!(s.grid.table.cursor(), Some(parent.as_str()));
+        open(&mut s, &parent);
+        assert!(!s.app.dialogs.write.open);
 
         let Some(next) = session.successor() else {
             return;
@@ -380,10 +398,16 @@ mod tests {
         s.sync();
         assert_eq!(s.grid.table.selected_len(), 0);
         assert!(s.app.selected_rows.is_empty());
+        // A stale selection from another session is not a visible write target.
+        s.grid.table.select(&parent);
         open(&mut s, &parent);
         assert!(!s.app.dialogs.write.open);
         s.app.active_session = Some(session);
         s.sync();
+        open(&mut s, &parent);
+        assert!(!s.app.dialogs.write.open);
+        s.grid.table.select(&parent);
+        select(&mut s, &parent);
         open(&mut s, &parent);
         assert_eq!(s.app.dialogs.write.keys, vec![key]);
         let _ = s.app.shutdown();

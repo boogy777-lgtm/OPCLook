@@ -85,7 +85,10 @@ impl Action {
                 .active()
                 .is_some_and(|v| v.state != SessionState::Disconnected),
             RemoveServer | Acquisition => s.active().is_some(),
-            Cancel => s.app.add_children.is_some(),
+            Cancel => s
+                .app
+                .active_session
+                .is_some_and(|id| s.app.add_children.contains_key(&id)),
             _ => true,
         }
     }
@@ -114,7 +117,7 @@ impl Action {
                         && s.app
                             .tree_item(id, key)
                             .is_some_and(|item| item.node.kind == kind)
-                }) && (self != AddChildren || s.app.add_children.is_none())
+                })
             }
             Refresh | ByName => live,
             Read | Write => live && !s.app.selected_rows.is_empty(),
@@ -178,8 +181,8 @@ impl Action {
             Add => app.add_selected_tree(),
             AddChildren => app.add_selected_children(),
             Cancel => {
-                if let Some(job) = &app.add_children {
-                    app.cancel_add_children(job.session)
+                if let Some(session) = app.active_session {
+                    app.cancel_add_children(session)
                 }
             }
             ByName => {

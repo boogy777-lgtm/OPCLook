@@ -17,6 +17,18 @@ fn write_input_fits(text_bytes: usize, request_count: usize) -> bool {
             .is_some_and(|total| total <= MAX_WRITE_BATCH_BYTES)
 }
 
+impl Row {
+    /// Two branches can expose the same short name, such as Pump1/Run
+    /// and Pump2/Run. A keyboard user cannot rely on the hover tooltip.
+    pub(crate) fn write_target(&self) -> std::borrow::Cow<'_, str> {
+        if self.display_name == self.item_id {
+            self.display_name.as_str().into()
+        } else {
+            format!("{} ({})", self.display_name, self.item_id).into()
+        }
+    }
+}
+
 impl App {
     pub fn add_items(&mut self, session: SessionId, items: Vec<(String, String)>) -> bool {
         let Some(view) = self.session(session) else {
@@ -310,7 +322,7 @@ impl App {
         }
         // END P4 form epoch guard
         let session = first_row.session;
-        let first_name = first_row.display_name.clone();
+        let first_name = first_row.write_target().into_owned();
         let keys = self.dialogs.write.keys.clone();
         let request_list = match self.build_write_requests(session, &keys) {
             Ok(requests) => requests,
