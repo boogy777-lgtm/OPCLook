@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OPCLook · Licenses and notices</title>
+<style>
+  body { font: 1rem/1.5 system-ui, sans-serif; max-width: 62rem; margin: auto; padding: 1.5rem; }
+  pre { font-size: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; padding: 1em; background: #f3f5f7; }
+  section { border-top: 1px solid #ccd3da; margin-top: 2rem; }
+</style>
+</head>
+<body>
+<h1>OPCLook · Licenses and notices</h1>
+<p>This list covers the Windows x64 client and optional programs. The source of
+each MPL-2.0 package is available through the link beside its version.</p>
+<nav>
+<ul>
+{{#each overview}}
+<li><a href="#{{id}}">{{name}}</a></li>
+{{/each}}
+<li><a href="#notices">Additional upstream notices</a></li>
+</ul>
+</nav>
+{{#each licenses}}
+<section{{#if first_of_kind}} id="{{id}}"{{/if}}>
+<h2>{{name}}</h2>
+<p>{{#each used_by}}{{crate.name}} {{crate.version}}{{#if (eq ../id "MPL-2.0")}}
+<a href="https://crates.io/api/v1/crates/{{crate.name}}/{{crate.version}}/download">source</a>{{/if}}{{#unless @last}}, {{/unless}}{{/each}}</p>
+{{#if (and (eq id "MIT") (not source_path))}}
+<p>See <a href="#notices">the notices from the upstream repositories</a> for these packages.</p>
+{{else}}
+<pre>{{text}}</pre>
+{{/if}}
+</section>
+{{/each}}
+<section id="notices">
+<h2>Additional upstream notices</h2>
+<!-- UPSTREAM_NOTICES -->
+</section>
+</body>
+</html>

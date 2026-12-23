@@ -147,7 +147,7 @@ fn show_file(s: &mut State, tx: &mut Tx) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(test, windows))]
 fn install(s: &mut State, tx: &mut Tx) {
     let lang = s.app.lang();
     if sessions_active(&s.app) {
@@ -290,7 +290,7 @@ fn update_row(app: &App, k: &Kit) -> El {
                 .selectable(true)
                 .wrap_anywhere(),
         );
-        #[cfg(windows)]
+        #[cfg(any(test, windows))]
         if file.release.package == Package::Setup {
             let busy = sessions_active(app);
             if busy {

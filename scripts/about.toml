@@ -1,0 +1,7 @@
+# Select notices for existing Windows runtime dependencies, preferring MIT for
+# dual-licensed crates. Build tools and test fixtures are not distributed.
+accepted = ["MIT", "Apache-2.0", "BSD-3-Clause", "MPL-2.0", "OFL-1.1", "Unicode-3.0", "Zlib"]
+targets = ["x86_64-pc-windows-msvc"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+max-depth = 2

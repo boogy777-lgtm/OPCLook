@@ -468,6 +468,20 @@ fn render_desktop_gallery() {
         };
         render(app, name);
     }
+    {
+        use crate::updates::{Package, ready_for_test};
+        let mut app = demo(Theme::Light);
+        app.dialogs.about.open = true;
+        let mut next = semver::Version::parse(crate::updates::VERSION).unwrap();
+        next.patch = next.patch.checked_add(1).unwrap();
+        let path = format!(r"C:\OPCLook\updates\OPCLook-{next}-Setup-x64.exe");
+        let mut ready = ready_for_test(Package::Setup, tempfile::tempfile().unwrap(), path.into());
+        if let crate::updates::Status::Ready(file) = &mut ready {
+            file.release.version = next.to_string();
+        }
+        app.dialogs.about.updates.status = ready;
+        render(app, "OPCLook-Restart.png");
+    }
     render(demo(Theme::Dark), "OPCLook-Monitor.png");
     let mut connect = demo(Theme::Light);
     connect.open_connect_dialog();
@@ -645,4 +659,35 @@ fn about_reveals_a_portable_package_without_installing_or_dropping_the_session()
     assert_eq!(paths[0].path, path);
     assert_eq!(paths[0].action, rune::PathAction::Reveal);
     assert_eq!(rt.state.active().unwrap().state, SessionState::Connected);
+}
+
+#[test]
+fn update_and_restart_is_disabled_for_hidden_sessions_in_every_language() {
+    use crate::updates::{Package, ready_for_test};
+    for lang in [Lang::Ru, Lang::En, Lang::Zh] {
+        let mut app = App::new_test();
+        app.settings.set_lang(lang);
+        app.seed_session(SessionId::FIRST, EndpointSpec::ua("opc.tcp://demo.invalid"));
+        app.close_tab(SessionId::FIRST);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing-setup.exe");
+        app.dialogs.about.open = true;
+        app.dialogs.about.updates.status =
+            ready_for_test(Package::Setup, tempfile::tempfile().unwrap(), path);
+        let mut rt = desktop(app, WINDOW);
+        let label = tr(lang, Tr::UpdateInstall);
+        assert!(rt.find_by_role("button", label).unwrap().disabled);
+        assert!(rt.state.app.dialogs.about.error.is_none());
+        rt.state.app.sessions[0].state = SessionState::Disconnected;
+        rt.invalidate();
+        rt.frame(0.);
+        assert!(!rt.find_by_role("button", label).unwrap().disabled);
+        rt.click("update-install");
+        rt.frame(0.);
+        assert_eq!(
+            rt.state.app.dialogs.about.error.as_deref(),
+            Some(tr(lang, Tr::UpdateLaunchError))
+        );
+        assert!(rt.state.app.dialogs.about.open);
+    }
 }

@@ -36,13 +36,28 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Cannot resolve Cargo target directory" }
     $targetDir = ($metadata | ConvertFrom-Json).target_directory
     $output = Join-Path $targetDir "$Target\$Configuration"
-    $buildFlags = @("--locked", "--target", $Target)
-    if ($Configuration -eq "release") { $buildFlags += "--release" }
-
-    $artifacts = foreach ($binary in "opclook", "opclook-cli", "opclook-nethelper") {
-        cargo build @buildFlags --package $binary --bin $binary | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "$binary build failed" }
-        $path = Join-Path $output "$binary.exe"
+    # Build exactly the three distribution binaries together, without diagnostics.
+    # Limit static CRT linkage to the Windows release target, not host build tools.
+    $flags = @('--locked', '--target', $Target)
+    $crt = 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS'
+    $savedFlags = [Environment]::GetEnvironmentVariable($crt)
+    try {
+        if ($Configuration -eq 'release') {
+            $flags += '--release'
+            if ($env:RUSTFLAGS -or $env:CARGO_ENCODED_RUSTFLAGS) {
+                throw 'Global RUSTFLAGS override the target CRT setting. Use target-specific flags.'
+            }
+            [Environment]::SetEnvironmentVariable($crt, "$savedFlags -C target-feature=+crt-static".Trim())
+        }
+        $programs = 'opclook', 'opclook-cli', 'opclook-nethelper'
+        foreach ($program in $programs) { $flags += @('--package', $program, '--bin', $program) }
+        cargo build @flags
+        if ($LASTEXITCODE -ne 0) { throw 'Windows binary build failed' }
+    } finally {
+        [Environment]::SetEnvironmentVariable($crt, $savedFlags)
+    }
+    $artifacts = foreach ($program in $programs) {
+        $path = Join-Path $output "$program.exe"
         Assert-Win64Binary $path
         $path
     }
@@ -58,6 +73,7 @@ try {
     foreach ($section in 'screenshots', 'releases') {
         Copy-Item -LiteralPath "docs/$section" -Destination $docs -Recurse
     }
+    & "$PSScriptRoot/generate-notices.ps1" -Package $package
     Write-Host "Windows x64 package ready: $package"
 } finally {
     Pop-Location

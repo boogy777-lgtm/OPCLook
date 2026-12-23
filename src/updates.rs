@@ -53,18 +53,31 @@ pub(crate) struct Download {
     _lock: File,
 }
 
+#[cfg(any(windows, test))]
 impl Download {
-    #[cfg(windows)]
-    pub fn launch_setup(&self) -> std::io::Result<()> {
+    fn setup_command(&self) -> std::io::Result<std::process::Command> {
         if self.release.package != Package::Setup {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
-        // Inno shows its normal UI. Never run silently or close other processes.
-        std::process::Command::new(&self.path)
-            .arg("/NOCLOSEAPPLICATIONS")
-            .arg("/NORESTART")
-            .spawn()
-            .map(|_| ())
+        // Only a verified, user-requested update can restart the client. Let
+        // Inno restore scope, directory, components and tasks from the install.
+        // Leave errors visible and never ask Windows to close other clients.
+        let mut command = std::process::Command::new(&self.path);
+        command
+            .args([
+                "/SILENT",
+                "/SP-",
+                "/NORESTART",
+                "/NOCLOSEAPPLICATIONS",
+                "/LOG",
+                "/RESTART=1",
+            ])
+            .arg(format!("/OPCLOOKPID={}", std::process::id()));
+        Ok(command)
+    }
+
+    pub fn launch_setup(&self) -> std::io::Result<()> {
+        self.setup_command()?.spawn().map(|_| ())
     }
 }
 
@@ -305,6 +318,47 @@ mod tests {
         assert_eq!(package_at(root), Package::Portable);
         File::create(root.join("unins000.dat")).unwrap();
         assert_eq!(package_at(root), Package::Setup);
+    }
+
+    #[test]
+    fn minimal_setup_uses_the_installer_and_keeps_the_existing_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["opclook.exe", "unins000.exe", "unins000.dat"] {
+            File::create(dir.path().join(name)).unwrap();
+        }
+        assert_eq!(package_at(dir.path()), Package::Setup);
+
+        let release = fixture(Package::Setup);
+        let mut download =
+            save(&Payload(b"abc"), release, dir.path(), &Transfer::default()).unwrap();
+        let command = download.setup_command().unwrap();
+        assert_eq!(command.get_program(), download.path.as_os_str());
+        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+        for flag in [
+            "/SILENT",
+            "/NOCLOSEAPPLICATIONS",
+            "/NORESTART",
+            "/RESTART=1",
+        ] {
+            assert!(args.iter().any(|a| a == flag));
+        }
+        let pid = format!("/OPCLOOKPID={}", std::process::id());
+        assert!(args.iter().any(|a| a == &pid));
+        for option in [
+            "/ALLUSERS",
+            "/CURRENTUSER",
+            "/DIR=",
+            "/TYPE=",
+            "/COMPONENTS=",
+            "/TASKS=",
+            "/CLOSEAPPLICATIONS",
+        ] {
+            assert!(!args.iter().any(|a| a.starts_with(option)));
+        }
+        for kind in [Package::Portable, Package::Standalone] {
+            download.release.package = kind;
+            assert!(download.setup_command().is_err());
+        }
     }
 
     #[test]
