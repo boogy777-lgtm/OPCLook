@@ -56,9 +56,18 @@ jobs:
         env:
           OPCLOOK_HELPER_TEST_NO_MANIFEST: "1"
         run: cargo test --locked -p opclook-nethelper
-      - name: Build default binaries and verify x64 package with elevated helper
+      - name: Build x64 debug package and test both installer scopes
         shell: pwsh
-        run: ./scripts/package-release.ps1 -Target $env:CARGO_BUILD_TARGET -Configuration debug
+        run: |
+          ./scripts/build-windows-release.ps1 -Target $env:CARGO_BUILD_TARGET -Configuration debug -TestAllUsers -Destination "$env:RUNNER_TEMP/installer"
+      - name: Keep the verified setup wizard for PR reviewers
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OPCLook-Windows-x64-setup-debug
+          path: ${{ runner.temp }}/installer/*-Setup-x64-debug.exe
+          if-no-files-found: error
+          retention-days: 7
       - name: Keep the verified test build for PR reviewers
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -148,7 +157,7 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-        run: ./scripts/build-windows-release.ps1 -Destination "$env:RUNNER_TEMP/release"
+        run: ./scripts/build-windows-release.ps1 -TestAllUsers -Destination "$env:RUNNER_TEMP/release"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.version != ''
         with:
