@@ -59,6 +59,14 @@ jobs:
       - name: Build default binaries and verify x64 package with elevated helper
         shell: pwsh
         run: ./scripts/package-release.ps1 -Target $env:CARGO_BUILD_TARGET -Configuration debug
+      - name: Keep the verified test build for PR reviewers
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OPCLook-Windows-x64-debug
+          path: target/x86_64-pc-windows-msvc/debug/package/
+          if-no-files-found: error
+          retention-days: 7
       - name: OPC UA loopback probe (diagnostic)
         continue-on-error: true
         run: cargo test --locked -p opclook-backend --lib loopback_tcp_without_opc_ua_is_not_a_scan_result -- --nocapture

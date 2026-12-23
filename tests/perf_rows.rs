@@ -63,6 +63,7 @@ fn a4_ten_thousand_rows() {
             (
                 key,
                 Ok(ItemInfo {
+                    ua_binding: None,
                     data_type: Some("Int64".into()),
                     type_id: None,
                     writable: false,

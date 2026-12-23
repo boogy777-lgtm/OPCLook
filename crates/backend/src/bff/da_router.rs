@@ -832,6 +832,8 @@ mod tests {
             sid(9).into(),
             CommandKind::AddItems {
                 items: vec![ItemSpec {
+                    ua_revision: 0,
+                    ua_expected: None,
                     key: ItemKey::new(5).unwrap(),
                     item_id: "a".into(),
                 }],

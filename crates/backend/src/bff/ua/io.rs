@@ -477,6 +477,7 @@ pub(super) async fn read(
 pub(super) async fn write(
     session: &mut UaSession,
     request: WriteRequest,
+    changed: &mut Option<crate::bff::model::UaItemMetadata>,
 ) -> Result<crate::bff::model::WriteOutcome, BackendMsg> {
     if !session
         .identity_gate
@@ -490,8 +491,19 @@ pub(super) async fn write(
         .get(&request.key)
         .ok_or(BackendMsg::NodeNotSubscribed)?
         .clone();
+    let revision = request.ua_revision;
+    let stale = || identity_error(crate::bff::model::UaService::Write);
+    if !session.write_allowed.contains(&request.key) || !session.identity_is_current(revision) {
+        return Err(stale());
+    }
     let data_type = session.node_types.get(&request.key).copied();
     let variant = value_to_ua_variant(&request.value, data_type)?;
+    *changed = session
+        .verify_write_target(request.key, &node_id, revision)
+        .await?;
+    if changed.is_some() {
+        return Err(stale());
+    }
     let value = UaDataValue {
         value: Some(variant),
         status: None,
@@ -506,6 +518,10 @@ pub(super) async fn write(
         index_range: NumericRange::None,
         value,
     };
+    // A queued request must never cross the SDK revision in which it was authorized.
+    if !session.identity_is_current(revision) {
+        return Err(stale());
+    }
     let write_result = timeout_drain(session.session.write(&[write]), IO_TIMEOUT).await;
     let Ok(write_result) = write_result else {
         session.timed_out = true;
@@ -513,6 +529,10 @@ pub(super) async fn write(
             BackendMsg::TimeoutWrite,
         ));
     };
+    if !session.identity_is_current(revision) {
+        // Already dispatched. The old server may have applied the write.
+        return Ok(crate::bff::model::WriteOutcome::unknown_because(stale()));
+    }
     let result = match write_result {
         Ok(result) => result,
         Err(error) => {

@@ -122,6 +122,7 @@ struct HeldBrowseProxy {
     read_target: Arc<std::sync::Mutex<Option<NodeId>>>,
     // Wire-side counter, independent from Engine read scheduling and terminals.
     wire_reads: Arc<std::sync::atomic::AtomicUsize>,
+    access_checks: Arc<std::sync::atomic::AtomicUsize>,
     wire_drained: tokio::sync::mpsc::UnboundedReceiver<()>,
     held: tokio::sync::mpsc::UnboundedReceiver<()>,
     release: Arc<tokio::sync::Notify>,
@@ -147,6 +148,8 @@ impl HeldBrowseProxy {
         let proxy_hold_read = hold_read.clone();
         let proxy_read_target = read_target.clone();
         let proxy_wire_reads = wire_reads.clone();
+        let access_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let proxy_access_checks = access_checks.clone();
         let proxy_release = release.clone();
         let thread = std::thread::spawn(move || {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -168,6 +171,7 @@ impl HeldBrowseProxy {
                             let hold_read = proxy_hold_read.clone();
                             let read_target = proxy_read_target.clone();
                             let wire_reads = proxy_wire_reads.clone();
+                            let access_checks = proxy_access_checks.clone();
                             let wire_drained_tx = wire_drained_tx.clone();
                             let release = proxy_release.clone();
                             let held_tx = held_tx.clone();
@@ -199,7 +203,20 @@ impl HeldBrowseProxy {
                                             let id = NodeId::decode(&mut body, &context.context());
                                             let target = read_target.lock().unwrap().clone();
                                             let matching = id.is_ok_and(|id| id == NodeId::from(if is_read { ObjectId::ReadRequest_Encoding_DefaultBinary } else { ObjectId::BrowseRequest_Encoding_DefaultBinary }))
-                                                && (!is_read || target.is_none() || ReadRequest::decode(&mut body, &context.context()).is_ok_and(|request| request.nodes_to_read.as_ref().is_some_and(|nodes| nodes.iter().any(|n| Some(&n.node_id) == target.as_ref()))));
+                                                && (!is_read || target.is_none() || ReadRequest::decode(&mut body, &context.context()).is_ok_and(|request| {
+                                                    use opcua::types::AttributeId;
+                                                    // The pre-write identity check is a Read too. Only
+                                                    // suspend a Value request, never the attribute check.
+                                                    let nodes = request.nodes_to_read.as_deref().unwrap_or_default();
+                                                    let mut value = false;
+                                                    for node in nodes.iter().filter(|n| Some(&n.node_id) == target.as_ref()) {
+                                                        if node.attribute_id == AttributeId::UserAccessLevel as u32 {
+                                                            access_checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                                        }
+                                                        value |= node.attribute_id == AttributeId::Value as u32;
+                                                    }
+                                                    value
+                                                }));
                                             if is_read && matching {
                                                 wire_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                             }
@@ -235,6 +252,7 @@ impl HeldBrowseProxy {
             hold_read,
             read_target,
             wire_reads,
+            access_checks,
             wire_drained,
             held,
             release,
@@ -291,6 +309,7 @@ fn proxy_shutdown_is_bounded_and_reports_thread_failure() {
             hold_read: Arc::new(AtomicBool::new(false)),
             read_target: Arc::new(Mutex::new(None)),
             wire_reads: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            access_checks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             wire_drained,
             held,
             release: Arc::new(tokio::sync::Notify::new()),
@@ -421,6 +440,8 @@ fn engine_gateway_timeout_quarantines_pending_readback_and_reconnects() {
             Protocol::OpcUa,
             CommandKind::AddItems {
                 items: vec![ItemSpec {
+                    ua_revision: 0,
+                    ua_expected: None,
                     key,
                     item_id: server.node("A"),
                 }],
@@ -454,6 +475,7 @@ fn engine_gateway_timeout_quarantines_pending_readback_and_reconnects() {
     );
     terminals.lock().unwrap().clear();
     proxy.armed.store(true, Ordering::SeqCst);
+    let before_write = proxy.access_checks.load(Ordering::SeqCst);
     // Worker executes this Write before Read, while Engine consumes its reply only once Read is held.
     let write = engine
         .send(
@@ -461,6 +483,7 @@ fn engine_gateway_timeout_quarantines_pending_readback_and_reconnects() {
             Protocol::OpcUa,
             CommandKind::Write {
                 request: WriteRequest {
+                    ua_revision: 0,
                     key,
                     value: Value::I64(42),
                     type_hint: None,
@@ -502,6 +525,11 @@ fn engine_gateway_timeout_quarantines_pending_readback_and_reconnects() {
         engine
             .due(Instant::now(), Duration::from_secs(60), None)
             .is_empty()
+    );
+    assert_eq!(
+        proxy.access_checks.load(Ordering::SeqCst),
+        before_write + 1,
+        "write must recheck the selected node once before the held value read"
     );
     let timed = wait_event(&mut engine, Duration::from_secs(45), |e| {
         e.origin == Origin::Reply(read)
@@ -568,6 +596,8 @@ fn engine_gateway_timeout_quarantines_pending_readback_and_reconnects() {
             Protocol::OpcUa,
             CommandKind::AddItems {
                 items: vec![ItemSpec {
+                    ua_revision: 0,
+                    ua_expected: None,
                     key,
                     item_id: server.node("A"),
                 }],

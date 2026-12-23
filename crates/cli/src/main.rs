@@ -1146,6 +1146,8 @@ fn run_with_engine(
         protocol,
         CommandKind::AddItems {
             items: vec![ItemSpec {
+                ua_revision: 0,
+                ua_expected: None,
                 key: ItemKey::FIRST,
                 item_id: node.clone(),
             }],
@@ -1179,6 +1181,7 @@ fn run_with_engine(
             options.command.get(3).ok_or("value required")?,
         )?;
         let request = WriteRequest {
+            ua_revision: 0,
             key: ItemKey::FIRST,
             value,
             type_hint: None,
@@ -1714,6 +1717,7 @@ mod tests {
             opclook_contract::model::Protocol::OpcUa,
             opclook_contract::model::CommandKind::Write {
                 request: opclook_contract::model::WriteRequest {
+                    ua_revision: 0,
                     key: opclook_contract::model::ItemKey::FIRST,
                     value: opclook_contract::model::Value::Str(secret.into()),
                     type_hint: None,
@@ -1920,6 +1924,8 @@ mod tests {
                 Protocol::OpcUa,
                 CommandKind::AddItems {
                     items: vec![ItemSpec {
+                        ua_revision: 0,
+                        ua_expected: None,
                         key: ItemKey::FIRST,
                         item_id: "a".into(),
                     }],
@@ -1935,6 +1941,7 @@ mod tests {
                     results: vec![(
                         ItemKey::FIRST,
                         Ok(ItemInfo {
+                            ua_binding: None,
                             data_type: None,
                             type_id: None,
                             writable: true,
@@ -1948,6 +1955,7 @@ mod tests {
                 SessionId::FIRST,
                 Protocol::OpcUa,
                 WriteRequest {
+                    ua_revision: 0,
                     key: ItemKey::FIRST,
                     value: Value::I64(1),
                     type_hint: None,

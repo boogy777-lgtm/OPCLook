@@ -64,7 +64,12 @@ fn da_write_roundtrip() {
 
     let key = ItemKey::FIRST;
     let EventKind::AddItems { results } = request(CommandKind::AddItems {
-        items: vec![ItemSpec { key, item_id }],
+        items: vec![ItemSpec {
+            ua_revision: 0,
+            ua_expected: None,
+            key,
+            item_id,
+        }],
     }) else {
         panic!("missing DA AddItems response")
     };
@@ -94,6 +99,7 @@ fn da_write_roundtrip() {
         result,
     } = request(CommandKind::Write {
         request: WriteRequest {
+            ua_revision: 0,
             key,
             value: original.clone(),
             type_hint: info.type_id.map(VarType),

@@ -32,6 +32,9 @@ mod sessions;
 mod state;
 mod table;
 mod tree;
+#[cfg(all(test, feature = "test-support"))]
+mod ua_lifecycle_tests;
+mod ua_tree;
 mod value_time;
 mod view;
 
@@ -790,6 +793,17 @@ impl App {
             }
             (owner, kind) => self.engine.send(owner, protocol, kind, ctx),
         };
+        self.project_dispatch(owner, protocol, operation, dispatch, defer_browse)
+    }
+
+    fn project_dispatch(
+        &mut self,
+        owner: Owner,
+        protocol: Protocol,
+        operation: Operation,
+        dispatch: Result<RequestId, DispatchError>,
+        defer_browse: bool,
+    ) -> SendOutcome {
         let (request_id, failure) = match dispatch {
             Ok(id) => (id, None),
             Err(DispatchError::InvalidActionPayload(_)) => {
@@ -989,6 +1003,12 @@ impl App {
 }
 
 impl App {
+    pub(crate) fn recovering(&self, id: SessionId) -> bool {
+        self.engine
+            .session(id)
+            .is_some_and(opclook_engine::SessionRuntime::ua_recovering)
+    }
+
     fn project_session(&mut self, id: SessionId) {
         let Some(runtime) = self.engine.session(id) else {
             return;
@@ -1014,7 +1034,7 @@ impl App {
             .find(|view| view.id == id)
             .and_then(|view| view.ua_mut())
         {
-            ua.negotiated = std::sync::Arc::new(runtime.ua_subscriptions.clone());
+            ua.negotiated = runtime.ua_subscriptions();
         }
     }
     #[cfg(feature = "test-support")]

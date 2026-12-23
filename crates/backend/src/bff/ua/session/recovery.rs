@@ -133,9 +133,43 @@ pub(super) fn reconcile(
     result
 }
 
+/// Only keep an SDK handle for deletion when it is unique. Reuse the
+/// snapshot storage even when an entire project's namespace has changed.
+pub(super) fn retain_unique_handles(
+    snapshot: &mut Vec<(u32, ItemKey, u32)>,
+    blocked: &HashSet<ItemKey>,
+    monitored: &mut HashMap<ItemKey, (u32, u32)>,
+) {
+    snapshot.retain(|(sub, key, id)| *sub != 0 && *id != 0 && blocked.contains(key));
+    snapshot.sort_unstable_by_key(|(_, key, _)| *key);
+    for group in snapshot.chunk_by(|a, b| a.1 == b.1) {
+        if let &[(sub, key, id)] = group {
+            monitored.insert(key, (sub, id));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_unique_nonzero_handles_survive_a_namespace_remap() {
+        let mut snapshot = vec![
+            (2, key(3), 7),
+            (3, key(1), 5),
+            (0, key(3), 1),
+            (4, key(1), 6),
+            (2, key(2), 0),
+            (4, key(4), 4),
+        ];
+        let mut handles = HashMap::new();
+        retain_unique_handles(
+            &mut snapshot,
+            &HashSet::from([key(1), key(2), key(3)]),
+            &mut handles,
+        );
+        assert_eq!(handles, HashMap::from([(key(3), (2, 7))]));
+    }
     fn key(n: u32) -> ItemKey {
         ItemKey::new(n).unwrap()
     }

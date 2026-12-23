@@ -151,6 +151,8 @@ fn main() -> Result<(), String> {
         protocol: Protocol::OpcDa,
         kind: CommandKind::AddItems {
             items: vec![ItemSpec {
+                ua_revision: 0,
+                ua_expected: None,
                 key: opclook::bff::model::ItemKey::FIRST,
                 item_id: item_id.clone(),
             }],

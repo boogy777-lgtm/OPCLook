@@ -104,6 +104,8 @@ impl LiveSession {
     fn add(&mut self, key: ItemKey, node: &str, require_writable: bool) {
         let request = self.send(CommandKind::AddItems {
             items: vec![ItemSpec {
+                ua_revision: 0,
+                ua_expected: None,
                 key,
                 item_id: node.to_string(),
             }],
@@ -176,6 +178,7 @@ impl LiveSession {
     fn write(&mut self, key: ItemKey, value: Value) {
         let request = self.send(CommandKind::Write {
             request: WriteRequest {
+                ua_revision: 0,
                 key,
                 value,
                 type_hint: None,

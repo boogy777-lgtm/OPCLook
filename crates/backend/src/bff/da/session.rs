@@ -215,6 +215,7 @@ impl<'a> Session<'a> {
         Ok((
             client,
             ItemInfo {
+                ua_binding: None,
                 type_id: Some(canonical.0),
                 data_type: Some(vt_name(canonical).into()),
                 writable,

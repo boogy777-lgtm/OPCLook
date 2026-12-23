@@ -149,10 +149,14 @@ fn run_cycle(gateway: &Gateway, session: u64, cycle: u32) {
             kind: CommandKind::AddItems {
                 items: vec![
                     ItemSpec {
+                        ua_revision: 0,
+                        ua_expected: None,
                         key: k1,
                         item_id: "i=2259".to_string(),
                     },
                     ItemSpec {
+                        ua_revision: 0,
+                        ua_expected: None,
                         key: k2,
                         item_id: "i=2258".to_string(),
                     },

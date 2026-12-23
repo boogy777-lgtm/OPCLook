@@ -242,6 +242,7 @@ fn control_command_classification() {
     assert!(is_control_command(&CommandKind::AddItems { items: vec![] }));
     assert!(is_control_command(&CommandKind::Write {
         request: WriteRequest {
+            ua_revision: 0,
             key: ItemKey::new(1).unwrap(),
             value: Value::I64(1),
             type_hint: None
@@ -1325,19 +1326,26 @@ fn rejected_items_come_back_as_errors_in_request_order() {
     use std::collections::HashMap;
     let items = [
         ItemSpec {
+            ua_revision: 0,
+            ua_expected: None,
             key: ItemKey::new(7).unwrap(),
             item_id: "ns=2;s=A".to_string(),
         },
         ItemSpec {
+            ua_revision: 0,
+            ua_expected: None,
             key: ItemKey::new(3).unwrap(),
             item_id: "ns=2;s=B".to_string(),
         },
         ItemSpec {
+            ua_revision: 0,
+            ua_expected: None,
             key: ItemKey::new(9).unwrap(),
             item_id: "ns=2;s=C".to_string(),
         },
     ];
     let info = |writable| ItemInfo {
+        ua_binding: None,
         data_type: None,
         type_id: None,
         writable,

@@ -67,6 +67,8 @@ fn gateway_uses_user_access_level_not_generic_access_level() {
             protocol: Protocol::OpcUa,
             kind: CommandKind::AddItems {
                 items: vec![ItemSpec {
+                    ua_revision: 0,
+                    ua_expected: None,
                     key: ItemKey::FIRST,
                     item_id: format!("ns={};s=Restricted", server.ns),
                 }],
@@ -132,6 +134,8 @@ fn gateway_recovery_reloads_metadata_in_new_sdk_revision() {
             protocol: Protocol::OpcUa,
             kind: CommandKind::AddItems {
                 items: vec![ItemSpec {
+                    ua_revision: 0,
+                    ua_expected: None,
                     key: ItemKey::FIRST,
                     item_id: server.node("Level"),
                 }],

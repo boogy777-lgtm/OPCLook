@@ -1,9 +1,7 @@
 use super::{
-    AttributeId, BackendMsg, Event, EventKind, HashMap, HashSet, IO_TIMEOUT, ItemInfo, ItemKey,
-    ItemSpec, NodeId, NumericRange, QualifiedName, READ_MAX_ITEMS_PER_CALL, ReadValueId, Sender,
-    StatusCode, SubscriptionState, TimestampsToReturn, UaSession, is_missing_node,
-    merge_add_results, parse_node, send, status_text, timeout_drain, ua_access_current_write,
-    ua_type_name, ua_variant_scalar,
+    BackendMsg, Event, EventKind, HashMap, HashSet, IO_TIMEOUT, ItemInfo, ItemKey, ItemSpec,
+    NodeId, READ_MAX_ITEMS_PER_CALL, Sender, StatusCode, SubscriptionState, UaSession,
+    is_missing_node, merge_add_results, parse_node, send, status_text, timeout_drain,
 };
 
 pub(super) fn user_access_level(value: Option<&opcua::types::DataValue>) -> Option<u8> {
@@ -19,13 +17,14 @@ pub(super) fn user_access_level(value: Option<&opcua::types::DataValue>) -> Opti
 
 type PriorRegistration = (
     Option<NodeId>,
-    Option<Option<std::sync::Arc<str>>>,
+    Option<std::sync::Arc<crate::bff::model::UaBinding>>,
+    bool,
     bool,
     Option<opcua::types::VariantScalarTypeId>,
 );
 
 fn rollback_add(session: &mut UaSession, previous: HashMap<ItemKey, PriorRegistration>) {
-    for (key, (old_node, old_namespace, was_blocked, old_type)) in previous {
+    for (key, (old_node, old_binding, was_writable, was_blocked, old_type)) in previous {
         if old_node.is_none() {
             session.monitored.remove(&key);
             session.unfiltered.remove(&key);
@@ -39,12 +38,17 @@ fn rollback_add(session: &mut UaSession, previous: HashMap<ItemKey, PriorRegistr
                 session.items.remove(&key);
             }
         }
-        match old_namespace {
-            Some(uri) => {
-                session.namespace_uris.insert(key, uri);
+        if was_writable {
+            session.write_allowed.insert(key);
+        } else {
+            session.write_allowed.remove(&key);
+        }
+        match old_binding {
+            Some(binding) => {
+                session.bindings.insert(key, binding);
             }
             None => {
-                session.namespace_uris.remove(&key);
+                session.bindings.remove(&key);
             }
         }
         match old_type {
@@ -99,14 +103,19 @@ impl UaSession {
             );
         };
         // Preserve any pre-existing registration if this attempt becomes stale.
-        let namespaces = self.namespace_snapshot();
         let mut previous = HashMap::new();
-        // Query the DataType and UserAccessLevel attributes once per node so the
-        // write path can honor the server's actual type and writability.
         let mut rejected: HashMap<ItemKey, BackendMsg> = HashMap::new();
-        let mut requests = Vec::new();
         let mut plan: Vec<(ItemKey, NodeId)> = Vec::new();
+        let mut seen = HashSet::new();
         for item in items {
+            if item.ua_revision != revision || !seen.insert(item.key) {
+                rejected.insert(item.key, identity_error());
+            }
+        }
+        for item in items {
+            if rejected.contains_key(&item.key) {
+                continue;
+            }
             let Some(node) = parse_node(&item.item_id) else {
                 rejected.insert(
                     item.key,
@@ -116,45 +125,40 @@ impl UaSession {
                 );
                 continue;
             };
-            requests.push(ReadValueId {
-                node_id: node.clone(),
-                attribute_id: AttributeId::DataType as u32,
-                index_range: NumericRange::None,
-                data_encoding: QualifiedName::null(),
-            });
-            requests.push(ReadValueId {
-                node_id: node.clone(),
-                attribute_id: AttributeId::UserAccessLevel as u32,
-                index_range: NumericRange::None,
-                data_encoding: QualifiedName::null(),
-            });
-            previous.entry(item.key).or_insert_with(|| {
+            // Resolve identity before scheduling any attributes or monitors.
+            // Repeating Add for a live key cannot replace its original baseline.
+            let expected = self.bindings.get(&item.key).or(item.ua_expected.as_ref());
+            if self.namespace_revision != Some(revision)
+                || !self.namespaces.contains_key(&1)
+                || !self.namespaces.contains_key(&node.namespace)
+                || expected.is_some_and(|baseline| {
+                    !super::binding::same_target(baseline, &node, &self.namespaces)
+                })
+                || item
+                    .ua_expected
+                    .as_ref()
+                    .is_some_and(|supplied| Some(supplied) != expected)
+            {
+                rejected.insert(item.key, identity_error());
+                continue;
+            }
+            previous.insert(
+                item.key,
                 (
                     self.items.get(&item.key).cloned(),
-                    self.namespace_uris.get(&item.key).cloned(),
-                    self.identity_blocked.contains(&item.key),
+                    self.bindings.get(&item.key).cloned(),
+                    self.write_allowed.remove(&item.key),
+                    self.identity_blocked.remove(&item.key),
                     self.node_types.get(&item.key).copied(),
-                )
-            });
+                ),
+            );
+            if let Some(baseline) = &item.ua_expected {
+                self.bindings.insert(item.key, baseline.clone());
+            }
             self.items.insert(item.key, node.clone());
-            let namespace_uri = namespaces.get(&node.namespace).cloned();
-            self.namespace_uris.insert(item.key, namespace_uri);
-            self.identity_blocked.remove(&item.key);
             plan.push((item.key, node));
         }
-
-        let raw_result = if requests.is_empty() {
-            Ok(None)
-        } else {
-            self.read_values_chunked_scoped(
-                &requests,
-                TimestampsToReturn::Neither,
-                0.0,
-                Some(revision),
-            )
-            .await
-            .map(Some)
-        };
+        let raw_result = self.read_binding_attributes(&plan, revision).await;
         if !self.identity_is_current(revision) {
             rollback_add(self, previous);
             for (key, _) in &plan {
@@ -165,103 +169,41 @@ impl UaSession {
         let raw = match raw_result {
             Ok(values) => values,
             Err(e) => {
-                let infos = plan
-                    .iter()
-                    .map(|(key, _)| {
-                        (
-                            *key,
-                            ItemInfo {
-                                data_type: None,
-                                type_id: None,
-                                writable: false,
-                            },
-                        )
-                    })
-                    .collect();
+                rollback_add(self, previous);
+                let error = BackendMsg::AttributesReadFailed { cause: Box::new(e) };
+                for (key, _) in &plan {
+                    rejected.insert(*key, error.clone());
+                }
                 return (
-                    merge_add_results(items, infos, &rejected),
-                    Some(BackendMsg::AttributesReadFailed { cause: Box::new(e) }),
+                    merge_add_results(items, HashMap::new(), &rejected),
+                    Some(error),
                 );
             }
         };
 
         let mut infos: HashMap<ItemKey, ItemInfo> = HashMap::with_capacity(plan.len());
-        // V3: nodes whose DataType is a known structure: their type is clear
-        // (shown by name), it just is not a scalar.
-        let mut structured: HashSet<ItemKey> = HashSet::new();
-        for (idx, (key, _)) in plan.iter().enumerate() {
-            let mut scalar = None;
-            let mut struct_name = None;
-            let mut writable = false;
-            let mut user_access_level = None;
-            if let Some(values) = &raw {
-                if let Some(dv) = values.get(idx * 2) {
-                    scalar = dv
-                        .status
-                        .filter(|s| !s.is_good())
-                        .map_or_else(|| ua_variant_scalar(dv), |_| None);
-                    if scalar.is_none() && dv.status.is_none_or(|status| status.is_good()) {
-                        struct_name = self.struct_type_name(dv);
-                    }
-                }
-                if let Some(dv) = values.get(idx * 2 + 1) {
-                    user_access_level = self::user_access_level(Some(dv));
-                    writable = dv
-                        .status
-                        .filter(|s| !s.is_good())
-                        .map_or_else(|| ua_access_current_write(dv).unwrap_or(false), |_| false);
-                }
-            }
-            if struct_name.is_some() {
-                structured.insert(*key);
-            }
-            let data_type = scalar.map(|t| ua_type_name(t).to_string()).or(struct_name);
-            let type_id = scalar.map(|t| t as u16);
-            if let Some(t) = scalar {
-                self.node_types.insert(*key, t);
-            } else {
+        let mut attribute_failures = 0;
+        for (index, (key, node)) in plan.iter().enumerate() {
+            let (info, fact, status) = self.observe_binding(*key, node, &raw, index);
+            if let Some(status) = status.filter(|s| is_missing_node(*s)) {
+                rejected.insert(*key, BackendMsg::Raw(status_text(status)));
+                self.items.remove(key);
+                self.bindings.remove(key);
+                self.write_allowed.remove(key);
                 self.node_types.remove(key);
+                continue;
             }
-            metadata_out.push(crate::bff::model::UaItemMetadata {
-                key: *key,
-                data_type: data_type.clone(),
-                type_id,
-                user_access_level,
-                diagnostic: None,
-            });
-            infos.insert(
-                *key,
-                ItemInfo {
-                    data_type,
-                    type_id,
-                    writable,
-                },
-            );
+            if info.data_type.is_none() {
+                attribute_failures += 1;
+            }
+            metadata_out.push(fact);
+            infos.insert(*key, info);
         }
 
-        // A node the server does not know (or that is no variable) answered the
-        // attribute read with a Bad status already: refuse it right here, with the
-        // server's own reason, instead of subscribing to something that can never
-        // deliver a value.
-        if let Some(values) = &raw {
-            for (idx, (key, _)) in plan.iter().enumerate() {
-                let status = values.get(idx * 2).and_then(|dv| dv.status);
-                if let Some(status) = status.filter(|s| is_missing_node(*s)) {
-                    rejected.insert(*key, BackendMsg::Raw(status_text(status)));
-                    self.items.remove(key);
-                    self.namespace_uris.remove(key);
-                    self.node_types.remove(key);
-                }
-            }
-        }
         let plan: Vec<(ItemKey, NodeId)> = plan
             .into_iter()
             .filter(|(key, _)| !rejected.contains_key(key))
             .collect();
-        let attribute_failures = plan
-            .iter()
-            .filter(|(key, _)| !self.node_types.contains_key(key) && !structured.contains(key))
-            .count();
         let warning = if attribute_failures > 0 {
             Some(BackendMsg::TypesUnresolved {
                 count: attribute_failures,
@@ -332,6 +274,10 @@ impl UaSession {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .remove(&key);
+                    self.write_allowed.remove(&key);
+                    self.bindings.remove(&key);
+                    self.items.remove(&key);
+                    self.node_types.remove(&key);
                     rejected.insert(key, reason);
                 }
                 if !outcome.poll_only.is_empty() {
@@ -478,7 +424,8 @@ impl UaSession {
         // Prune the maps now so a subsequent add re-monitors correctly.
         for key in &known {
             self.items.remove(key);
-            self.namespace_uris.remove(key);
+            self.bindings.remove(key);
+            self.write_allowed.remove(key);
             self.identity_blocked.remove(key);
             self.node_types.remove(key);
             self.monitored.remove(key);

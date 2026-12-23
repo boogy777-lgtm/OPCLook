@@ -52,10 +52,14 @@ fn main() -> Result<(), String> {
         kind: CommandKind::AddItems {
             items: vec![
                 ItemSpec {
+                    ua_revision: 0,
+                    ua_expected: None,
                     key: opclook::bff::model::ItemKey::FIRST,
                     item_id: item_id.clone(),
                 },
                 ItemSpec {
+                    ua_revision: 0,
+                    ua_expected: None,
                     key: opclook::bff::model::ItemKey::new(2).ok_or("invalid item key")?,
                     item_id: other_id,
                 },

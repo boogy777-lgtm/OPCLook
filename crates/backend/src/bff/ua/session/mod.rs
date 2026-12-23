@@ -1,3 +1,4 @@
+mod binding;
 mod notification;
 mod recovery;
 
@@ -50,7 +51,12 @@ pub(super) struct UaSession {
     /// Includes pending registrations for early push; removed before delete awaits.
     pub(super) push_keys: Arc<std::sync::Mutex<HashSet<ItemKey>>>,
     pub(super) identity_gate: Arc<std::sync::atomic::AtomicBool>,
-    pub(super) namespace_uris: HashMap<ItemKey, Option<Arc<str>>>,
+    /// Original contract survives SDK recovery, including read-only mismatches.
+    pub(super) bindings: HashMap<ItemKey, Arc<crate::bff::model::UaBinding>>,
+    /// Grants are invalidated independently of the notification gate.
+    pub(super) write_allowed: HashSet<ItemKey>,
+    namespace_revision: Option<u64>,
+    namespaces: HashMap<u16, Arc<str>>,
     namespace_pool: recovery::NamespacePool,
     pub(super) identity_blocked: HashSet<ItemKey>,
     pub(super) items: HashMap<ItemKey, NodeId>,
@@ -103,8 +109,9 @@ pub(super) struct UaSession {
     /// Keeps the server certificate trusted for this session only (the connect
     /// dialog's "trust the certificate"); released when the session closes.
     pub(super) trust: Option<TrustLease>,
-    /// V3: the server's structure descriptions, loaded once after connect, so
-    /// structured values decode into named fields.
+    /// Failure of optional custom type discovery is local to this revision.
+    decoder_issue: Option<Box<BackendMsg>>,
+    /// Structure descriptions are loaded on the first custom DataType.
     pub(super) types: Option<Arc<DataTypeTree>>,
     pub(super) callback_types: Arc<std::sync::RwLock<Option<Arc<DataTypeTree>>>>,
 }
@@ -246,7 +253,8 @@ pub(super) fn merge_add_results(
             let info = infos.remove(&item.key).unwrap_or(ItemInfo {
                 data_type: None,
                 type_id: None,
-                writable: true,
+                writable: false,
+                ua_binding: None,
             });
             (item.key, Ok(info))
         })

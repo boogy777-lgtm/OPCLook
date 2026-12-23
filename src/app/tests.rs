@@ -526,6 +526,7 @@ fn add_items_reply_reads_confirmed_keys_once() {
                 (
                     keys[0],
                     Ok(crate::bff::model::ItemInfo {
+                        ua_binding: None,
                         data_type: None,
                         type_id: None,
                         writable: false,
@@ -1798,6 +1799,7 @@ fn k1_unanswered_write_completes_the_batch_as_failed() {
         Protocol::OpcUa,
         CommandKind::Write {
             request: WriteRequest {
+                ua_revision: 0,
                 key,
                 value: Value::I64(2),
                 type_hint: None,
@@ -1926,6 +1928,7 @@ fn a10_decimal_comma_is_a_float_when_the_type_is_unknown() {
 
 fn write_request(key: ItemKey) -> WriteRequest {
     WriteRequest {
+        ua_revision: 0,
         key,
         value: Value::I64(1),
         type_hint: None,
@@ -2554,11 +2557,13 @@ fn partial_write_then_closed_worker_finishes_batch() {
         protocol: Protocol::OpcUa,
         requests: vec![
             WriteRequest {
+                ua_revision: 0,
                 key: ItemKey::new(1).unwrap(),
                 value: Value::Bool(true),
                 type_hint: None,
             },
             WriteRequest {
+                ua_revision: 0,
                 key: ItemKey::new(2).unwrap(),
                 value: Value::Bool(true),
                 type_hint: None,
@@ -2591,6 +2596,7 @@ fn closed_worker_marks_link_lost_and_finishes_pending_write() {
         Protocol::OpcUa,
         CommandKind::Write {
             request: WriteRequest {
+                ua_revision: 0,
                 key,
                 value: Value::I64(2),
                 type_hint: None,
@@ -3319,11 +3325,18 @@ fn profile_save_auto_and_manual_reconnect_keep_distinct_snapshots() {
             .update_mode,
         UpdateMode::Poll
     );
-    app.session_mut(session).unwrap().reconnect = ReconnectState::Waiting {
-        at: Instant::now(),
-        attempt: 1,
+    app.engine.set_auto_reconnect(true);
+    app.on_event(Event {
+        owner: session.into(),
+        origin: Origin::Session(app.engine.connection_id(session).unwrap()),
+        kind: EventKind::Disconnected {
+            reason: BackendMsg::NoConnection,
+        },
+    });
+    let ReconnectState::Waiting { at, .. } = app.session(session).unwrap().reconnect else {
+        panic!("no retry")
     };
-    app.attempt_auto_reconnect(session);
+    app.attempt_auto_reconnect(session, at);
     let auto = app
         .dispatched_for_test()
         .into_iter()
@@ -3464,6 +3477,7 @@ fn profile_reconnect_rejects_old_read_write_and_push_and_reregisters_rows() {
                 results: vec![(
                     key,
                     Ok(ItemInfo {
+                        ua_binding: None,
                         data_type: None,
                         type_id: None,
                         writable: true,
@@ -3484,6 +3498,7 @@ fn profile_reconnect_rejects_old_read_write_and_push_and_reregisters_rows() {
                 Protocol::OpcUa,
                 CommandKind::Write {
                     request: WriteRequest {
+                        ua_revision: 0,
                         key,
                         value: Value::I64(9),
                         type_hint: None,
@@ -4068,6 +4083,7 @@ fn early_push_is_applied_only_after_successful_registration() {
         assert!(row.pending_push.is_some());
         let result = if accepted {
             Ok(ItemInfo {
+                ua_binding: None,
                 data_type: None,
                 type_id: None,
                 writable: false,

@@ -278,6 +278,9 @@ fn status(s: &State, k: &Kit) -> El {
     let app = &s.app;
     let lang = app.lang();
     let (state, c) = match s.active().map(|v| v.state) {
+        Some(SessionState::Connected) if s.active().is_some_and(|v| app.recovering(v.id)) => {
+            (Tr::Reconnecting, k.c.warning.fg)
+        }
         Some(SessionState::Connected) => (Tr::Connected, k.c.success.fg),
         Some(SessionState::Connecting) => (Tr::Connecting, k.c.warning.fg),
         Some(SessionState::Disconnected) => (Tr::NoLink, k.c.danger.fg),

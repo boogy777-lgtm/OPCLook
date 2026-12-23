@@ -64,6 +64,14 @@ OPCLOOK_SCREENSHOTS="$PWD/screenshots" cargo test --locked --workspace \
 
 ## GitHub Actions
 
+В pull request задание `windows` сохраняет проверенный отладочный комплект `OPCLook-Windows-x64-debug` на семь дней. Распакуйте весь архив для испытаний. Установщик и публикация доступны в отдельной сборке после слияния.
+
+Для отдельного прогона на пяти локальных серверах SDK выполните на Linux из корня проекта следующую команду. Тест использует временные каталоги и свободные порты обратной петли.
+
+```bash
+cargo test --locked --target "$(rustc -vV | sed -n 's/^host: //p')" -p opclook --features ui-snapshots --lib ua_lifecycle_tests::lifecycle_4_plus_1 -- --ignored --nocapture
+```
+
 Для нового выпуска подготовьте одним коммитом в `main` следующие изменения.
 
 1. Увеличьте версию графического клиента `opclook` в корневом `Cargo.toml`, обновите запись этого пакета в `Cargo.lock` и проверьте `cargo metadata --locked --format-version 1`.

@@ -54,7 +54,7 @@ impl App {
         }
     }
 
-    fn browse_target_queued(
+    pub(super) fn browse_target_queued(
         &mut self,
         session: SessionId,
         node_id: String,
@@ -64,6 +64,9 @@ impl App {
         let Some(view) = self.session_mut(session) else {
             return SendOutcome::Failed;
         };
+        if !view.tree_available() {
+            return SendOutcome::Failed;
+        }
         if node_id.is_empty() {
             view.root_loading = true;
         } else if let Some(item) = item_id.and_then(|id| view.tree.iter_mut().find(|t| t.id == id))
@@ -145,7 +148,7 @@ impl App {
             return;
         };
         ua.ua_view_id = view_id;
-        self.browse(session, String::new());
+        self.reread_tree(session);
     }
 
     /// Toggles the UA «Только переменные» browse filter for a session.
@@ -174,6 +177,12 @@ impl App {
 
     /// Drop the loaded tree of `session` and browse the root again.
     pub fn reread_tree(&mut self, session: SessionId) {
+        if !self
+            .session(session)
+            .is_some_and(SessionView::tree_available)
+        {
+            return;
+        }
         self.cancel_add_children(session);
         if let Some(view) = self.session_mut(session) {
             view.clear_tree();
@@ -187,7 +196,11 @@ impl App {
 
 impl App {
     pub fn tree_item(&self, session: SessionId, id: u64) -> Option<&TreeItem> {
-        self.session(session)?.tree.iter().find(|t| t.id == id)
+        self.session(session)
+            .filter(|v| v.tree_available())?
+            .tree
+            .iter()
+            .find(|t| t.id == id)
     }
 
     /// Returns the key of the table row already subscribed to the given tree
@@ -227,6 +240,9 @@ impl App {
         let Some(view) = self.session(session) else {
             return;
         };
+        if !view.tree_available() {
+            return;
+        }
         let Some(item) = view.tree.iter().find(|t| t.id == id) else {
             return;
         };
@@ -461,6 +477,9 @@ impl App {
             let Some(view) = self.session(session) else {
                 return;
             };
+            if !view.tree_available() {
+                return;
+            }
             for id in &node_ids {
                 let Some(item) = view.tree.iter().find(|t| &t.id == id) else {
                     continue;
@@ -573,6 +592,10 @@ impl App {
 }
 
 pub(super) fn replace_roots(view: &mut SessionView, children: Vec<BrowseNode>) {
+    if view.ua().is_some() {
+        super::ua_tree::reconcile(view, None, children);
+        return;
+    }
     view.clear_tree();
     let mut id = view.next_tree_id;
     for node in children {
@@ -653,7 +676,11 @@ pub(super) fn insert_children(
     let Some(parent_index) = view.tree.iter().position(|t| t.id == parent_item) else {
         return false;
     };
-    set_children(view, parent_index, children, false);
+    if view.ua().is_some() {
+        super::ua_tree::reconcile(view, Some(parent_index), children);
+    } else {
+        set_children(view, parent_index, children, false);
+    }
     true
 }
 

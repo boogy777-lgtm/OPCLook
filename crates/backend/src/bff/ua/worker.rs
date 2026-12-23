@@ -827,10 +827,10 @@ struct Actor {
 
 impl Actor {
     async fn run(mut self) {
-        // Initial type loading is optional, and must never hold Disconnect or
-        // shutdown hostage. Other work stays queued until it finishes.
+        // Read namespace identity once. The first custom type requests its
+        // decoder on demand. Disconnect and shutdown can preempt this work.
         let initial = wait_initial_load(
-            self.session.load_struct_types(),
+            self.session.refresh_namespace_context(),
             &mut self.inbox,
             &mut self.queue,
         )
@@ -868,7 +868,8 @@ impl Actor {
             InitialLoad::Shutdown => shutdown = true,
         }
         'serve: while !already_closed && !shutdown {
-            if self.session.recovery.has_changed().unwrap_or(false) {
+            // Even a closed watch may still hold an unseen final Stopped.
+            if self.session.recovery.borrow().has_changed() {
                 let (revision, notice) = *self.session.recovery.borrow_and_update();
                 match self.recovery_notice(notice, revision).await {
                     RecoveryFlow::Continue => {}
@@ -962,6 +963,7 @@ impl Actor {
     ) -> RecoveryFlow {
         self.session.types = None;
         self.session.node_types.clear();
+        self.session.write_allowed.clear();
         self.send_scoped(
             notice_revision,
             EventKind::UaRecovery {
@@ -974,7 +976,7 @@ impl Actor {
         match notice {
             super::session::RecoveryNotice::Connected => {
                 let metadata_fresh = match wait_initial_load(
-                    self.session.load_struct_types(),
+                    self.session.refresh_namespace_context(),
                     &mut self.inbox,
                     &mut self.queue,
                 )
@@ -1083,7 +1085,18 @@ impl Actor {
             }
             super::session::RecoveryNotice::Lost => self.session.recovery_lost(&self.event_tx),
             super::session::RecoveryNotice::Stopped => {
-                self.session.recovery_stopped(&self.event_tx)
+                self.session.recovery_stopped(&self.event_tx);
+                // SDK retries ended. Retire this actor before the Engine can
+                // start another Connect. The disconnect keeps its old epoch.
+                self.inbox.close();
+                self.session.close().await;
+                self.send_event(
+                    None,
+                    EventKind::Disconnected {
+                        reason: BackendMsg::NoConnection,
+                    },
+                );
+                return RecoveryFlow::Closed;
             }
         }
         RecoveryFlow::Continue
@@ -1312,7 +1325,14 @@ impl Actor {
             }
             CommandKind::Write { request } => {
                 let key = request.key;
-                let result = write(&mut self.session, request).await;
+                let revision = request.ua_revision;
+                let mut changed = None;
+                let result = write(&mut self.session, request, &mut changed).await;
+                if let Some(fact) = changed
+                    && self.session.identity_is_current(revision)
+                {
+                    self.send_scoped(revision, EventKind::UaItemMetadata { facts: vec![fact] });
+                }
                 if self.session.timed_out {
                     let message = match &result {
                         Ok(outcome) => outcome
@@ -1330,6 +1350,10 @@ impl Actor {
                 Flow::Continue
             }
             CommandKind::Test => {
+                if self.session.identity_revision().is_none() {
+                    self.send_error(request_id, Operation::Test, BackendMsg::NoConnection);
+                    return Flow::Continue;
+                }
                 let result = test(&mut self.session).await;
                 self.settle(request_id, Operation::Test, result, |message| {
                     EventKind::Log { message }

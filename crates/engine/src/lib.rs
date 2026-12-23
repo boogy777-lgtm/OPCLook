@@ -10,6 +10,9 @@
 //! use opclook_engine::metadata::Gateway;
 //! ```
 pub mod constants;
+mod lifecycle;
+mod ua_schedule;
+pub mod ua_schema;
 /// Plain metadata and inventory available to application frontends.
 pub mod metadata {
     pub use opclook_backend::bff::ua::{
@@ -254,8 +257,8 @@ pub struct SessionRuntime {
     pub state: SessionState,
     pub reconnect: ReconnectState,
     pub subscription: SubscriptionState,
-    /// SDK-reported state for the current UA connection epoch.
-    pub ua_subscriptions: Vec<opclook_contract::model::UaSubscriptionParameters>,
+    ua_lifecycle: lifecycle::UaLifecycle,
+    ua_schedule: ua_schedule::UaSchedule,
     pub ua_recovery_phase: UaRecoveryPhase,
     pub ua_revision: u64,
     pub ua_history_incomplete: bool,
@@ -293,8 +296,9 @@ impl SessionRuntime {
             state: SessionState::Connecting,
             reconnect: ReconnectState::Idle,
             subscription: SubscriptionState::Inactive,
-            ua_subscriptions: Vec::new(),
+            ua_schedule: Default::default(),
             ua_recovery_phase: UaRecoveryPhase::Normal,
+            ua_lifecycle: Default::default(),
             ua_revision: 0,
             ua_history_incomplete: false,
             ua_history_uncertain: false,
@@ -315,52 +319,6 @@ impl SessionRuntime {
             force_poll: false,
             connection_id: None,
         }
-    }
-}
-impl SessionRuntime {
-    fn initial_due(
-        &self,
-        key: ItemKey,
-        since: Instant,
-        now: Instant,
-        fallback: Option<Duration>,
-    ) -> bool {
-        if self.recovery_blocked.contains(&key) {
-            return false;
-        }
-        let configured_poll = self
-            .endpoint
-            .acquisition
-            .as_ref()
-            .map(|c| c.update_mode == opclook_contract::model::UpdateMode::Poll);
-        let wait_for_push = configured_poll.map(|poll| !poll).unwrap_or(
-            !self.force_poll
-                && self.endpoint.protocol == Protocol::OpcUa
-                && !self.items.get(&key).copied().unwrap_or(false),
-        );
-        if !wait_for_push {
-            return true;
-        }
-        let grace = self
-            .revised_interval_for(key)
-            .map(Duration::from_millis)
-            .or_else(|| {
-                self.endpoint
-                    .acquisition
-                    .as_ref()
-                    .map(|c| Duration::from_millis(c.interval_ms))
-            })
-            .or(fallback);
-        grace.is_none_or(|grace| now.saturating_duration_since(since) >= grace)
-    }
-    fn revised_interval_for(&self, key: ItemKey) -> Option<u64> {
-        self.ua_subscriptions.iter().find_map(|sub| {
-            let revised = sub.revised.as_ref().filter(|r| r.valid)?;
-            sub.items
-                .iter()
-                .any(|item| item.key == key)
-                .then_some(revised.publishing_ms)
-        })
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,12 +386,14 @@ struct PendingAdd {
     /// Keep only status metadata, never a second copy of a potentially large value.
     initial_status: Option<opclook_contract::model::ReadTerminalStatus>,
 }
+type PendingAddBatch = HashMap<ItemKey, PendingAdd>;
+
 pub struct Engine<C> {
     gateway: Gateway,
     next: Option<RequestId>,
     next_permit: Option<u64>,
     requests: HashMap<(Owner, RequestId), PendingRequest<C>>,
-    pending_adds: HashMap<(Owner, RequestId), HashMap<ItemKey, PendingAdd>>,
+    pending_adds: HashMap<Owner, HashMap<RequestId, PendingAddBatch>>,
     sessions: HashMap<SessionId, SessionRuntime>,
     auto_reconnect: bool,
     route_service: Option<RouteService>,
@@ -756,7 +716,7 @@ impl<C> Engine<C> {
             );
             self.cancel_da_routes(session);
             self.requests.retain(|(sid, _), _| *sid != owner);
-            self.pending_adds.retain(|(sid, _), _| *sid != owner);
+            self.pending_adds.remove(&owner);
             let view = self
                 .sessions
                 .entry(session)
@@ -767,7 +727,7 @@ impl<C> Engine<C> {
             view.state = SessionState::Connecting;
             view.read_in_flight = false;
             view.subscription = SubscriptionState::Inactive;
-            view.ua_subscriptions.clear();
+            view.ua_schedule.clear();
             view.items.clear();
             view.pending_initial.clear();
             view.pending_demands.clear();
@@ -896,8 +856,7 @@ impl<C> Engine<C> {
             .into_iter()
             .filter_map(|key| self.requests.remove(&key).map(|pending| pending.operation))
             .collect();
-        self.pending_adds
-            .retain(|(sid, _), _| *sid != Owner::Session(session));
+        self.pending_adds.remove(&Owner::Session(session));
         self.invalidated
             .entry(session)
             .or_default()
@@ -989,6 +948,7 @@ impl<C> Engine<C> {
         self.cancel_da_routes(session);
         if let Some(view) = self.sessions.get_mut(&session) {
             view.connection_id = None;
+            view.ua_schedule.clear();
             view.reserved_read = None;
             view.read_in_flight = false;
         }
@@ -1029,12 +989,7 @@ impl<C> Engine<C> {
         if view.state != SessionState::Connected || view.connection_id.is_none() {
             return false;
         }
-        view.read_in_flight
-            || !view.pending_demands.is_empty()
-            || view
-                .pending_initial
-                .iter()
-                .any(|(&key, &since)| view.initial_due(key, since, now, view.last_due_interval))
+        view.read_in_flight || !view.pending_demands.is_empty() || view.has_due_initial(now)
     }
 
     pub fn write_session_unavailable(
@@ -1153,7 +1108,7 @@ impl<C> Engine<C> {
         if !supports_fresh_source(view.endpoint.protocol) || view.endpoint.protocol != protocol {
             return Err(DemandWriteError::Demand(DemandError::UnsupportedFreshness));
         }
-        if !view.items.contains_key(&request.key) || view.recovery_blocked.contains(&request.key) {
+        if !view.items.contains_key(&request.key) || view.ua_write_blocked(request.key) {
             return Err(DemandWriteError::Demand(DemandError::ItemNotRegistered));
         }
         let key = request.key;
@@ -1230,7 +1185,7 @@ impl<C> Engine<C> {
         &mut self,
         owner: Owner,
         protocol: Protocol,
-        kind: CommandKind,
+        mut kind: CommandKind,
         ctx: C,
         permit: Option<ReadPermit>,
     ) -> Result<RequestId, DispatchError> {
@@ -1244,6 +1199,16 @@ impl<C> Engine<C> {
         }
         if let CommandKind::Connect { endpoint } = &kind {
             validate_acquisition(endpoint).map_err(DispatchError::InvalidAcquisition)?;
+        }
+        if let (Owner::Session(id), CommandKind::Test) = (owner, &kind)
+            && self
+                .sessions
+                .get(&id)
+                .is_some_and(SessionRuntime::ua_recovering)
+        {
+            return Err(DispatchError::ActionUnavailable(
+                ActionUnavailable::SessionNotConnected,
+            ));
         }
         if let (Owner::Session(session), CommandKind::Read { keys }) = (owner, &kind)
             && self.sessions.get(&session).is_some_and(|view| {
@@ -1259,7 +1224,7 @@ impl<C> Engine<C> {
             && self
                 .sessions
                 .get(&session)
-                .is_some_and(|view| view.recovery_blocked.contains(&request.key))
+                .is_some_and(|view| view.ua_write_blocked(request.key))
         {
             return Err(DispatchError::ActionUnavailable(
                 ActionUnavailable::SessionNotConnected,
@@ -1295,6 +1260,22 @@ impl<C> Engine<C> {
             CommandKind::Connect { endpoint } => Some(endpoint.clone()),
             _ => None,
         };
+        if protocol == Protocol::OpcUa
+            && let Some(view) = session.and_then(|id| self.sessions.get(&id))
+        {
+            match &mut kind {
+                CommandKind::AddItems { items } => {
+                    if view.ua_recovering() {
+                        return Err(DispatchError::ActionUnavailable(
+                            ActionUnavailable::SessionNotConnected,
+                        ));
+                    }
+                    view.ua_lifecycle.prepare(items, view.ua_revision)?;
+                }
+                CommandKind::Write { request } => request.ua_revision = view.ua_revision,
+                _ => {}
+            }
+        }
         let added = match &kind {
             CommandKind::AddItems { items } => {
                 items.iter().map(|item| item.key).collect::<Vec<_>>()
@@ -1413,6 +1394,7 @@ impl<C> Engine<C> {
                 if requested.iter().any(|key| !view.items.contains_key(key)) {
                     for key in &requested {
                         if view.items.contains_key(key) {
+                            view.ua_schedule.invalidate_deadline();
                             view.pending_initial
                                 .entry(*key)
                                 .or_insert_with(Instant::now);
@@ -1492,7 +1474,7 @@ impl<C> Engine<C> {
             self.timeout_queued.retain(|(id, _)| *id != owner);
             self.identity_cancelled.retain(|(id, _)| *id != owner);
             self.requests.retain(|(id, _), _| *id != owner);
-            self.pending_adds.retain(|(id, _), _| *id != owner);
+            self.pending_adds.remove(&owner);
         }
         self.next = id.successor();
         // Coalesced explicit refresh/read-back is stronger than the polling
@@ -1517,11 +1499,7 @@ impl<C> Engine<C> {
                             let CommandKind::Read { keys } = &kind else {
                                 return None;
                             };
-                            keys.iter()
-                                .map(|key| view.revised_interval_for(*key))
-                                .collect::<Option<Vec<_>>>()?
-                                .into_iter()
-                                .min()?
+                            view.ua_schedule.cache_age(keys)?
                         }
                     };
                     u32::try_from(age).ok()
@@ -1599,7 +1577,7 @@ impl<C> Engine<C> {
             view.state = SessionState::Connecting;
             view.read_in_flight = false;
             view.subscription = SubscriptionState::Inactive;
-            view.ua_subscriptions.clear();
+            view.ua_schedule.clear();
             view.items.clear();
             view.pending_initial.clear();
             view.pending_demands.clear();
@@ -1609,6 +1587,12 @@ impl<C> Engine<C> {
             view.poll_defer_since.clear();
             view.reserved_read = None;
             view.used_keys.clear();
+        }
+        if protocol == Protocol::OpcUa
+            && let CommandKind::AddItems { items } = &kind
+            && let Some(view) = session.and_then(|id| self.sessions.get_mut(&id))
+        {
+            view.ua_lifecycle.registering(items);
         }
         if let Err(cause) = self.dispatch(Command {
             request_id: Some(id),
@@ -1657,7 +1641,7 @@ impl<C> Engine<C> {
                 view.read_in_flight = false;
                 view.reserved_read = None;
                 view.subscription = SubscriptionState::Inactive;
-                view.ua_subscriptions.clear();
+                view.ua_schedule.clear();
             }
             return Err(DispatchError::Closed {
                 request_id: id,
@@ -1667,6 +1651,7 @@ impl<C> Engine<C> {
         if operation == Operation::Disconnect {
             if let Some(view) = session.and_then(|id| self.sessions.get_mut(&id)) {
                 view.connection_id = None;
+                view.ua_schedule.clear();
                 view.pending_initial.clear();
                 view.pending_demands.clear();
                 view.reserved_demands.clear();
@@ -1681,8 +1666,8 @@ impl<C> Engine<C> {
             if let Some(view) = session.and_then(|session| self.sessions.get_mut(&session)) {
                 view.used_keys.extend(added.iter().copied());
             }
-            self.pending_adds.insert(
-                (owner, id),
+            self.pending_adds.entry(owner).or_default().insert(
+                id,
                 added
                     .into_iter()
                     .map(|key| (key, PendingAdd::default()))
@@ -1699,8 +1684,10 @@ impl<C> Engine<C> {
                 opclook_contract::model::ReadCancelReason::Removed,
             );
         }
-        for (&(sid, _), pending) in &mut self.pending_adds {
-            if sid == owner {
+        if !removed.is_empty()
+            && let Some(batches) = self.pending_adds.get_mut(&owner)
+        {
+            for pending in batches.values_mut() {
                 for key in &removed {
                     pending.remove(key);
                 }
@@ -1708,6 +1695,7 @@ impl<C> Engine<C> {
         }
         if let Some(view) = session.and_then(|session| self.sessions.get_mut(&session)) {
             for key in removed {
+                view.ua_lifecycle.retire(key);
                 view.items.remove(&key);
                 view.pending_initial.remove(&key);
                 view.pending_demands.retain(|d| d.key != key);
@@ -1720,6 +1708,14 @@ impl<C> Engine<C> {
             }
         }
         Ok(id)
+    }
+    fn take_pending_add(&mut self, owner: Owner, request: RequestId) -> Option<PendingAddBatch> {
+        let batches = self.pending_adds.get_mut(&owner)?;
+        let batch = batches.remove(&request)?;
+        if batches.is_empty() {
+            self.pending_adds.remove(&owner);
+        }
+        Some(batch)
     }
     pub fn accept(&mut self, event: &Event) -> Result<Option<PendingRequest<C>>, ()> {
         self.accept_at(event, Instant::now())
@@ -1955,6 +1951,13 @@ impl<C> Engine<C> {
         if let EventKind::UaRecovery { state } = &event.kind {
             use opclook_contract::model::UaRecoveryState;
             let phase = self.sessions.get(&session).ok_or(())?.ua_recovery_phase;
+            if matches!(
+                state,
+                UaRecoveryState::ConnectionLost { .. } | UaRecoveryState::Stopped { .. }
+            ) {
+                // A late ServerStatus failure must not preempt SDK recovery.
+                self.cancel_ua_probes(session);
+            }
             match state {
                 UaRecoveryState::ConnectionLost { .. } if phase != UaRecoveryPhase::Stopped => {
                     self.cancel_reads(
@@ -2002,8 +2005,9 @@ impl<C> Engine<C> {
                     }
                     let view = self.sessions.get_mut(&session).ok_or(())?;
                     view.ua_recovery_phase = UaRecoveryPhase::Lost;
+                    view.ua_lifecycle.suspend();
                     view.ua_history_uncertain = true;
-                    view.ua_subscriptions.clear();
+                    view.ua_schedule.clear();
                     view.subscription = SubscriptionState::Inactive;
                     view.read_in_flight = false;
                     view.reserved_read = None;
@@ -2022,6 +2026,7 @@ impl<C> Engine<C> {
                         opclook_contract::model::ReadCancelReason::Cancelled,
                     );
                     let view = self.sessions.get_mut(&session).ok_or(())?;
+                    view.ua_schedule.invalidate_deadline();
                     view.recovery_blocked = blocked;
                     view.ua_recovery_phase = UaRecoveryPhase::Ready;
                     for key in view
@@ -2044,14 +2049,24 @@ impl<C> Engine<C> {
                     self.purge_read_requests(session);
                     let view = self.sessions.get_mut(&session).ok_or(())?;
                     view.ua_recovery_phase = UaRecoveryPhase::Stopped;
-                    if view.state == SessionState::Connecting {
+                    let early = view.state == SessionState::Connecting;
+                    let connection = view.connection_id;
+                    if early {
                         view.state = SessionState::Disconnected;
-                        view.reconnect = ReconnectState::Stopped;
+                        if !matches!(view.reconnect, ReconnectState::Waiting { .. }) {
+                            view.reconnect = ReconnectState::Stopped;
+                        }
                     }
-                    view.ua_subscriptions.clear();
+                    view.ua_schedule.clear();
                     view.subscription = SubscriptionState::Failed;
                     view.read_in_flight = false;
                     view.reserved_read = None;
+                    if early {
+                        if let Some(id) = connection {
+                            self.discard_pending(session, id);
+                        }
+                        self.schedule_reconnect(session, now);
+                    }
                 }
                 UaRecoveryState::TypeMetadata { .. } if phase != UaRecoveryPhase::Stopped => {}
                 _ => return Err(()),
@@ -2143,15 +2158,15 @@ impl<C> Engine<C> {
         }
         let additions = match event.origin {
             Origin::Unsolicited | Origin::Session(_) | Origin::UaSession { .. } => None,
-            Origin::Reply(id) => self.pending_adds.remove(&(event.owner, id)),
+            Origin::Reply(id) => self.take_pending_add(event.owner, id),
         };
-        if let EventKind::PollOnly { keys } = &event.kind {
-            for (&(sid, _), additions) in &mut self.pending_adds {
-                if sid == event.owner {
-                    for key in keys {
-                        if let Some(flag) = additions.get_mut(key) {
-                            flag.poll_only = true;
-                        }
+        if let EventKind::PollOnly { keys } = &event.kind
+            && let Some(batches) = self.pending_adds.get_mut(&event.owner)
+        {
+            for additions in batches.values_mut() {
+                for key in keys {
+                    if let Some(flag) = additions.get_mut(key) {
+                        flag.poll_only = true;
                     }
                 }
             }
@@ -2169,14 +2184,16 @@ impl<C> Engine<C> {
             }
             for (key, result) in results {
                 if !duplicate.contains(key)
-                    && result.is_ok()
+                    && let Ok(info) = result
                     && let Some(addition) = additions.get(key)
                 {
+                    view.ua_lifecycle.registered(*key, info);
                     view.items
                         .entry(*key)
                         .and_modify(|flag| *flag |= addition.poll_only)
                         .or_insert(addition.poll_only);
                     if !addition.initial_seen {
+                        view.ua_schedule.invalidate_deadline();
                         view.pending_initial.insert(*key, now);
                     } else if let Some(status) = &addition.initial_status {
                         initial_terminals.push(opclook_contract::model::ReadTerminal {
@@ -2186,7 +2203,11 @@ impl<C> Engine<C> {
                             status: status.clone(),
                         });
                     }
-                    view.poll_defer_since.insert(*key, now);
+                    if view.endpoint.protocol != Protocol::OpcUa
+                        || view.endpoint.acquisition.is_none()
+                    {
+                        view.poll_defer_since.insert(*key, now);
+                    }
                 }
             }
         }
@@ -2194,6 +2215,7 @@ impl<C> Engine<C> {
             && let EventKind::Values { values } = &event.kind
             && let Some(view) = self.sessions.get_mut(&session)
         {
+            let mut batches = self.pending_adds.get_mut(&event.owner);
             for (key, value) in values {
                 let waiting = value
                     .quality
@@ -2201,19 +2223,19 @@ impl<C> Engine<C> {
                 if waiting {
                     continue;
                 }
-                for (&(sid, _), additions) in &mut self.pending_adds {
-                    if sid == event.owner
-                        && let Some(addition) = additions.get_mut(key)
-                    {
-                        addition.initial_seen = true;
-                        addition.initial_status =
-                            Some(opclook_contract::model::ReadTerminalStatus::InitialPush {
-                                quality: value.quality.clone(),
-                                timestamp: value.timestamp,
-                                times: value.times.clone(),
-                                reason: value.reason.clone(),
-                            });
-                    }
+                // Each registration key is unique in this connection epoch.
+                if let Some(batches) = &mut batches
+                    && let Some(addition) =
+                        batches.values_mut().find_map(|items| items.get_mut(key))
+                {
+                    addition.initial_seen = true;
+                    addition.initial_status =
+                        Some(opclook_contract::model::ReadTerminalStatus::InitialPush {
+                            quality: value.quality.clone(),
+                            timestamp: value.timestamp,
+                            times: value.times.clone(),
+                            reason: value.reason.clone(),
+                        });
                 }
                 if view.pending_initial.remove(key).is_some() {
                     initial_terminals.push(opclook_contract::model::ReadTerminal {
@@ -2240,12 +2262,36 @@ impl<C> Engine<C> {
         let correlated_read = pending
             .as_ref()
             .is_some_and(|p| p.operation == Operation::Read);
-        let read_pending = self
-            .requests
-            .iter()
-            .any(|(&(sid, _), p)| sid == event.owner && p.operation == Operation::Read);
+        let read_pending = (correlated_read
+            || matches!(
+                event.kind,
+                EventKind::SubscriptionState {
+                    state: SubscriptionState::Active
+                }
+            ))
+            && self
+                .requests
+                .iter()
+                .any(|(&(sid, _), p)| sid == event.owner && p.operation == Operation::Read);
         let mut schedule = false;
         if let Some(view) = self.sessions.get_mut(&session) {
+            if view.endpoint.protocol == Protocol::OpcUa && !view.ua_recovering() {
+                match &event.kind {
+                    EventKind::Values { values } => {
+                        for (key, value) in values {
+                            view.ua_lifecycle.observe(*key, value.quality.kind);
+                        }
+                    }
+                    EventKind::UaItemMetadata { facts } => {
+                        for fact in facts {
+                            if !view.recovery_blocked.contains(&fact.key) {
+                                view.ua_lifecycle.access(fact.key, fact.user_access_level);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             match &event.kind {
                 EventKind::Connected { endpoint, .. } => {
                     let acquisition = view.endpoint.acquisition.clone();
@@ -2254,7 +2300,7 @@ impl<C> Engine<C> {
                     view.state = SessionState::Connected;
                     view.reconnect = ReconnectState::Idle;
                     view.subscription = SubscriptionState::Inactive;
-                    view.ua_subscriptions.clear();
+                    view.ua_schedule.clear();
                     view.read_in_flight = false;
                     let now = Instant::now();
                     view.last_poll = now.checked_sub(Duration::from_secs(5)).unwrap_or(now);
@@ -2265,7 +2311,7 @@ impl<C> Engine<C> {
                     view.state = SessionState::Disconnected;
                     view.read_in_flight = false;
                     view.subscription = SubscriptionState::Inactive;
-                    view.ua_subscriptions.clear();
+                    view.ua_schedule.clear();
                     view.pending_initial.clear();
                     view.pending_demands.clear();
                     view.reserved_demands.clear();
@@ -2282,7 +2328,7 @@ impl<C> Engine<C> {
                     view.state = SessionState::Disconnected;
                     view.read_in_flight = false;
                     view.subscription = SubscriptionState::Inactive;
-                    view.ua_subscriptions.clear();
+                    view.ua_schedule.clear();
                     view.pending_initial.clear();
                     view.pending_demands.clear();
                     view.reserved_demands.clear();
@@ -2304,7 +2350,7 @@ impl<C> Engine<C> {
                     view.state = SessionState::Disconnected;
                     view.read_in_flight = false;
                     view.subscription = SubscriptionState::Inactive;
-                    view.ua_subscriptions.clear();
+                    view.ua_schedule.clear();
                     view.pending_initial.clear();
                     view.pending_demands.clear();
                     view.reserved_demands.clear();
@@ -2323,7 +2369,7 @@ impl<C> Engine<C> {
                         view.ua_recovery_phase,
                         UaRecoveryPhase::Lost | UaRecoveryPhase::Stopped
                     ) {
-                        view.ua_subscriptions = subscriptions.clone();
+                        view.ua_schedule.replace(subscriptions);
                     }
                 }
                 EventKind::SubscriptionState { state }
@@ -2366,6 +2412,17 @@ impl<C> Engine<C> {
     ) -> Vec<Due> {
         let mut work = Vec::new();
         let mut unavailable = Vec::new();
+        // One pass over outstanding requests for all sessions. The request
+        // ledger remains the only owner of cancellation and timeout state.
+        let pending: HashSet<_> = self
+            .requests
+            .iter()
+            .filter_map(|(&(owner, _), request)| {
+                (request.operation == Operation::Browse
+                    || (test_interval.is_some() && request.operation == Operation::Test))
+                    .then_some((owner, request.operation))
+            })
+            .collect();
         for (&id, view) in &mut self.sessions {
             match view.state {
                 SessionState::Connected => {
@@ -2384,27 +2441,22 @@ impl<C> Engine<C> {
                     view.last_due_interval = Some(interval);
                     let configured_poll =
                         profile.map(|c| c.update_mode == opclook_contract::model::UpdateMode::Poll);
-                    let busy = self.requests.iter().any(|(&(sid, _), p)| {
-                        sid == Owner::Session(id) && p.operation == Operation::Browse
-                    });
+                    let busy = pending.contains(&(Owner::Session(id), Operation::Browse));
                     let push = configured_poll.map(|poll| !poll).unwrap_or(
                         !view.force_poll
                             && view.endpoint.protocol == Protocol::OpcUa
                             && view.subscription == SubscriptionState::Active,
                     );
                     if view.connection_id.is_some() && !view.read_in_flight && !busy {
-                        let mut keys: Vec<_> = view
-                            .pending_initial
-                            .iter()
-                            .filter_map(|(&key, &since)| {
-                                view.initial_due(key, since, now, Some(interval))
-                                    .then_some(key)
-                            })
-                            .collect();
+                        let explicit_ua_subscription = view.endpoint.protocol == Protocol::OpcUa
+                            && configured_poll == Some(false);
+                        let mut keys = view.initial_keys(now, interval, explicit_ua_subscription);
                         let initial: HashSet<ItemKey> = keys.iter().copied().collect();
                         keys.extend(view.pending_demands.iter().map(|d| d.key));
                         let mut poll = HashSet::new();
-                        if now.saturating_duration_since(view.last_poll) >= interval {
+                        if !explicit_ua_subscription
+                            && now.saturating_duration_since(view.last_poll) >= interval
+                        {
                             poll.extend(view.items.iter().filter_map(|(&key, &poll_only)| {
                                 let startup_wait = configured_poll.is_none()
                                     && !view.force_poll
@@ -2419,8 +2471,11 @@ impl<C> Engine<C> {
                             }));
                             keys.extend(poll.iter().copied());
                         }
-                        view.poll_defer_since
-                            .retain(|_, since| now.saturating_duration_since(*since) < interval);
+                        if !view.poll_defer_since.is_empty() {
+                            view.poll_defer_since.retain(|_, since| {
+                                now.saturating_duration_since(*since) < interval
+                            });
+                        }
                         keys.sort_unstable();
                         keys.dedup();
                         if !keys.is_empty() {
@@ -2457,11 +2512,8 @@ impl<C> Engine<C> {
                             });
                         }
                     }
-                    let test_pending = self.requests.iter().any(|(&(sid, _), p)| {
-                        sid == Owner::Session(id) && p.operation == Operation::Test
-                    });
                     if let Some(interval) = test_interval
-                        && !test_pending
+                        && !pending.contains(&(Owner::Session(id), Operation::Test))
                         && now.saturating_duration_since(view.last_test) >= interval
                     {
                         view.last_test = now;
@@ -2492,7 +2544,7 @@ impl<C> Engine<C> {
         let session = owner.into();
         self.timeout_queued.remove(&(session, request));
         self.identity_cancelled.remove(&(session, request));
-        self.pending_adds.remove(&(session, request));
+        self.take_pending_add(session, request);
         self.deferred_routes
             .retain(|item| !(item.owner == session && item.request_id == request));
         self.discovery_routes.remove(&request);
@@ -2553,7 +2605,7 @@ impl<C> Engine<C> {
         self.deferred_routes.retain(|item| item.owner != owner);
         self.timeout_queued.retain(|(sid, _)| *sid != owner);
         self.identity_cancelled.retain(|(sid, _)| *sid != owner);
-        self.pending_adds.retain(|(sid, _), _| *sid != owner);
+        self.pending_adds.remove(&owner);
         if owner == Owner::Discovery {
             self.discovery_routes.clear();
         }
@@ -2728,11 +2780,17 @@ impl<C> Engine<C> {
         self.purge_read_requests(id);
         self.cancel_da_routes(id);
         self.invalidated.remove(&id);
-        self.pending_adds
-            .retain(|(sid, _), _| *sid != Owner::Session(id));
+        self.pending_adds.remove(&Owner::Session(id));
         self.sessions.remove(&id);
     }
     pub fn manual_disconnect(&mut self, id: SessionId) {
+        if let Some(view) = self.sessions.get(&id)
+            && view.endpoint.protocol == Protocol::OpcUa
+            && view.state == SessionState::Connecting
+            && let Some(connection) = view.connection_id
+        {
+            self.discard_pending(id, connection);
+        }
         self.cancel_reads(
             id,
             None,
@@ -2744,7 +2802,7 @@ impl<C> Engine<C> {
             view.reconnect = ReconnectState::Stopped;
             view.read_in_flight = false;
             view.subscription = SubscriptionState::Inactive;
-            view.ua_subscriptions.clear();
+            view.ua_schedule.clear();
             view.pending_initial.clear();
             view.pending_demands.clear();
             view.reserved_demands.clear();
@@ -2874,7 +2932,8 @@ impl<C> Engine<C> {
     pub fn seed_session_for_test(&mut self, id: SessionId, mut session: SessionRuntime) {
         if let Some(old) = self.sessions.get(&id) {
             session.connection_id = old.connection_id;
-            session.ua_subscriptions = old.ua_subscriptions.clone();
+            session.ua_schedule = old.ua_schedule.clone();
+            session.ua_schedule.invalidate_deadline();
             session.pending_initial = old.pending_initial.clone();
             session.pending_demands = old.pending_demands.clone();
             session.reserved_demands = old.reserved_demands.clone();
@@ -3581,7 +3640,13 @@ mod tests {
         engine
             .accept_at(&event(Origin::Session(rid(77)), lost), now)
             .unwrap();
-        assert!(engine.session(sid(1)).unwrap().ua_subscriptions.is_empty());
+        assert!(
+            engine
+                .session(sid(1))
+                .unwrap()
+                .ua_subscriptions()
+                .is_empty()
+        );
         assert!(engine.session(sid(1)).unwrap().ua_history_uncertain);
         assert!(!engine.session(sid(1)).unwrap().ua_history_incomplete);
         assert!(
@@ -3795,6 +3860,7 @@ mod tests {
                 Protocol::OpcDa,
                 CommandKind::Write {
                     request: WriteRequest {
+                        ua_revision: 0,
                         key: key(1),
                         value: Value::I64(7),
                         type_hint: None,
@@ -3903,6 +3969,7 @@ mod tests {
                         sid(1),
                         Protocol::OpcUa,
                         WriteRequest {
+                            ua_revision: 0,
                             key: key(1),
                             value: Value::I64(7),
                             type_hint: None,
@@ -4031,6 +4098,233 @@ mod tests {
     }
 
     #[test]
+    fn revised_deadline_is_local_and_rejects_stale_snapshot() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let mut engine = negotiated_engine(now);
+        let mut second = engine.sessions[&sid(1)].clone();
+        second.connection_id = Some(rid(88));
+        engine.sessions.insert(sid(2), second);
+        let tick = |engine: &mut Engine<()>, ms| engine.due(at(ms), Duration::ZERO, None);
+        assert!(tick(&mut engine, 1000).is_empty());
+        let original = engine.sessions[&sid(1)].ua_subscriptions();
+        let mut update = Event {
+            owner: owner(2),
+            origin: Origin::UaSession {
+                connection: rid(77),
+                revision: 0,
+            },
+            kind: EventKind::UaSubscriptionParameters {
+                subscriptions: vec![
+                    negotiated_sub(1, key(1), 1250, true),
+                    negotiated_sub(2, key(2), 3000, true),
+                ],
+            },
+        };
+        assert!(engine.accept_at(&update, at(1100)).is_err());
+        update.origin = Origin::UaSession {
+            connection: rid(88),
+            revision: 0,
+        };
+        engine.accept_at(&update, at(1100)).unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            &original,
+            &engine.sessions[&sid(1)].ua_subscriptions()
+        ));
+        assert!(tick(&mut engine, 1249).is_empty());
+        assert!(!engine.browse_deferred_at(sid(1), at(1250)));
+        assert!(engine.browse_deferred_at(sid(2), at(1250)));
+        assert!(
+            matches!(tick(&mut engine, 1250).as_slice(), [Due::Read { session, keys, .. }]
+            if *session == sid(2) && keys.as_slice() == [key(1)])
+        );
+        assert!(tick(&mut engine, 1999).is_empty());
+        assert!(
+            matches!(tick(&mut engine, 2000).as_slice(), [Due::Read { session, keys, .. }]
+            if *session == sid(1) && keys.as_slice() == [key(1)])
+        );
+    }
+
+    #[test]
+    fn earlier_add_wakes_idle_session_without_crossing_owner_or_epoch() {
+        use opclook_contract::model::{DataValue, ItemInfo, ItemSpec};
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let mut engine = negotiated_engine(now);
+        let mut second = engine.sessions[&sid(1)].clone();
+        second.connection_id = Some(rid(88));
+        engine.sessions.insert(sid(2), second);
+        assert!(engine.due(now, Duration::ZERO, None).is_empty());
+        let sparse = key(u32::MAX);
+        let add = |engine: &mut Engine<()>, id, item| {
+            engine
+                .send(
+                    sid(id),
+                    Protocol::OpcUa,
+                    CommandKind::AddItems {
+                        items: vec![ItemSpec {
+                            ua_revision: 0,
+                            ua_expected: None,
+                            key: item,
+                            item_id: "tag".into(),
+                        }],
+                    },
+                    (),
+                )
+                .unwrap()
+        };
+        let first = add(&mut engine, 1, sparse);
+        let stale = add(&mut engine, 2, key(3));
+        engine.discard_pending(owner(2), stale);
+        let reply = |id, request, item| Event {
+            owner: owner(id),
+            origin: Origin::Reply(request),
+            kind: EventKind::AddItems {
+                results: vec![(
+                    item,
+                    Ok(ItemInfo {
+                        ua_binding: None,
+                        data_type: None,
+                        type_id: None,
+                        writable: false,
+                    }),
+                )],
+            },
+        };
+        assert!(engine.accept_at(&reply(2, stale, key(3)), at(100)).is_err());
+        let second = add(&mut engine, 2, sparse);
+        engine
+            .accept_at(
+                &Event {
+                    owner: owner(2),
+                    origin: Origin::Session(rid(88)),
+                    kind: EventKind::Values {
+                        values: vec![(sparse, DataValue::bad(BackendMsg::NoConnection))],
+                    },
+                },
+                at(100),
+            )
+            .unwrap();
+        engine.accept_at(&reply(1, first, sparse), at(100)).unwrap();
+        engine
+            .accept_at(&reply(2, second, sparse), at(100))
+            .unwrap();
+        assert!(engine.pending_adds.is_empty());
+        assert!(engine.due(at(1333), Duration::ZERO, None).is_empty());
+        assert!(
+            matches!(engine.due(at(1334), Duration::ZERO, None).as_slice(),
+            [Due::Read { session, keys, .. }] if *session == sid(1) && keys.as_slice() == [sparse])
+        );
+    }
+
+    #[test]
+    fn browse_and_test_block_only_the_owning_session_until_discarded() {
+        let now = Instant::now();
+        let mut engine = negotiated_engine(now);
+        let mut second = engine.sessions[&sid(1)].clone();
+        second.connection_id = Some(rid(88));
+        engine.sessions.insert(sid(2), second);
+        engine.requests.insert(
+            (owner(1), rid(91)),
+            PendingRequest::new(Operation::Browse, now, ()),
+        );
+        engine.requests.insert(
+            (owner(2), rid(92)),
+            PendingRequest::new(Operation::Test, now, ()),
+        );
+        let tick = |engine: &mut Engine<()>| {
+            engine.due(
+                now + Duration::from_secs(3),
+                Duration::ZERO,
+                Some(Duration::from_secs(1)),
+            )
+        };
+        let due = tick(&mut engine);
+        assert_eq!(due.len(), 2);
+        assert!(
+            due.iter()
+                .any(|d| matches!(d, Due::Read { session, .. } if *session == sid(2)))
+        );
+        assert!(
+            due.iter()
+                .any(|d| matches!(d, Due::Test { session, .. } if *session == sid(1)))
+        );
+        engine.discard_pending(owner(1), rid(91));
+        engine.discard_pending(owner(2), rid(92));
+        let due = tick(&mut engine);
+        assert_eq!(due.len(), 2);
+        assert!(
+            due.iter()
+                .any(|d| matches!(d, Due::Read { session, .. } if *session == sid(1)))
+        );
+        assert!(
+            due.iter()
+                .any(|d| matches!(d, Due::Test { session, .. } if *session == sid(2)))
+        );
+    }
+
+    #[test]
+    fn ua_logical_cap_releases_only_removed_slot() {
+        let mut engine = Engine::<()>::default();
+        engine.test_skip_dispatch = true;
+        let open = |engine: &mut Engine<()>, i| {
+            engine.send(
+                sid(i),
+                Protocol::OpcUa,
+                CommandKind::Connect {
+                    endpoint: EndpointSpec::ua("opc.tcp://localhost:4840"),
+                },
+                (),
+            )
+        };
+        let cap = constants::MAX_UA_SESSIONS as u64;
+        let epochs: Vec<_> = (1..=cap)
+            .map(|id| (id, open(&mut engine, id).unwrap()))
+            .collect();
+        assert!(matches!(
+            open(&mut engine, cap + 1),
+            Err(DispatchError::SessionLimit)
+        ));
+        let removed = cap / 2;
+        engine.manual_disconnect(sid(removed));
+        assert!(matches!(
+            open(&mut engine, cap + 1),
+            Err(DispatchError::SessionLimit)
+        ));
+        engine.invalidate_session_requests(sid(removed));
+        engine.remove_session(sid(removed));
+        open(&mut engine, cap + 1).unwrap();
+        assert_eq!(engine.sessions.len(), constants::MAX_UA_SESSIONS);
+        for (id, epoch) in epochs {
+            if id != removed {
+                assert_eq!(engine.connection_id(sid(id)), Some(epoch));
+            }
+        }
+    }
+
+    #[test]
+    fn revised_sparse_index_uses_first_valid_match_and_clears_with_snapshot() {
+        let now = Instant::now();
+        let mut engine = negotiated_engine(now);
+        let high = key(u32::MAX);
+        let view = engine.sessions.get_mut(&sid(1)).unwrap();
+        view.ua_schedule.replace(&[
+            negotiated_sub(1, high, 1, false),
+            negotiated_sub(2, high, 1500, true),
+            negotiated_sub(3, key(1), 3000, true),
+            negotiated_sub(4, high, 500, true),
+        ]);
+        assert_eq!(view.ua_schedule.cache_age(&[high, key(1)]), Some(1500));
+        assert_eq!(view.ua_schedule.cache_age(&[high, key(2)]), None);
+        let old = view.ua_subscriptions();
+        engine.manual_disconnect(sid(1));
+        let current = &engine.sessions[&sid(1)];
+        assert_eq!(old.len(), 4);
+        assert!(current.ua_subscriptions().is_empty());
+        assert_eq!(current.ua_schedule.cache_age(&[high]), None);
+    }
+
+    #[test]
     fn sdk_revised_lifetime_ratio_checked_without_overflow() {
         use opclook_contract::model::UaRevisedSubscription;
         assert!(UaRevisedSubscription::from_sdk(2000, 60, 20).valid);
@@ -4075,7 +4369,7 @@ mod tests {
             },
         };
         assert!(engine.accept_at(&stale, now).is_err());
-        assert_eq!(engine.sessions[&sid(1)].ua_subscriptions.len(), 2);
+        assert_eq!(engine.sessions[&sid(1)].ua_subscriptions().len(), 2);
         let invalid = Event {
             owner: owner(1),
             origin: Origin::Session(rid(77)),
@@ -4627,6 +4921,7 @@ mod tests {
             .update_mode = UpdateMode::Subscription;
         let observed = terminal_observer(&mut engine);
         let request = WriteRequest {
+            ua_revision: 0,
             key: key(1),
             value: Value::I64(7),
             type_hint: None,
@@ -4726,6 +5021,8 @@ mod tests {
                     Protocol::OpcUa,
                     CommandKind::AddItems {
                         items: vec![ItemSpec {
+                            ua_revision: 0,
+                            ua_expected: None,
                             key: key(1),
                             item_id: "tag".into(),
                         }],
@@ -4744,6 +5041,7 @@ mod tests {
             assert!(observed.lock().unwrap().is_empty());
             let result = if accepted {
                 Ok(ItemInfo {
+                    ua_binding: None,
                     data_type: None,
                     type_id: None,
                     writable: false,
@@ -4848,6 +5146,8 @@ mod tests {
                 Protocol::OpcUa,
                 CommandKind::AddItems {
                     items: vec![ItemSpec {
+                        ua_revision: 0,
+                        ua_expected: None,
                         key: key(1),
                         item_id: "tag".into(),
                     }],
@@ -4880,6 +5180,7 @@ mod tests {
                         results: vec![(
                             key(1),
                             Ok(ItemInfo {
+                                ua_binding: None,
                                 data_type: None,
                                 type_id: None,
                                 writable: false,
@@ -4941,6 +5242,8 @@ mod tests {
                 Protocol::OpcUa,
                 CommandKind::AddItems {
                     items: vec![ItemSpec {
+                        ua_revision: 0,
+                        ua_expected: None,
                         key: key(1),
                         item_id: "tag".into(),
                     }],
@@ -4970,6 +5273,7 @@ mod tests {
                             (
                                 key(1),
                                 Ok(ItemInfo {
+                                    ua_binding: None,
                                     data_type: None,
                                     type_id: None,
                                     writable: false,
@@ -5024,6 +5328,7 @@ mod tests {
         let mut engine = Engine::<()>::default();
         engine.test_skip_dispatch = true;
         let make_write = || WriteRequest {
+            ua_revision: 0,
             key: key(1),
             value: Value::Str("x".repeat(ACTION_MAX_BYTES + 1)),
             type_hint: None,
@@ -5099,6 +5404,7 @@ mod tests {
             session: sid(1),
             protocol: Protocol::OpcUa,
             request: WriteRequest {
+                ua_revision: 0,
                 key: key(1),
                 value: Value::Array(vec![Value::I64(42)]),
                 type_hint: None,
@@ -5203,6 +5509,7 @@ mod tests {
             session: sid(1),
             protocol: Protocol::OpcUa,
             request: WriteRequest {
+                ua_revision: 0,
                 key: ItemKey::FIRST,
                 value: Value::I64(7),
                 type_hint: None,
@@ -5221,6 +5528,7 @@ mod tests {
         assert_eq!(engine.next, Some(RequestId::FIRST));
         assert!(engine.requests.is_empty());
         let request = WriteRequest {
+            ua_revision: 0,
             key: ItemKey::FIRST,
             value: Value::I64(7),
             type_hint: None,
@@ -5263,6 +5571,7 @@ mod tests {
                 session: sid(1),
                 protocol: Protocol::OpcUa,
                 request: WriteRequest {
+                    ua_revision: 0,
                     key: ItemKey::FIRST,
                     value: Value::I64(7),
                     type_hint: None,
@@ -5753,8 +6062,8 @@ mod tests {
                 ctx: (),
             },
         );
-        engine.pending_adds.insert(
-            (owner(1), rid(9)),
+        engine.pending_adds.entry(owner(1)).or_default().insert(
+            rid(9),
             [
                 (key(2), PendingAdd::default()),
                 (key(3), PendingAdd::default()),
@@ -5811,6 +6120,8 @@ mod tests {
                     Protocol::OpcUa,
                     CommandKind::AddItems {
                         items: vec![ItemSpec {
+                            ua_revision: 0,
+                            ua_expected: None,
                             key: key(1),
                             item_id: "a".into(),
                         }],
@@ -5827,6 +6138,7 @@ mod tests {
                             results: vec![(
                                 key(1),
                                 Ok(ItemInfo {
+                                    ua_binding: None,
                                     data_type: None,
                                     type_id: None,
                                     writable: true,
@@ -5930,6 +6242,7 @@ mod tests {
                     Protocol::OpcUa,
                     CommandKind::Write {
                         request: WriteRequest {
+                            ua_revision: 0,
                             key: key(1),
                             value: Value::I64(1),
                             type_hint: None,
@@ -6007,6 +6320,7 @@ mod tests {
                 )
                 .unwrap();
             let request = WriteRequest {
+                ua_revision: 0,
                 key: key(1),
                 value: Value::I64(7),
                 type_hint: None,
@@ -6142,6 +6456,7 @@ mod tests {
             view.items.insert(key(1), false);
             engine.sessions.insert(sid(1), view);
             let request = WriteRequest {
+                ua_revision: 0,
                 key: key(1),
                 value: Value::I64(1),
                 type_hint: None,
@@ -6195,6 +6510,7 @@ mod tests {
         view.items.insert(key(1), false);
         engine.sessions.insert(sid(1), view);
         let request = WriteRequest {
+            ua_revision: 0,
             key: key(1),
             value: Value::I64(1),
             type_hint: None,
@@ -6296,6 +6612,7 @@ mod tests {
                 sid(1),
                 Protocol::OpcUa,
                 WriteRequest {
+                    ua_revision: 0,
                     key: key(1),
                     value: Value::I64(1),
                     type_hint: None,
@@ -6411,6 +6728,7 @@ mod tests {
         view.items.insert(key(1), false);
         engine.sessions.insert(sid(1), view);
         let request = WriteRequest {
+            ua_revision: 0,
             key: key(1),
             value: Value::I64(1),
             type_hint: None,
@@ -6475,10 +6793,14 @@ mod tests {
                 CommandKind::AddItems {
                     items: vec![
                         ItemSpec {
+                            ua_revision: 0,
+                            ua_expected: None,
                             key: key(2),
                             item_id: "a".into(),
                         },
                         ItemSpec {
+                            ua_revision: 0,
+                            ua_expected: None,
                             key: key(3),
                             item_id: "b".into(),
                         },
@@ -6488,6 +6810,7 @@ mod tests {
             )
             .unwrap();
         let info = ItemInfo {
+            ua_binding: None,
             data_type: None,
             type_id: None,
             writable: false,
@@ -6552,6 +6875,8 @@ mod tests {
                     Protocol::OpcUa,
                     CommandKind::AddItems {
                         items: vec![ItemSpec {
+                            ua_revision: 0,
+                            ua_expected: None,
                             key: key(2),
                             item_id: "a".into(),
                         }],
@@ -6585,6 +6910,7 @@ mod tests {
                         results: vec![(
                             key(2),
                             Ok(ItemInfo {
+                                ua_binding: None,
                                 data_type: None,
                                 type_id: None,
                                 writable: false,
@@ -6602,6 +6928,8 @@ mod tests {
                     Protocol::OpcUa,
                     CommandKind::AddItems {
                         items: vec![ItemSpec {
+                            ua_revision: 0,
+                            ua_expected: None,
                             key: key(2),
                             item_id: "new".into()
                         }]
@@ -6694,6 +7022,8 @@ mod tests {
                 Protocol::OpcUa,
                 CommandKind::AddItems {
                     items: vec![ItemSpec {
+                        ua_revision: 0,
+                        ua_expected: None,
                         key: key(1),
                         item_id: "a".into(),
                     }],
@@ -6709,6 +7039,7 @@ mod tests {
                     results: vec![(
                         key(1),
                         Ok(ItemInfo {
+                            ua_binding: None,
                             data_type: None,
                             type_id: None,
                             writable: false,
@@ -6746,6 +7077,8 @@ mod tests {
             .extend((1..=constants::MAX_ITEM_KEYS_PER_CONNECTION as u32).filter_map(ItemKey::new));
         engine.sessions.insert(sid(1), view);
         let item = ItemSpec {
+            ua_revision: 0,
+            ua_expected: None,
             key: key(constants::MAX_ITEM_KEYS_PER_CONNECTION as u32 + 1),
             item_id: "a".into(),
         };
@@ -6825,6 +7158,8 @@ mod tests {
                 Protocol::OpcUa,
                 CommandKind::AddItems {
                     items: vec![ItemSpec {
+                        ua_revision: 0,
+                        ua_expected: None,
                         key: key(2),
                         item_id: "b".into(),
                     }],
@@ -6840,6 +7175,7 @@ mod tests {
                     results: vec![(
                         key(2),
                         Ok(ItemInfo {
+                            ua_binding: None,
                             data_type: None,
                             type_id: None,
                             writable: false,
@@ -6881,6 +7217,8 @@ mod tests {
                     Protocol::OpcUa,
                     CommandKind::AddItems {
                         items: vec![ItemSpec {
+                            ua_revision: 0,
+                            ua_expected: None,
                             key: key(n),
                             item_id: n.to_string(),
                         }],
@@ -6897,6 +7235,7 @@ mod tests {
                             results: vec![(
                                 key(n),
                                 Ok(ItemInfo {
+                                    ua_binding: None,
                                     data_type: None,
                                     type_id: None,
                                     writable: false,
@@ -6941,6 +7280,7 @@ mod tests {
             })
             .unwrap();
         let info = opclook_contract::model::ItemInfo {
+            ua_binding: None,
             data_type: None,
             type_id: None,
             writable: false,
@@ -6981,6 +7321,7 @@ mod tests {
             )
             .unwrap();
         let info = opclook_contract::model::ItemInfo {
+            ua_binding: None,
             data_type: None,
             type_id: None,
             writable: false,
@@ -7042,8 +7383,8 @@ mod tests {
                 ctx: (),
             },
         );
-        engine.pending_adds.insert(
-            (owner(1), rid(50)),
+        engine.pending_adds.entry(owner(1)).or_default().insert(
+            rid(50),
             [(key(4), PendingAdd::default())].into_iter().collect(),
         );
         engine

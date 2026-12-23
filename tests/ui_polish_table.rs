@@ -85,6 +85,7 @@ fn ui4_first_value_after_adding_a_row_is_not_highlighted() {
             results: vec![(
                 key,
                 Ok(opclook::bff::model::ItemInfo {
+                    ua_binding: None,
                     data_type: None,
                     type_id: None,
                     writable: false,

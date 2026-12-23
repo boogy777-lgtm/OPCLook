@@ -84,6 +84,7 @@ pub struct TreeItem {
 
 /// State that exists only for UA sessions.
 pub struct UaSessionView {
+    pub(super) schema: opclook_engine::ua_schema::UaSchema,
     /// Selected server View; None browses the default view.
     pub ua_view_id: Option<String>,
     /// Restriction applied to subsequent browse requests.
@@ -98,6 +99,7 @@ pub struct UaSessionView {
 impl Default for UaSessionView {
     fn default() -> Self {
         Self {
+            schema: Default::default(),
             ua_view_id: None,
             ua_browse_filter: NodeClassFilter::All,
             ua_session_timeout_ms: crate::settings::default_session_timeout(),
@@ -192,16 +194,53 @@ impl SessionView {
     }
 
     pub(crate) fn clear_tree(&mut self) {
+        if let Some(ua) = self.ua_mut() {
+            ua.schema = Default::default();
+        }
         self.tree.clear();
         self.invalidate_tree();
     }
 
+    pub(super) fn next_ua_schema(
+        &mut self,
+        now: Instant,
+    ) -> Option<opclook_engine::ua_schema::Target> {
+        let visible = self.visible_tree_indices();
+        let SessionKind::Ua(ua) = &mut self.kind else {
+            return None;
+        };
+        if self.tree.iter().any(|item| item.loading) {
+            return None;
+        }
+        let expanded = visible
+            .iter()
+            .filter_map(|index| self.tree.get(*index))
+            .filter(|item| item.expanded && item.node.has_children && !item.node.is_views_root())
+            .map(|item| item.id);
+        ua.schema.next(now, expanded)
+    }
+
+    pub(crate) fn tree_available(&self) -> bool {
+        self.ua().is_none_or(|ua| !ua.schema.suspended())
+    }
+
     pub(crate) fn toggle_tree(&mut self, id: u64) -> bool {
+        if !self.tree_available() {
+            return false;
+        }
+        let stale = self.ua().is_some_and(|ua| {
+            ua.schema.stale(
+                opclook_engine::ua_schema::Target::Branch(id),
+                Instant::now(),
+            )
+        });
         let Some(item) = self.tree.iter_mut().find(|item| item.id == id) else {
             return false;
         };
         item.expanded = !item.expanded;
-        let browse = item.expanded && !item.loaded && item.node.has_children;
+        let browse = item.expanded
+            && item.node.has_children
+            && (!item.loaded || (stale && !item.node.is_views_root()));
         if browse {
             item.loading = true;
         }

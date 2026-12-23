@@ -5,7 +5,7 @@ use super::{
 };
 
 /// Bound untrusted labels before cloning or formatting a variable-size NodeId.
-fn bounded_struct_type_label(name: &str, type_id: &NodeId) -> Option<String> {
+pub(super) fn bounded_struct_type_label(name: &str, type_id: &NodeId) -> Option<String> {
     use opcua::types::Identifier;
     const MAX_TYPE_NAME_BYTES: usize = 256;
     if name.len() > MAX_TYPE_NAME_BYTES {
@@ -28,6 +28,35 @@ fn bounded_struct_type_label(name: &str, type_id: &NodeId) -> Option<String> {
     }
     let label = type_id.to_string();
     (label.len() <= MAX_TYPE_NAME_BYTES).then_some(label)
+}
+
+/// Keep the SDK map and decoder, but verify the Read status and result count
+/// before accepting it. The SDK convenience method indexes result[0] directly.
+fn checked_namespace_map(values: &[UaDataValue]) -> Option<opcua::types::namespaces::NamespaceMap> {
+    use opcua::types::{Variant, namespaces::NamespaceMap};
+    let [value] = values else { return None };
+    if value.status.is_some_and(|s| !s.is_good()) {
+        return None;
+    }
+    let Variant::Array(array) = value.value.as_ref()? else {
+        return None;
+    };
+    if array.values.len() > usize::from(u16::MAX).saturating_add(1) {
+        return None;
+    }
+    let map = NamespaceMap::new_from_variant_array(&array.values).ok()?;
+    // A duplicate URI collapses two server indices in the SDK map. Empty
+    // positions are valid holes, but they must never identify a node.
+    let distinct = map
+        .known_namespaces()
+        .keys()
+        .filter(|uri| !uri.is_empty())
+        .count();
+    let populated = array.values.iter().filter(|entry| {
+        matches!(entry, Variant::String(s) if s.value().as_ref().is_some_and(|uri| !uri.is_empty()))
+    }).count();
+    (populated == distinct && map.get_index("http://opcfoundation.org/UA/") == Some(0))
+        .then_some(map)
 }
 
 fn advertised_read_chunk(values: &[UaDataValue]) -> usize {
@@ -114,36 +143,19 @@ impl UaSession {
             .clear();
     }
 
-    /// Snapshot SDK namespace indices once; interned strings have a session budget.
-    pub(in crate::bff::ua) fn namespace_snapshot(
-        &mut self,
-    ) -> std::collections::HashMap<u16, Arc<str>> {
-        let context = self.session.encoding_context();
-        let guard = context.read();
-        self.namespace_pool.snapshot(
-            guard
-                .namespaces()
-                .known_namespaces()
-                .iter()
-                .map(|(uri, &index)| (uri.as_str(), index)),
-        )
-    }
-
     /// Unknown or changed namespace indices cannot safely identify the old item.
     pub(in crate::bff::ua) fn validate_namespace_identity(
-        &mut self,
+        &self,
         snapshot_fresh: bool,
     ) -> Vec<super::ItemKey> {
-        let snapshot = snapshot_fresh.then(|| self.namespace_snapshot());
         let mut blocked = Vec::new();
+        let fresh = snapshot_fresh && self.namespace_revision == Some(self.recovery.borrow().0);
         for (&key, node) in &self.items {
-            let expected = self.namespace_uris.get(&key).and_then(Option::as_deref);
-            let actual = snapshot
-                .as_ref()
-                .and_then(|map| map.get(&node.namespace))
-                .map(Arc::as_ref);
-            if self.identity_blocked.contains(&key)
-                || !super::recovery::namespace_matches(expected, actual)
+            if !fresh
+                || self.identity_blocked.contains(&key)
+                || !self.bindings.get(&key).is_some_and(|expected| {
+                    super::binding::same_target(expected, node, &self.namespaces)
+                })
             {
                 blocked.push(key);
             }
@@ -151,10 +163,10 @@ impl UaSession {
         blocked.sort_unstable();
         blocked
     }
+
     pub(in crate::bff::ua) async fn refresh_node_types(
         &mut self,
     ) -> Result<(usize, usize, u64, Vec<crate::bff::model::UaItemMetadata>), BackendMsg> {
-        use super::{AttributeId, NumericRange, QualifiedName, ua_type_name, ua_variant_scalar};
         let revision = self
             .identity_revision()
             .ok_or(BackendMsg::UaIdentityChanged {
@@ -169,79 +181,84 @@ impl UaSession {
             .collect();
         items.sort_unstable_by_key(|(key, _)| *key);
         self.node_types.clear();
-        let requests: Vec<_> = items
-            .iter()
-            .flat_map(|(_, node)| {
-                [AttributeId::DataType, AttributeId::UserAccessLevel]
-                    .into_iter()
-                    .map(|attribute| ReadValueId {
-                        node_id: node.clone(),
-                        attribute_id: attribute as u32,
-                        index_range: NumericRange::None,
-                        data_encoding: QualifiedName::null(),
-                    })
-            })
-            .collect();
-        let result = if requests.is_empty() {
-            Vec::new()
-        } else {
-            self.read_values_chunked_scoped(
-                &requests,
-                TimestampsToReturn::Neither,
-                0.0,
-                Some(revision),
-            )
-            .await?
-        };
+        self.write_allowed.clear();
+        let result = self.read_binding_attributes(&items, revision).await?;
         if !self.identity_is_current(revision) {
             return Err(BackendMsg::UaIdentityChanged {
                 service: crate::bff::model::UaService::Read,
             });
         }
         let mut facts = Vec::with_capacity(items.len());
-        for (index, (key, _)) in items.iter().enumerate() {
-            let good = |dv: &&super::UaDataValue| dv.status.is_none_or(|status| status.is_good());
-            let data = result.get(index * 2).filter(good);
-            let access = result.get(index * 2 + 1).filter(good);
-            let scalar = data.and_then(ua_variant_scalar);
-            let data_type = scalar
-                .map(|ty| ua_type_name(ty).to_string())
-                .or_else(|| data.and_then(|dv| self.struct_type_name(dv)));
-            let type_id = scalar.map(|ty| ty as u16);
-            if let Some(ty) = scalar {
-                self.node_types.insert(*key, ty);
-            }
-            let user_access_level = super::items::user_access_level(access);
-            let diagnostic = [result.get(index * 2), result.get(index * 2 + 1)]
-                .into_iter()
-                .flatten()
-                .filter_map(|dv| dv.status)
-                .find(|status| !status.is_good())
-                .map(|status| BackendMsg::UaBadStatus {
-                    status: super::status_text(status),
-                });
-            facts.push(crate::bff::model::UaItemMetadata {
-                key: *key,
-                data_type,
-                type_id,
-                user_access_level,
-                diagnostic,
-            });
+        for (index, (key, node)) in items.iter().enumerate() {
+            let (_, fact, _) = self.observe_binding(*key, node, &result, index);
+            facts.push(fact);
         }
         let known = facts.iter().filter(|fact| fact.data_type.is_some()).count();
         Ok((known, total, revision, facts))
     }
-    /// V3: load the server's own structure types (namespaces other than 0;
-    /// the standard ones are built into the client) and register a decoder
-    /// for them, so a structured value arrives as named fields instead of an
-    /// opaque `structured:…`. Best effort: a server without DataTypeDefinition
-    /// (pre-1.04) just keeps the old text.
-    pub(in crate::bff::ua) async fn load_struct_types(&mut self) -> Result<(), BackendMsg> {
+    /// The namespace table is required even if no registered node needs a
+    /// custom decoder. Never rely on a table cached by a previous SDK revision.
+    pub(in crate::bff::ua) async fn refresh_namespace_context(&mut self) -> Result<(), BackendMsg> {
         let expected_revision = *self.recovery.borrow();
+        self.namespace_revision = None;
+        self.decoder_issue = None;
+        self.namespaces.clear();
+        let namespace_id: NodeId = opcua::types::VariableId::Server_NamespaceArray.into();
+        let request = [ReadValueId::from(namespace_id)];
+        let result = timeout_drain(
+            self.session
+                .read(&request, TimestampsToReturn::Neither, 0.0),
+            STRUCT_TYPES_TIMEOUT,
+        )
+        .await;
+        let Ok(result) = result else {
+            self.timed_out = true;
+            return Err(BackendMsg::TimeoutStructTypes);
+        };
+        let values = result.map_err(|e| BackendMsg::raw(e.to_string()))?;
+        let map = checked_namespace_map(&values).ok_or(BackendMsg::UaIdentityChanged {
+            service: crate::bff::model::UaService::Read,
+        })?;
+        if *self.recovery.borrow() != expected_revision {
+            return Err(BackendMsg::UaIdentityChanged {
+                service: crate::bff::model::UaService::Read,
+            });
+        }
+        self.namespaces = self.namespace_pool.snapshot(
+            map.known_namespaces()
+                .iter()
+                .map(|(uri, &index)| (uri.as_str(), index)),
+        );
+        self.session.set_namespaces(map);
+        self.namespace_revision = Some(expected_revision.0);
+        // Existing structured subscriptions can push immediately after the
+        // gate reopens. Rebuild their decoder before allowing those callbacks.
+        if self.items.iter().any(|(key, node)| {
+            self.bindings.get(key).is_some_and(|binding| {
+                binding
+                    .data_type
+                    .as_deref()
+                    .is_some_and(|id| !id.starts_with("i="))
+                    && super::binding::same_target(binding, node, &self.namespaces)
+            })
+        }) {
+            self.load_type_tree().await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn load_type_tree(&mut self) -> Result<(), BackendMsg> {
+        let expected_revision = *self.recovery.borrow();
+        if self.namespace_revision != Some(expected_revision.0) {
+            return Err(BackendMsg::UaIdentityChanged {
+                service: crate::bff::model::UaService::Read,
+            });
+        }
+        if self.types.is_some() || self.decoder_issue.is_some() {
+            return Ok(());
+        }
         let session = self.session.clone();
         let work = async move {
-            // The decoder resolves encoding ids through the namespace table.
-            session.read_namespace_array().await?;
             let tree = DataTypeTreeBuilder::new(|id: &NodeId| id.namespace != 0)
                 .build(&session)
                 .await?;
@@ -253,7 +270,20 @@ impl UaSession {
             self.timed_out = true;
             return Err(BackendMsg::TimeoutStructTypes);
         };
-        let (session, tree) = result.map_err(|e| BackendMsg::raw(e.to_string()))?;
+        let (session, tree) = match result {
+            Ok(loaded) => loaded,
+            Err(error) if *self.recovery.borrow() == expected_revision => {
+                // Older servers can reject DataTypeDefinition. Keep namespace
+                // proof and scalar siblings. Report the failure on custom rows.
+                self.decoder_issue = Some(Box::new(BackendMsg::raw(error.to_string())));
+                return Ok(());
+            }
+            Err(_) => {
+                return Err(BackendMsg::UaIdentityChanged {
+                    service: crate::bff::model::UaService::Read,
+                });
+            }
+        };
         let tree = Arc::new(tree);
         let mut callback_types = self
             .callback_types
@@ -435,6 +465,25 @@ impl UaSession {
 mod struct_label_tests {
     use super::*;
     use opcua::types::{ByteString, Identifier};
+
+    #[test]
+    fn namespace_table_needs_one_good_unambiguous_result() {
+        use opcua::types::{StatusCode, Variant};
+        let array = |extra: &str| {
+            UaDataValue::value_only(Variant::from(vec![
+                String::from("http://opcfoundation.org/UA/"),
+                String::from("urn:server"),
+                extra.to_owned(),
+            ]))
+        };
+        assert!(checked_namespace_map(&[]).is_none());
+        assert!(checked_namespace_map(&[array("urn:server")]).is_none());
+        assert!(checked_namespace_map(&[array("urn:a"), array("urn:b")]).is_none());
+        assert!(checked_namespace_map(&[array("urn:a")]).is_some());
+        let mut bad = array("urn:a");
+        bad.status = Some(StatusCode::BadUserAccessDenied);
+        assert!(checked_namespace_map(&[bad]).is_none());
+    }
 
     #[test]
     fn read_chunk_excess_is_an_error_and_short_keeps_only_returned_prefix() {

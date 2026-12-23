@@ -353,7 +353,10 @@ pub(in crate::bff::ua) async fn connect(
         recovery,
         push_keys,
         identity_gate,
-        namespace_uris: HashMap::new(),
+        bindings: HashMap::new(),
+        write_allowed: HashSet::new(),
+        namespace_revision: None,
+        namespaces: HashMap::new(),
         namespace_pool: super::recovery::NamespacePool::default(),
         identity_blocked: HashSet::new(),
         items: HashMap::new(),
@@ -377,6 +380,7 @@ pub(in crate::bff::ua) async fn connect(
         identity_quarantined: None,
         trust,
         types: None,
+        decoder_issue: None,
         callback_types,
     })
 }
