@@ -467,14 +467,28 @@ impl Settings {
         order
     }
 
+    /// Pinning is a projection. The original slot remains available to the
+    /// order dialog, to a later unpin, and when toggling hidden neighbours.
+    pub fn watch_columns(&self) -> Vec<ColumnId> {
+        let mut order = self.resolved_order();
+        order.retain(|id| self.view.columns.is_visible(*id));
+        if self.view.columns.name_pinned
+            && let Some(index) = order.iter().position(|id| *id == ColumnId::FullName)
+            && let Some(prefix) = order.get_mut(..=index)
+        {
+            prefix.rotate_right(1);
+        }
+        order
+    }
+
     /// Translate a gap in the visible header to the persisted full order.
     pub fn move_visible_column_to_insert(&mut self, id: ColumnId, before: usize) -> bool {
         let order = self.resolved_order();
-        let visible: Vec<_> = order
-            .iter()
-            .copied()
-            .filter(|column| self.view.columns.is_visible(*column))
-            .collect();
+        let visible = self.watch_columns();
+        if !visible.contains(&id) || (self.view.columns.name_pinned && id == ColumnId::FullName) {
+            return false;
+        }
+        let before = before.max(usize::from(self.view.columns.name_pinned));
         let full_gap = if let Some(target) = visible.get(before) {
             order
                 .iter()
@@ -1187,6 +1201,41 @@ mod tests {
         assert_eq!(
             s.view.column_order.as_ref().unwrap().len(),
             ColumnId::ALL.len()
+        );
+    }
+
+    #[test]
+    fn pinned_name_roundtrips_without_freezing_other_columns() {
+        let mut s = Settings::default();
+        s.persist_column_order(&[ColumnId::Time, ColumnId::Status, ColumnId::FullName]);
+        s.view.columns.name_pinned = true;
+        s.view.columns.set_visible(ColumnId::Status, false);
+        let mut s: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(s.watch_columns()[..2], [ColumnId::FullName, ColumnId::Time]);
+        assert_eq!(s.resolved_order()[2], ColumnId::FullName);
+        assert!(!s.move_visible_column_to_insert(ColumnId::FullName, 4));
+        assert!(s.move_visible_column_to_insert(ColumnId::Quality, 0));
+        s.view.columns.set_visible(ColumnId::Status, true);
+        assert_eq!(
+            s.watch_columns()[..4],
+            [
+                ColumnId::FullName,
+                ColumnId::Quality,
+                ColumnId::Time,
+                ColumnId::Status
+            ]
+        );
+        s.view.columns.set_visible(ColumnId::FullName, false);
+        assert!(!s.view.columns.name_pinned);
+        s.view.columns.set_visible(ColumnId::FullName, true);
+        assert_eq!(
+            s.watch_columns()[..4],
+            [
+                ColumnId::Quality,
+                ColumnId::Time,
+                ColumnId::Status,
+                ColumnId::FullName
+            ]
         );
     }
 

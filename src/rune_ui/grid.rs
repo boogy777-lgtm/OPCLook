@@ -11,6 +11,7 @@ use crate::i18n::{Tr, tr};
 
 mod address;
 pub(super) mod context;
+pub(super) mod header;
 mod signals;
 
 pub(super) struct GridState {
@@ -19,6 +20,7 @@ pub(super) struct GridState {
     tree: TreeModel<address::Node>,
     visible: Option<Rc<Vec<usize>>>,
     table: TableState,
+    header: Option<header::Anchor>,
     selection_len: usize,
 }
 
@@ -31,6 +33,7 @@ impl Default for GridState {
             visible: None,
             table: TableState::new().key("signals").multi_select(true),
             selection_len: 0,
+            header: None,
         }
     }
 }
@@ -39,6 +42,9 @@ pub(super) fn sync(s: &mut State) -> bool {
     let changed = s.grid.session != s.app.active_session
         || s.grid.selection_len != s.grid.table.selected_len();
     s.app.sync_table_view();
+    if s.grid.session != s.app.active_session || s.modal() || s.app.visible_row_count() == 0 {
+        s.grid.header = None;
+    }
     if s.grid.session != s.app.active_session {
         s.grid.table.reset_selection();
         s.grid.selection_len = 0;

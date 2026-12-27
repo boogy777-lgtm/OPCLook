@@ -227,7 +227,7 @@ fn signal(app: &App, row: &Row, id: ColumnId, kit: &Kit) -> Cell {
     }
 }
 
-fn cell(s: &State, i: usize, column: ColumnId, kit: &Kit) -> Cell {
+fn cell(s: &State, i: usize, column: ColumnId, tree_column: ColumnId, kit: &Kit) -> Cell {
     match lines(s).get(i) {
         Some(TableLine::Row { position, .. }) => s
             .app
@@ -241,7 +241,11 @@ fn cell(s: &State, i: usize, column: ColumnId, kit: &Kit) -> Cell {
             numeric,
             ..
         }) => match column {
-            ColumnId::FullName => Cell::text(name).muted(),
+            id if id == tree_column => match id {
+                ColumnId::Type => Cell::text(format!("{name} · {type_text}")).muted(),
+                ColumnId::Value => Cell::text(format!("{name} · {value_text}")),
+                _ => Cell::text(name).muted(),
+            },
             ColumnId::Value if *numeric => Cell::text(value_text).mono(),
             ColumnId::Value => Cell::text(value_text),
             ColumnId::Type => Cell::text(type_text).muted(),
@@ -251,22 +255,9 @@ fn cell(s: &State, i: usize, column: ColumnId, kit: &Kit) -> Cell {
     }
 }
 
-fn columns(app: &App) -> Vec<ColumnId> {
-    let mut cols: Vec<_> = app
-        .settings
-        .resolved_order()
-        .into_iter()
-        .filter(|&id| app.settings.view.columns.is_visible(id))
-        .collect();
-    if cols.is_empty() {
-        cols.push(ColumnId::FullName);
-    }
-    cols
-}
-
 fn reorder(s: &mut State, from: usize, to: usize) {
     s.grid.table.reset_column_order();
-    let Some(&id) = columns(&s.app).get(from) else {
+    let Some(&id) = s.app.settings.watch_columns().get(from) else {
         return;
     };
     let gap = if to > from { to.saturating_add(1) } else { to };
@@ -277,6 +268,18 @@ fn reorder(s: &mut State, from: usize, to: usize) {
 
 pub(super) fn view(s: &State, kit: &Kit) -> El {
     let lang = s.app.lang();
+    let columns = s.app.settings.watch_columns();
+    // A structured value must remain expandable even if the name is hidden.
+    // Prefer a text column over the narrow status indicator.
+    let tree_column = if columns.contains(&ColumnId::FullName) {
+        ColumnId::FullName
+    } else {
+        columns
+            .iter()
+            .copied()
+            .find(|id| *id != ColumnId::Status)
+            .unwrap_or(ColumnId::Status)
+    };
     let mut table = Table::new(
         |s: &State| &s.grid.table,
         |s: &mut State| &mut s.grid.table,
@@ -285,6 +288,12 @@ pub(super) fn view(s: &State, kit: &Kit) -> El {
     )
     .name(tr(lang, Tr::MenuSignals))
     .scroll_wide(true)
+    .frozen_columns(usize::from(s.app.settings.view.columns.name_pinned))
+    .on_header_secondary_press(|s, _, point, _| {
+        if !s.modal() {
+            s.grid.header = Some(super::header::Anchor::Pointer(point));
+        }
+    })
     .scroll_bar(true)
     .keyboard_resize(true)
     .selectable_cells(true)
@@ -323,8 +332,8 @@ pub(super) fn view(s: &State, kit: &Kit) -> El {
         }
     })
     .on_reorder(|s, from, to, _| reorder(s, from, to));
-    let mut ids = Vec::new();
-    for id in columns(&s.app) {
+    let mut ids = Vec::with_capacity(columns.len());
+    for id in columns {
         let key = format!("{id:?}");
         let mut column = TableColumn::new(&key, tr(lang, id.title_tr()))
             .label(tr(lang, id.hint_tr()))
@@ -335,13 +344,16 @@ pub(super) fn view(s: &State, kit: &Kit) -> El {
                 .min(style.cell_pad * 2.0 + kit.ty.ui.size)
                 .align(Align::Center);
         } else if id == ColumnId::FullName {
-            column = column.row_header(true).min(id.width()).flex(1.0);
+            column = column.min(id.width()).flex(1.0);
+        } else if id == ColumnId::Value {
+            column = column.align(Align::End);
+        }
+        if id == tree_column {
+            column = column.row_header(true);
             table = table
                 .tree_column(&key)
                 .row_nesting(nesting)
                 .on_toggle(|s, key, open, _| toggle(s, key, open));
-        } else if id == ColumnId::Value {
-            column = column.align(Align::End);
         }
         table = table.column(column);
         ids.push((key, id));
@@ -349,12 +361,13 @@ pub(super) fn view(s: &State, kit: &Kit) -> El {
     let palette = kit.clone();
     table
         .cell(move |s, i, column| {
-            ids.iter()
-                .find(|(key, _)| key == column)
-                .map_or_else(|| Cell::text(""), |(_, id)| cell(s, i, *id, &palette))
+            ids.iter().find(|(key, _)| key == column).map_or_else(
+                || Cell::text(""),
+                |(_, id)| cell(s, i, *id, tree_column, &palette),
+            )
         })
         .build(s, kit)
-        .on_key_preview(super::super::ignore_modified_enter)
+        .on_key_preview(super::header::key)
         .on_focus_change(|s: &mut State, focused, _| {
             if focused {
                 s.app.tree_focused = false;

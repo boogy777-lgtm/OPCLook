@@ -362,11 +362,8 @@ fn columns(s: &State, k: &Kit) -> Dialog {
             .child(
                 Checkbox::new(visible)
                     .label(tr(lang, column.title_tr()))
-                    .on_toggle(move |s: &mut State| {
-                        let columns = &mut s.app.settings.view.columns;
-                        columns.set_visible(column, !columns.is_visible(column));
-                        s.app.persist_settings();
-                    })
+                    .aria_disabled(!app.settings.view.columns.can_toggle(column))
+                    .on_toggle(move |s: &mut State| super::grid::header::toggle(s, column))
                     .build(k)
                     .help(tr(lang, column.hint_tr()))
                     .grow(1.0),
@@ -426,9 +423,7 @@ fn columns(s: &State, k: &Kit) -> Dialog {
                     Button::new(tr(lang, Tr::Reset))
                         .on_press(|s: &mut State| {
                             s.panels.columns = SortableState::default();
-                            s.app.settings.view.columns.reset();
-                            s.app.settings.view.column_order = None;
-                            s.app.persist_settings();
+                            super::grid::header::reset(s);
                         })
                         .build(k),
                 )

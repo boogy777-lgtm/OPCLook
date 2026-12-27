@@ -319,6 +319,12 @@ fn render_desktop_gallery() {
         let mut rt = desktop(app, (width as f32, height as f32));
         if file == "OPCLook-Discovery.png" {
             rt.click("ua-found-trigger");
+        } else if file == "OPCLook-Watch-Columns.png" {
+            let (x, y) = rt.find("FullName").unwrap();
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            rt.frame(0.);
+            rt.click("watch-pin-name");
         } else if file == "OPCLook-MCP.png" {
             rt.click("tab-Journal");
         }
@@ -466,6 +472,7 @@ fn render_desktop_gallery() {
         app.journal.info_l(Tr::ControlDone, &[&2]);
         render(app, "OPCLook-MCP.png");
     }
+    render(demo(Theme::Light), "OPCLook-Watch-Columns.png");
     for (name, theme) in [
         ("OPCLook-About.png", Theme::Light),
         ("OPCLook-Update.png", Theme::Dark),

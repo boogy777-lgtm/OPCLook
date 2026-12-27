@@ -358,6 +358,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(workspace(s, cx, k))
         .child(line(k))
         .child(status(s, k));
+    root = grid::header::overlay(s, cx, k, root);
     if let Some(overlay) = dialogs::view(s, cx, k).or_else(|| panels::modal(s, cx, k)) {
         root = root.child(overlay);
     }

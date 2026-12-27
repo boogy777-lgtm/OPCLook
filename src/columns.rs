@@ -108,9 +108,65 @@ impl ColumnId {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(from = "SavedColumns")]
 pub struct ColumnSet {
     pub order: Vec<ColumnId>,
     pub hidden: Vec<ColumnId>,
+    pub name_pinned: bool,
+}
+
+#[derive(Deserialize)]
+struct SavedColumns {
+    #[serde(deserialize_with = "column_ids")]
+    order: Vec<ColumnId>,
+    #[serde(deserialize_with = "column_ids")]
+    hidden: Vec<ColumnId>,
+    #[serde(default)]
+    name_pinned: bool,
+}
+
+// Even a malformed profile with a long list of duplicate ids cannot inflate
+// the lists consulted when building the header or rendering a checkbox.
+fn column_ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ColumnId>, D::Error> {
+    struct Ids;
+    impl<'de> serde::de::Visitor<'de> for Ids {
+        type Value = Vec<ColumnId>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list of column ids")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut ids = Vec::with_capacity(ColumnId::ALL.len());
+            while let Some(id) = seq.next_element()? {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            Ok(ids)
+        }
+    }
+    d.deserialize_seq(Ids)
+}
+
+impl From<SavedColumns> for ColumnSet {
+    fn from(mut saved: SavedColumns) -> Self {
+        for id in ColumnId::ALL {
+            if !saved.order.contains(&id) {
+                saved.order.push(id);
+            }
+        }
+        let name_pinned = saved.name_pinned && !saved.hidden.contains(&ColumnId::FullName);
+        if saved.hidden.len() == ColumnId::ALL.len() {
+            saved.hidden.retain(|id| *id != ColumnId::FullName);
+        }
+        Self {
+            order: saved.order,
+            hidden: saved.hidden,
+            name_pinned,
+        }
+    }
 }
 
 impl Default for ColumnSet {
@@ -118,6 +174,7 @@ impl Default for ColumnSet {
         Self {
             order: ColumnId::ALL.to_vec(),
             hidden: Vec::new(),
+            name_pinned: false,
         }
     }
 }
@@ -134,14 +191,21 @@ impl ColumnSet {
         !self.hidden.contains(&id)
     }
 
+    pub fn can_toggle(&self, id: ColumnId) -> bool {
+        !self.is_visible(id) || self.visible().any(|other| other != id)
+    }
+
     pub fn set_visible(&mut self, id: ColumnId, visible: bool) {
         if visible {
             self.hidden.retain(|c| *c != id);
             if !self.order.contains(&id) {
                 self.order.push(id);
             }
-        } else if !self.hidden.contains(&id) {
+        } else if self.is_visible(id) && self.can_toggle(id) {
             self.hidden.push(id);
+            if id == ColumnId::FullName {
+                self.name_pinned = false;
+            }
         }
     }
 
@@ -298,6 +362,23 @@ mod tests {
         s.set_visible(ColumnId::Value, true);
         assert_eq!(s.order, vec![ColumnId::Value]);
         assert!(s.is_visible(ColumnId::Value));
+    }
+
+    #[test]
+    fn final_column_cannot_be_hidden_and_legacy_empty_profile_recovers_name() {
+        let mut set = ColumnSet::default();
+        for id in ColumnId::ALL {
+            set.set_visible(id, false);
+        }
+        assert_eq!(set.visible().collect::<Vec<_>>(), [ColumnId::Description]);
+        assert!(!set.can_toggle(ColumnId::Description));
+        let set: ColumnSet = serde_json::from_value(serde_json::json!({
+            "order": ["Quality", "Quality"], "hidden": ColumnId::ALL,
+        }))
+        .unwrap();
+        assert_eq!(set.visible().collect::<Vec<_>>(), [ColumnId::FullName]);
+        assert_eq!(set.order.len(), ColumnId::ALL.len());
+        assert!(!set.name_pinned);
     }
 
     #[test]

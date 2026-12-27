@@ -102,6 +102,9 @@ translation_keys! {
     // P2 bounded action payload integration.
     ActionPayloadInvalid,
     ReadBusy,
+    ColumnsPinName,
+    ColumnsShowAll,
+    ColumnsConfigureOrder,
     AcquisitionTitle,
     AcquisitionExplicit,
     AcquisitionMode,
@@ -986,6 +989,9 @@ fn ru(key: Tr) -> &'static str {
             "Параметры действия превышают ограничения размера, глубины или числа элементов. Уменьшите объём данных"
         }
         ReadBusy => "Чтение этой сессии уже выполняется",
+        ColumnsPinName => "Закрепить имя",
+        ColumnsShowAll => "Показать все",
+        ColumnsConfigureOrder => "Настроить порядок…",
         AcquisitionTitle => "Получение данных",
         AcquisitionEdit => "Настроить профиль соединения",
         AcquisitionApplyNext => "Сохранить для следующего ручного подключения",
@@ -1809,6 +1815,9 @@ fn en(key: Tr) -> &'static str {
             "Action parameters exceed the size, depth or item limits. Reduce the amount of data"
         }
         ReadBusy => "A read is already in progress for this session",
+        ColumnsPinName => "Pin full name",
+        ColumnsShowAll => "Show all",
+        ColumnsConfigureOrder => "Configure order…",
         AcquisitionTitle => "Data acquisition",
         AcquisitionEdit => "Edit connection profile",
         AcquisitionApplyNext => "Save for next manual connection",
@@ -2606,6 +2615,9 @@ fn zh(key: Tr) -> &'static str {
         RequestIdsExhausted => "请求标识符已耗尽",
         ActionPayloadInvalid => "操作参数超出大小、深度或元素数量限制。请减少数据量",
         ReadBusy => "此会话已有读取正在进行",
+        ColumnsPinName => "固定全名",
+        ColumnsShowAll => "显示全部",
+        ColumnsConfigureOrder => "调整顺序…",
         AcquisitionTitle => "数据采集",
         AcquisitionEdit => "编辑连接配置",
         AcquisitionApplyNext => "保存供下次手动连接使用",
