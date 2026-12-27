@@ -356,11 +356,10 @@ impl<'a> Session<'a> {
             // Do not hold the callback lock while entering COM. A reentrant
             // OnDataChange can already reach any slot in this packet.
             let reply = checked_reply(specs.len(), self.group.add_items(&specs));
-            repeated.clear();
             if let Ok(rows) = &reply {
                 for added in rows.iter().flatten() {
-                    // Both aliases in the same response are ambiguous. Leave
-                    // the handle quarantined until this group is destroyed.
+                    // A duplicate is ambiguous even across packet boundaries.
+                    // Keep the handle quarantined for the life of this group.
                     if !self.server_handles.insert(added.server_handle) {
                         repeated.insert(added.server_handle);
                     }
@@ -394,6 +393,35 @@ impl<'a> Session<'a> {
                     } else {
                         sub.retire(client);
                     }
+                }
+            }
+        }
+        if !repeated.is_empty() {
+            // A previous packet (or command) may already have registered
+            // this handle. Block both aliases before any read, write or
+            // removal can be redirected to the wrong item. The extra scan
+            // happens only on malformed responses, once per command.
+            self.items.retain(|key, item| {
+                if !repeated.contains(&item.target.server) {
+                    return true;
+                }
+                self.uncertain_adds.insert(*key);
+                if let Some(sub) = &self.subscription {
+                    sub.retire(item.target.client);
+                }
+                false
+            });
+            accepted.clear();
+            for (key, result) in &mut results {
+                if result.is_err() {
+                    continue;
+                }
+                if self.uncertain_adds.contains(key) {
+                    *result = Err(unknown(BackendMsg::InvalidItemHandle));
+                } else if self.subscription.is_some()
+                    && let Some(item) = self.items.get(key)
+                {
+                    accepted.push(item.target.client);
                 }
             }
         }

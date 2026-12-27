@@ -57,7 +57,8 @@ impl DaGroupService for TestServer {
             .map(|item| {
                 let handle = match item.item_id.as_str() {
                     "rejected" => return Reply::failure(ErrorCode::INVALID_ARGUMENT),
-                    "alias" => 77,
+                    "alias" | "same handle" => 77,
+                    "another alias" | "another handle" => 78,
                     _ => !item.client_handle.0,
                 };
                 Reply::success(ServerAddedItem {
@@ -321,6 +322,46 @@ fn packet_failures_keep_positions_retire_aliases_and_never_retry() {
     let state = service.0.lock().unwrap();
     assert_eq!(state.add_sizes, [255, 256, 1]);
     assert_eq!(state.removed, [!512u32]);
+}
+
+#[test]
+fn a_repeated_server_handle_cannot_redirect_an_earlier_registration() {
+    let apartment = ComApartment::mta().unwrap();
+    let service = Arc::new(TestServer::default());
+    let mut session = test_session(&apartment, &service);
+    let mut input: Vec<_> = (1..=257).map(|n| spec(ItemKey::new(n).unwrap())).collect();
+    input[0].item_id = "alias".into();
+    input[1].item_id = "another alias".into();
+    input[256].item_id = "same handle".into();
+    let (results, _) = session.add(&input);
+    for (i, (_, result)) in results.iter().enumerate() {
+        if i == 0 || i == 256 {
+            assert!(matches!(result, Err(BackendMsg::DaOutcomeUnknown { .. })));
+        } else {
+            assert!(result.is_ok());
+        }
+    }
+
+    let mut later = spec(ItemKey::new(258).unwrap());
+    later.item_id = "another handle".into();
+    let (results, _) = session.add(&[later]);
+    assert!(matches!(
+        results[0].1,
+        Err(BackendMsg::DaOutcomeUnknown { .. })
+    ));
+    let keys = [input[0].key, input[1].key, input[256].key, results[0].0];
+    assert!(keys.iter().all(|key| !session.items.contains_key(key)));
+    assert!(
+        session
+            .remove(&keys)
+            .iter()
+            .all(|(_, result)| { matches!(result, Err(BackendMsg::DaOutcomeUnknown { .. })) })
+    );
+    assert_eq!(session.items.len(), 254);
+    session.close().unwrap();
+    let state = service.0.lock().unwrap();
+    assert_eq!(state.add_sizes, [256, 1, 1]);
+    assert!(state.remove_sizes.is_empty());
 }
 
 #[test]
