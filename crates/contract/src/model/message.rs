@@ -187,6 +187,10 @@ pub enum BackendMsg {
         detail: String,
         server: Option<String>,
     },
+    DaPropertyType {
+        vt: u16,
+    },
+    DaPropertyLimit,
     DaOutcomeUnknown {
         cause: Box<BackendMsg>,
     },

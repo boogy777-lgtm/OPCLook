@@ -285,3 +285,23 @@ fn diagnostics_keep_requested_and_revised_rates_and_connection_identity() {
     assert_eq!(snapshot.vendor.len(), 2046);
     session.close().unwrap();
 }
+
+#[test]
+fn unavailable_property_interface_keeps_existing_registration_usable() {
+    // Ronbb's in-process server exposes IOPCServer, not IOPCItemProperties.
+    let apartment = ComApartment::mta().unwrap();
+    let service = Arc::new(TestServer::default());
+    let mut session = test_session(&apartment, &service);
+    let key = ItemKey::FIRST;
+    let (results, _) = session.add(&[spec(key)]);
+    assert!(results[0].1.is_ok());
+    assert!(matches!(
+        properties::read(&session.client, "1", 0x0419),
+        Err(BackendMsg::DaHresult { code, .. }) if code == ErrorCode::NO_INTERFACE.raw()
+    ));
+    let EventKind::Values { values } = session.read(&[key], DataSource::Cache) else {
+        panic!()
+    };
+    assert_eq!(values[0].1.value, Value::I64(0));
+    session.close().unwrap();
+}

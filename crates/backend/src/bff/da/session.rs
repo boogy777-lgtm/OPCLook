@@ -11,6 +11,8 @@ use opc_da_bindings::client::{
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 
+mod properties;
+
 // Keep native item definitions and SDK result arrays bounded, independently
 // of the size of one logical AddItems command (CSV, restore, tree, etc.).
 const ITEM_BATCH: usize = 256;
@@ -210,6 +212,22 @@ impl<'a> Session<'a> {
                     node_id: node_id.clone(),
                     children,
                 })
+            }
+            CommandKind::DaProperties {
+                key,
+                item_id,
+                locale,
+            } => {
+                if self.items.contains_key(key) {
+                    properties::read(&self.client, item_id, *locale).map(|properties| {
+                        EventKind::DaProperties {
+                            key: *key,
+                            properties,
+                        }
+                    })
+                } else {
+                    Err(BackendMsg::SignalNotSubscribed)
+                }
             }
             CommandKind::Test => self
                 .client

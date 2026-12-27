@@ -59,7 +59,7 @@ pub(super) fn convert_float(value: &Value) -> Result<f64, BackendMsg> {
     value.as_f64().ok_or(BackendMsg::DaNotNumberAny)
 }
 
-fn decode(value: Classic) -> Result<Value, BackendMsg> {
+pub(super) fn decode(value: Classic) -> Result<Value, BackendMsg> {
     Ok(match value {
         Classic::Empty => Value::Empty,
         Classic::Null => Value::Other("NULL".into()),

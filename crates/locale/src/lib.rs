@@ -3816,6 +3816,18 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             }
             text
         }
+        M::DaPropertyType { vt } => l!(
+            lang,
+            "Свойство имеет неподдерживаемый тип VT 0x{vt:04X}",
+            "Unsupported property type VT 0x{vt:04X}",
+            "不支持的属性类型 VT 0x{vt:04X}"
+        ),
+        M::DaPropertyLimit => l!(
+            lang,
+            "Ответ по свойствам превышает лимит клиента",
+            "The property reply exceeds the client limit",
+            "属性响应超出客户端限制"
+        ),
         M::DaOutcomeUnknown { cause } => {
             let action = l!(
                 lang,
@@ -4990,6 +5002,8 @@ mod tests {
                 },
                 vec!["0xC0040007", "§detail§", "§server§"],
             ),
+            (BackendMsg::DaPropertyType { vt: 0x2003 }, vec!["0x2003"]),
+            (BackendMsg::DaPropertyLimit, vec![]),
             (
                 BackendMsg::DaOutcomeUnknown {
                     cause: Box::new(BackendMsg::raw("lost")),
