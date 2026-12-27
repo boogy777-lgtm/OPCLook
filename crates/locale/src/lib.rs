@@ -798,6 +798,9 @@ translation_keys! {
     DaResume,
     DaPaused,
     DaChanging,
+    InspectDaSdk,
+    InspectDaLegacy,
+    InspectDaMissing,
     OpTest,
     OpDiscover,
     OpSearchServers,
@@ -1804,6 +1807,13 @@ fn ru(key: Tr) -> &'static str {
         DaResume => "Возобновить",
         DaPaused => "Пауза",
         DaChanging => "Смена режима…",
+        InspectDaSdk => "Интерфейсы клиента",
+        InspectDaLegacy => {
+            "Чтение Cache/Device, подписка OnDataChange, свойства IOPCItemProperties. Поддержка зависит от сервера."
+        }
+        InspectDaMissing => {
+            "В SDK нет безопасного API для ReadMaxAge, KeepAlive, настройки выборки и буфера тега, IOPCBrowse, AsyncIO, ItemIO, WriteVQT, массивов и BYREF."
+        }
         OpTest => "Проверка связи",
         OpDiscover => "Поиск серверов",
         OpSearchServers => "поиск серверов",
@@ -2695,6 +2705,13 @@ fn en(key: Tr) -> &'static str {
         DaResume => "Resume",
         DaPaused => "Paused",
         DaChanging => "Changing state…",
+        InspectDaSdk => "Client interfaces",
+        InspectDaLegacy => {
+            "Cache/Device reads, OnDataChange subscription and IOPCItemProperties depend on the server."
+        }
+        InspectDaMissing => {
+            "The SDK has no safe API for ReadMaxAge, KeepAlive, per-item sampling or buffering, IOPCBrowse, AsyncIO, ItemIO, WriteVQT, arrays or BYREF."
+        }
         OpTest => "Link check",
         OpDiscover => "Server search",
         OpSearchServers => "server search",
@@ -3544,6 +3561,13 @@ fn zh(key: Tr) -> &'static str {
         DaResume => "恢复",
         DaPaused => "已暂停",
         DaChanging => "正在更改状态…",
+        InspectDaSdk => "客户端接口",
+        InspectDaLegacy => {
+            "Cache/Device 读取、OnDataChange 订阅和 IOPCItemProperties 属性取决于服务器支持。"
+        }
+        InspectDaMissing => {
+            "SDK 未提供用于 ReadMaxAge、KeepAlive、逐项采样与缓冲、IOPCBrowse、AsyncIO、ItemIO、WriteVQT、数组和 BYREF 的安全接口。"
+        }
         OpTest => "链路检查",
         OpDiscover => "服务器搜索",
         OpSearchServers => "服务器搜索",

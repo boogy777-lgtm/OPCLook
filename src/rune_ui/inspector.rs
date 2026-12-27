@@ -306,7 +306,10 @@ impl Facts<'_> {
                     } else {
                         Tr::No
                     }),
-                ));
+                ))
+                .child(line(self.kit))
+                .child(self.pair(Tr::InspectDaSdk, self.label(Tr::InspectDaLegacy)))
+                .child(self.note(self.label(Tr::InspectDaMissing)));
         }
         body
     }
