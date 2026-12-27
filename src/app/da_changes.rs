@@ -343,7 +343,8 @@ mod tests {
             },
         });
         assert!(app.row_position(first).is_none());
-        assert!(app.rows[app.row_position(second).unwrap()].da_unknown);
+        let remaining = app.row_position(second).unwrap();
+        assert!(app.rows[remaining].da_unknown);
         assert_eq!(app.engine.session(session).unwrap().items.len(), 4);
     }
 
