@@ -764,6 +764,11 @@ impl App {
                 self.journal
                     .info_l(Tr::RegistrationResults, &[&accepted, &rejected, &unknown]);
             }
+            EventKind::DaRemoved { results } => {
+                if let PendingCtx::DaRemove(keys) = ctx {
+                    self.complete_da_remove(session, keys, results);
+                }
+            }
             EventKind::Removed { keys } => {
                 self.remove_rows(&keys.into_iter().collect());
             }
@@ -1138,11 +1143,14 @@ impl App {
                     }
                 }
             }
+            Operation::RemoveItems | Operation::Remove => {
+                if let PendingCtx::DaRemove(keys) = ctx {
+                    self.complete_da_remove(session, keys, Vec::new());
+                }
+            }
             Operation::Disconnect
             | Operation::Write
-            | Operation::RemoveItems
             | Operation::Add
-            | Operation::Remove
             | Operation::Subscription
             | Operation::UaRuntime => {}
             Operation::Discover => self.da_discovery_failed(&ctx, message),

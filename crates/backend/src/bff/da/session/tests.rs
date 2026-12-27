@@ -16,6 +16,9 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct State {
     add_sizes: Vec<usize>,
+    remove_sizes: Vec<usize>,
+    reject_remove: Option<u32>,
+    fail_remove: bool,
     reads: Vec<DataSource>,
     removed: Vec<u32>,
     closed: Vec<u32>,
@@ -66,12 +69,21 @@ impl DaGroupService for TestServer {
     }
 
     fn remove_items(&self, handles: &[ServerItemHandle]) -> NativeResult<Vec<Reply<()>>> {
-        self.0
-            .lock()
-            .unwrap()
-            .removed
-            .extend(handles.iter().map(|h| h.raw()));
-        Ok(handles.iter().map(|_| Reply::success(())).collect())
+        let mut state = self.0.lock().unwrap();
+        state.remove_sizes.push(handles.len());
+        if state.fail_remove {
+            return Err(Error::from_code(ErrorCode::UNEXPECTED));
+        }
+        Ok(handles
+            .iter()
+            .map(|h| {
+                if state.reject_remove == Some(h.raw()) {
+                    return Reply::failure(ErrorCode::INVALID_ARGUMENT);
+                }
+                state.removed.push(h.raw());
+                Reply::success(())
+            })
+            .collect())
     }
 
     fn set_active(&self, _: &[ServerItemHandle], _: bool) -> NativeResult<Vec<Reply<()>>> {
@@ -201,7 +213,7 @@ fn in_process_da_roundtrip_preserves_handle_error_source_and_cleanup() {
             matches!(values[1].1.reason,Some(BackendMsg::DaReadFailure {item:Some(code), ..}) if code==ErrorCode::INVALID_ARGUMENT.raw())
         );
     }
-    session.remove(&keys).unwrap();
+    assert!(session.remove(&keys).iter().all(|(_, r)| r.is_ok()));
     session.close().unwrap();
     let state = service.0.lock().unwrap();
     assert_eq!(state.add_sizes, [2]);
@@ -303,5 +315,35 @@ fn unavailable_property_interface_keeps_existing_registration_usable() {
         panic!()
     };
     assert_eq!(values[0].1.value, Value::I64(0));
+    session.close().unwrap();
+}
+
+#[test]
+fn remove_only_retires_confirmed_handles_and_skips_local_rows() {
+    let apartment = ComApartment::mta().unwrap();
+    let service = Arc::new(TestServer::default());
+    let mut session = test_session(&apartment, &service);
+    let keys = [1, 2, 3, 4].map(|n| ItemKey::new(n).unwrap());
+    let (added, _) = session.add(&keys.map(spec)[..3]);
+    assert!(added.iter().all(|(_, r)| r.is_ok()));
+    service.0.lock().unwrap().reject_remove = Some(!2u32);
+    let order = [keys[0], keys[3], keys[1], keys[2]];
+    let results = session.remove(&order);
+    assert_eq!(results.len(), 4);
+    for ((key, result), expected) in results.into_iter().zip(order) {
+        assert_eq!(key, expected);
+        assert_eq!(result.is_err(), key == keys[1]);
+        assert_eq!(session.items.contains_key(&key), key == keys[1]);
+    }
+    assert_eq!(service.0.lock().unwrap().remove_sizes, [3]);
+    assert_eq!(session.server_handles.len(), 1);
+    service.0.lock().unwrap().fail_remove = true;
+    let results = session.remove(&keys);
+    assert!(matches!(
+        results[1].1,
+        Err(BackendMsg::DaOutcomeUnknown { .. })
+    ));
+    assert!(session.items.contains_key(&keys[1]));
+    assert_eq!(service.0.lock().unwrap().remove_sizes, [3, 1]);
     session.close().unwrap();
 }

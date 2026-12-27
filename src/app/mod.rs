@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 pub mod actions;
 mod automation;
+mod da_changes;
 mod dialogs;
 mod events;
 mod present;
@@ -183,6 +184,7 @@ pub(super) enum PendingCtx {
     /// One `Write` of a batch: if no reply ever comes, the write is reported
     /// as failed for this row so the batch counters can complete (K1).
     WriteKey(ItemKey),
+    DaRemove(Vec<ItemKey>),
     Properties(ItemKey),
     /// `AddItems` of these rows: if the whole command fails or never answers
     /// the rows must leave the "waiting" state (K1).
@@ -1153,6 +1155,7 @@ impl App {
             canonical_vt: None,
             da_access_rights: None,
             da_unknown: false,
+            removing: false,
             write_type: None,
             writable: false,
             ua_access_known: true,

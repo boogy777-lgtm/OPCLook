@@ -73,6 +73,7 @@ impl App {
                 canonical_vt: None,
                 da_access_rights: None,
                 da_unknown: false,
+                removing: false,
                 write_type: None,
                 writable: false,
                 ua_access_known: true,
@@ -145,6 +146,7 @@ impl App {
         for row in self.rows.iter_mut().filter(|r| r.session == session) {
             row.pending = true;
             row.da_unknown = false;
+            row.removing = false;
             row.da_access_rights = None;
             if protocol == Protocol::OpcDa {
                 row.writable = false;
@@ -233,6 +235,10 @@ impl App {
         }
         let mut removed = std::collections::HashSet::new();
         for (session, protocol, keys) in by_session {
+            if protocol == Protocol::OpcDa {
+                self.remove_da(session, keys, &mut removed);
+                continue;
+            }
             if self
                 .send(
                     session,
@@ -401,7 +407,7 @@ impl App {
             if !row.ua_access_known {
                 return Err(tr(lang, Tr::UaAccessUnknown).to_owned());
             }
-            if !row.writable {
+            if !row.writable || row.removing || row.da_unknown {
                 return Err(fmt(lang, Tr::NotWritable, &[&row.display_name]));
             }
             if self

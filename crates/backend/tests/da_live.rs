@@ -138,7 +138,7 @@ fn browse_and_read_scalar() {
     );
     assert!(matches!(
         request(&gateway, 6, CommandKind::RemoveItems { keys: vec![key] }),
-        EventKind::Removed { .. }
+        EventKind::DaRemoved { results } if results == [(key, Ok(()))]
     ));
     assert!(matches!(
         request(&gateway, 7, CommandKind::Disconnect),

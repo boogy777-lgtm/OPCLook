@@ -189,6 +189,25 @@ pub fn request_timeout(operation: Operation, configured_secs: u64) -> Duration {
     };
     Duration::from_secs(configured_secs).max(floor)
 }
+// Only unique confirmations in the request can mutate the scheduler.
+fn confirmed_da_keys(
+    requested: &HashSet<ItemKey>,
+    results: &[(ItemKey, Result<(), BackendMsg>)],
+) -> HashSet<ItemKey> {
+    let mut seen = HashSet::with_capacity(requested.len());
+    let mut accepted = HashSet::with_capacity(requested.len());
+    for (key, result) in results {
+        if requested.contains(key) {
+            if !seen.insert(*key) {
+                accepted.remove(key);
+            } else if result.is_ok() {
+                accepted.insert(*key);
+            }
+        }
+    }
+    accepted
+}
+
 #[derive(Clone, Debug)]
 pub struct PendingRequest<C> {
     pub operation: Operation,
@@ -198,8 +217,8 @@ pub struct PendingRequest<C> {
     pub read_demands: Vec<ReadDemand>,
     /// Per-key terminal results produced by accepting this Read's reply.
     pub read_terminals: Vec<opclook_contract::model::ReadTerminal>,
-    // Original requested keys stay intact when Remove cancels terminal coverage.
-    read_keys: HashSet<ItemKey>,
+    // Read or DA mutation targets. Never trust a response key outside this request.
+    requested_keys: HashSet<ItemKey>,
     read_coverage: Vec<(ItemKey, Vec<opclook_contract::model::ReadNeed>)>,
     read_epoch: Option<RequestId>,
     write_readback_key: Option<ItemKey>,
@@ -212,7 +231,7 @@ impl<C> PendingRequest<C> {
             ctx,
             read_demands: Vec::new(),
             read_terminals: Vec::new(),
-            read_keys: HashSet::new(),
+            requested_keys: HashSet::new(),
             read_coverage: Vec::new(),
             read_epoch: None,
             write_readback_key: None,
@@ -746,7 +765,7 @@ impl<C> Engine<C> {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -1284,7 +1303,7 @@ impl<C> Engine<C> {
             _ => Vec::new(),
         };
         let removed = match &kind {
-            CommandKind::RemoveItems { keys } => keys.clone(),
+            CommandKind::RemoveItems { keys } if protocol != Protocol::OpcDa => keys.clone(),
             _ => Vec::new(),
         };
         if let Some(view) = session.and_then(|session| self.sessions.get(&session))
@@ -1557,7 +1576,12 @@ impl<C> Engine<C> {
                     sent: Instant::now(),
                     read_demands: covered_demands,
                     read_terminals: Vec::new(),
-                    read_keys: read_coverage.iter().map(|(key, _)| *key).collect(),
+                    requested_keys: match &kind {
+                        CommandKind::RemoveItems { keys } if protocol == Protocol::OpcDa => {
+                            keys.iter().copied().collect()
+                        }
+                        _ => read_coverage.iter().map(|(key, _)| *key).collect(),
+                    },
                     read_coverage,
                     read_epoch: session
                         .and_then(|id| self.sessions.get(&id))
@@ -1678,31 +1702,9 @@ impl<C> Engine<C> {
         if let Some(session) = session
             && !removed.is_empty()
         {
-            let keys: HashSet<ItemKey> = removed.iter().copied().collect();
-            self.cancel_reads(
-                session,
-                Some(&keys),
-                opclook_contract::model::ReadCancelReason::Removed,
-            );
-        }
-        if !removed.is_empty()
-            && let Some(batches) = self.pending_adds.get_mut(&owner)
-        {
-            for pending in batches.values_mut() {
-                for key in &removed {
-                    pending.remove(key);
-                }
-            }
+            self.retire_keys(session, &removed.into_iter().collect());
         }
         if let Some(view) = session.and_then(|session| self.sessions.get_mut(&session)) {
-            for key in removed {
-                view.ua_lifecycle.retire(key);
-                view.items.remove(&key);
-                view.pending_initial.remove(&key);
-                view.pending_demands.retain(|d| d.key != key);
-                view.reserved_demands.retain(|d| d.key != key);
-                view.poll_defer_since.remove(&key);
-            }
             if operation == Operation::Read {
                 view.read_in_flight = true;
                 view.last_poll = Instant::now();
@@ -1710,6 +1712,32 @@ impl<C> Engine<C> {
         }
         Ok(id)
     }
+    fn retire_keys(&mut self, session: SessionId, keys: &HashSet<ItemKey>) {
+        if keys.is_empty() {
+            return;
+        }
+        self.cancel_reads(
+            session,
+            Some(keys),
+            opclook_contract::model::ReadCancelReason::Removed,
+        );
+        if let Some(batches) = self.pending_adds.get_mut(&Owner::Session(session)) {
+            for batch in batches.values_mut() {
+                batch.retain(|key, _| !keys.contains(key));
+            }
+        }
+        if let Some(view) = self.sessions.get_mut(&session) {
+            for &key in keys {
+                view.ua_lifecycle.retire(key);
+                view.items.remove(&key);
+                view.pending_initial.remove(&key);
+                view.poll_defer_since.remove(&key);
+            }
+            view.pending_demands.retain(|d| !keys.contains(&d.key));
+            view.reserved_demands.retain(|d| !keys.contains(&d.key));
+        }
+    }
+
     fn take_pending_add(&mut self, owner: Owner, request: RequestId) -> Option<PendingAddBatch> {
         let batches = self.pending_adds.get_mut(&owner)?;
         let batch = batches.remove(&request)?;
@@ -2127,7 +2155,7 @@ impl<C> Engine<C> {
             && p.read_epoch == view.connection_id
             && let EventKind::Values { values } = &event.kind
             && values.iter().any(|(key, value)| {
-                p.read_keys.contains(key)
+                p.requested_keys.contains(key)
                     && matches!(&value.reason,
                         Some(BackendMsg::Context { cause, .. })
                             if matches!(cause.as_ref(), BackendMsg::TimeoutRead))
@@ -2171,6 +2199,17 @@ impl<C> Engine<C> {
                     }
                 }
             }
+        }
+        if let EventKind::DaRemoved { results } = &event.kind {
+            let Some(request) = pending.as_ref().filter(|p| {
+                p.operation == Operation::RemoveItems && p.read_epoch == self.connection_id(session)
+            }) else {
+                return Err(());
+            };
+            self.retire_keys(
+                session,
+                &confirmed_da_keys(&request.requested_keys, results),
+            );
         }
         let mut initial_terminals = Vec::new();
         if let (Some(additions), EventKind::AddItems { results }) = (additions, &event.kind)
@@ -5619,7 +5658,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -5633,7 +5672,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -5670,7 +5709,7 @@ mod tests {
                 sent: Instant::now() - Duration::from_secs(100),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -5901,7 +5940,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -5950,7 +5989,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -6010,7 +6049,7 @@ mod tests {
                 sent: Instant::now() - Duration::from_secs(100),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -6060,7 +6099,7 @@ mod tests {
                 sent: Instant::now() - Duration::from_secs(100),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -7389,7 +7428,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -7499,7 +7538,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -7680,7 +7719,7 @@ mod tests {
                     sent: now,
                     read_demands: Vec::new(),
                     read_terminals: Vec::new(),
-                    read_keys: HashSet::new(),
+                    requested_keys: HashSet::new(),
                     read_coverage: Vec::new(),
                     read_epoch: None,
                     write_readback_key: None,
@@ -7742,7 +7781,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -7792,7 +7831,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -7866,7 +7905,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,

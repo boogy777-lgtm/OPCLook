@@ -173,6 +173,29 @@ fn status(row: &Row, kit: &Kit) -> (&'static Icon, Color) {
 }
 
 fn signal(app: &App, row: &Row, id: ColumnId, kit: &Kit) -> Cell {
+    if id == ColumnId::Status && (row.removing || row.da_unknown) {
+        let label = tr(
+            app.lang(),
+            if row.removing {
+                Tr::DaRemoving
+            } else {
+                Tr::DaUncertain
+            },
+        );
+        return Cell::el(
+            icon(
+                if row.removing {
+                    &glyphs::CLOCK
+                } else {
+                    &glyphs::WARNING
+                },
+                kit.ty.ui.size,
+            )
+            .color(kit.c.warning.fg)
+            .help(label),
+        )
+        .label(label);
+    }
     let colors = app.settings.view.options.show_colors;
     match id {
         ColumnId::Status => {

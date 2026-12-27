@@ -273,6 +273,9 @@ pub enum EventKind {
         key: ItemKey,
         properties: Vec<DaProperty>,
     },
+    DaRemoved {
+        results: Vec<(ItemKey, Result<(), BackendMsg>)>,
+    },
     Removed {
         keys: Vec<ItemKey>,
     },

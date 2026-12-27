@@ -360,6 +360,7 @@ pub struct Row {
     pub data_type: Option<String>,
     pub canonical_vt: Option<VarType>,
     pub da_access_rights: Option<u32>,
+    pub removing: bool,
     pub da_unknown: bool,
     pub write_type: Option<VarType>,
     pub writable: bool,

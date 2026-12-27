@@ -16,6 +16,7 @@ mod properties;
 // Keep native item definitions and SDK result arrays bounded, independently
 // of the size of one logical AddItems command (CSV, restore, tree, etc.).
 const ITEM_BATCH: usize = 256;
+type ItemResults = Vec<(ItemKey, Result<(), BackendMsg>)>;
 type AddResults = Vec<(ItemKey, Result<ItemInfo, BackendMsg>)>;
 
 fn item_error(error: ItemError) -> BackendMsg {
@@ -259,9 +260,9 @@ impl<'a> Session<'a> {
                 }
                 return;
             }
-            CommandKind::RemoveItems { keys } => self
-                .remove(keys)
-                .map(|()| EventKind::Removed { keys: keys.clone() }),
+            CommandKind::RemoveItems { keys } => Ok(EventKind::DaRemoved {
+                results: self.remove(keys),
+            }),
             CommandKind::Read { keys } | CommandKind::ReadCached { keys, .. } => {
                 Ok(self.read(keys, DataSource::Cache))
             }
@@ -389,38 +390,69 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn remove(&mut self, keys: &[ItemKey]) -> Result<(), BackendMsg> {
-        let mut errors = Vec::new();
-        for key in keys {
-            let Some(registration) = self.items.get(key) else {
-                continue;
-            };
-            let removed = self
-                .group
-                .remove_items(&[registration.target.server])
-                .map_err(sdk_failure)
-                .and_then(|mut items| {
-                    items
-                        .pop()
-                        .ok_or(BackendMsg::ItemNoResult)?
-                        .map_err(item_error)
-                });
-            match removed {
-                Ok(()) => {
-                    if let Some(sub) = &self.subscription {
+    fn remove(&mut self, keys: &[ItemKey]) -> ItemResults {
+        // A rejected registration has nothing to remove. A queued removal
+        // behind AddItems sees the actual result in this session's own map.
+        self.mutate_registered(
+            keys,
+            Ok(()),
+            |group, handles| group.remove_items(handles),
+            |session, key| {
+                if let Some(registration) = session.items.remove(&key) {
+                    if let Some(sub) = &session.subscription {
                         sub.retire(registration.target.client);
                     }
-                    self.server_handles.remove(&registration.target.server);
-                    self.items.remove(key);
+                    session.server_handles.remove(&registration.target.server);
                 }
-                Err(error) => errors.push(error),
+            },
+        )
+    }
+
+    fn mutate_registered(
+        &mut self,
+        keys: &[ItemKey],
+        absent: Result<(), BackendMsg>,
+        call: impl Fn(
+            &DaGroup<'_>,
+            &[ServerItemHandle],
+        ) -> opc_classic_types::Result<Vec<Result<(), ItemError>>>,
+        mut accepted: impl FnMut(&mut Self, ItemKey),
+    ) -> ItemResults {
+        let size = keys.len().min(ITEM_BATCH);
+        let mut handles = Vec::with_capacity(size);
+        let mut positions = Vec::with_capacity(size);
+        let mut results = Vec::with_capacity(keys.len());
+        for packet in keys.chunks(ITEM_BATCH) {
+            for &key in packet {
+                if let Some(item) = self.items.get(&key) {
+                    handles.push(item.target.server);
+                    positions.push(results.len());
+                }
+                results.push((key, absent.clone()));
+            }
+            if handles.is_empty() {
+                continue;
+            }
+            let reply = checked_reply(handles.len(), call(&self.group, &handles));
+            handles.clear();
+            for (index, position) in positions.drain(..).enumerate() {
+                let Some((key, result)) = results.get_mut(position) else {
+                    continue;
+                };
+                *result = match &reply {
+                    Err(e) => Err(e.clone()),
+                    Ok(rows) => match rows.get(index) {
+                        None => Err(unknown(BackendMsg::ItemNoResult)),
+                        Some(Err(e)) => Err(item_error(*e)),
+                        Some(Ok(())) => {
+                            accepted(self, *key);
+                            Ok(())
+                        }
+                    },
+                };
             }
         }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(BackendMsg::Lines(errors))
-        }
+        results
     }
 
     fn read(&self, keys: &[ItemKey], source: DataSource) -> EventKind {
