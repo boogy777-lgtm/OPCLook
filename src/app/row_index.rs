@@ -96,6 +96,7 @@ impl App {
         if keys.is_empty() {
             return;
         }
+        self.properties.remove(keys);
         self.rows.retain(|row| !keys.contains(&row.key));
         self.rows_changed();
     }

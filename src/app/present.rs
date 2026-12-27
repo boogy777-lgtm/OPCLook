@@ -104,6 +104,7 @@ pub(super) fn operation_label(lang: Lang, operation: Operation) -> String {
         Operation::RemoveItems | Operation::Remove => OpRemove,
         Operation::Read => OpRead,
         Operation::Write => OpWrite,
+        Operation::DaProperties => OpDaProperties,
         Operation::Test => OpTest,
         Operation::Discover => OpDiscover,
         Operation::SearchServers => OpSearchServers,

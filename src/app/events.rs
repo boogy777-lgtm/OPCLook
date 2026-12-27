@@ -519,6 +519,11 @@ impl App {
     ) {
         let lang = self.lang();
         match kind {
+            EventKind::DaProperties { key, properties } => {
+                if matches!(ctx, PendingCtx::Properties(expected) if expected == key) {
+                    self.complete_properties(session, key, request_id, Ok(properties));
+                }
+            }
             EventKind::DaSnapshot { snapshot } => {
                 if let Some(epoch) = self.engine.connection_id(session)
                     && let Some(view) = self.session_mut(session)
@@ -1085,6 +1090,11 @@ impl App {
                 {
                     self.dialogs.add_signal.resolving = None;
                     self.dialogs.add_signal.error = Some(message);
+                }
+            }
+            Operation::DaProperties => {
+                if let PendingCtx::Properties(key) = ctx {
+                    self.complete_properties(session, key, request_id, Err(message));
                 }
             }
             Operation::AddItems => {

@@ -26,6 +26,7 @@ mod automation;
 mod dialogs;
 mod events;
 mod present;
+mod properties;
 mod row_index;
 mod runtime;
 mod search;
@@ -60,6 +61,7 @@ use self::present::{is_loopback_host, operation_label};
 
 pub struct App {
     control: Option<Box<automation::Control>>,
+    properties: properties::Cache,
     engine: Engine<PendingCtx>,
     read_observations:
         std::sync::Arc<std::sync::Mutex<opclook_contract::read_observer::ReadObservations>>,
@@ -179,6 +181,7 @@ pub(super) enum PendingCtx {
     /// One `Write` of a batch: if no reply ever comes, the write is reported
     /// as failed for this row so the batch counters can complete (K1).
     WriteKey(ItemKey),
+    Properties(ItemKey),
     /// `AddItems` of these rows: if the whole command fails or never answers
     /// the rows must leave the "waiting" state (K1).
     AddKeys(Vec<ItemKey>),
@@ -343,6 +346,7 @@ impl App {
             status_popup: false,
             write_batch: WriteBatch::default(),
             csv_import: None,
+            properties: Default::default(),
             add_children: Default::default(),
             next_session: Some(SessionId::FIRST),
             next_key: Some(ItemKey::FIRST),
@@ -920,6 +924,7 @@ impl App {
     /// Clear the UI state associated with a link that can no longer answer.
     /// Reconnect policy remains owned by Engine and is projected separately.
     pub(super) fn mark_link_lost(&mut self, session: SessionId, reason: Option<&str>) {
+        self.properties.clear_session(session);
         self.cancel_add_children(session);
         self.clear_pending_requests(session);
         if let Some(view) = self.sessions.iter_mut().find(|view| view.id == session) {

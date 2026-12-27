@@ -130,6 +130,7 @@ impl App {
     }
 
     pub(super) fn register_rows(&mut self, session: SessionId) {
+        self.properties.clear_session(session);
         let Some(view) = self.session(session) else {
             return;
         };

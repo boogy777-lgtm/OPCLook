@@ -209,6 +209,14 @@ pub struct DaSnapshot {
 }
 
 #[derive(Clone, Debug)]
+pub struct DaProperty {
+    pub id: u32,
+    pub description: String,
+    pub value: Result<String, BackendMsg>,
+    pub related: Result<String, BackendMsg>,
+}
+
+#[derive(Clone, Debug)]
 pub enum EventKind {
     Servers {
         host: String,
@@ -260,6 +268,10 @@ pub enum EventKind {
     },
     DaSnapshot {
         snapshot: DaSnapshot,
+    },
+    DaProperties {
+        key: ItemKey,
+        properties: Vec<DaProperty>,
     },
     Removed {
         keys: Vec<ItemKey>,

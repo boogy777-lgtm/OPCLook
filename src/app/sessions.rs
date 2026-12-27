@@ -347,6 +347,7 @@ impl App {
     /// This disconnects the server and removes the session and all its rows.
     /// It is the only destructive way to remove a container.
     pub fn remove_session(&mut self, session: SessionId) {
+        self.properties.clear_session(session);
         if !self.engine.has_request_capacity() {
             let message = tr(self.lang(), Tr::RequestIdsExhausted).to_string();
             self.status.clone_from(&message);
