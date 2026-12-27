@@ -14,6 +14,10 @@ pub(super) enum Anchor {
     Keyboard,
 }
 
+fn column_key(id: ColumnId) -> String {
+    format!("watch-column-{id:?}")
+}
+
 pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Function(10)
         && event.mods
@@ -24,6 +28,16 @@ pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     {
         if !s.modal() && !tx.key_repeat() {
             s.grid.header = Some(Anchor::Keyboard);
+            // Rune ignores Space on a menu row without a visible highlight.
+            // Ask for keyboard focus once the anchored menu has mounted.
+            let settings = &s.app.settings;
+            if let Some(first) = settings
+                .resolved_order()
+                .into_iter()
+                .find(|&id| settings.view.columns.can_toggle(id))
+            {
+                tx.focus_when_shown(column_key(first), true);
+            }
         }
         return true;
     }
@@ -71,7 +85,7 @@ pub(in crate::rune_ui) fn overlay(s: &State, cx: &Cx<State>, kit: &Kit, root: El
     for id in s.app.settings.resolved_order() {
         menu = menu.item(
             MenuItem::new(tr(lang, id.title_tr()))
-                .key(format!("watch-column-{id:?}"))
+                .key(column_key(id))
                 .help(tr(lang, id.hint_tr()))
                 .checked(columns.is_visible(id))
                 .aria_disabled(!columns.can_toggle(id))
@@ -199,11 +213,18 @@ mod tests {
             },
         });
         rt.frame(0.);
+        rt.settle_all();
+        rt.frame(0.);
         assert!(rt.state.grid.header.is_some());
+        assert_eq!(rt.presented_focus_key(), Some("watch-column-Status"));
         rt.key(KeyEvent::from(Key::Text(" ".into())));
+        rt.frame(0.);
         rt.key_up(KeyEvent::from(Key::Text(" ".into())));
         rt.frame(0.);
-        assert_eq!(rt.state.app.settings.view.columns.hidden.len(), 1);
+        assert_eq!(
+            rt.state.app.settings.view.columns.hidden,
+            [ColumnId::Status]
+        );
         assert!(rt.state.grid.header.is_some());
         rt.click("watch-configure");
         assert!(rt.state.grid.header.is_none());
