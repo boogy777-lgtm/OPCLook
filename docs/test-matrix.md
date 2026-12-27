@@ -16,6 +16,7 @@
 | Поиск OPC UA | Промежуточные ответы LDS/mDNS, отбрасывание устаревших ответов. Сервер объявляет `controller.invalid`, клиент находит его по IP и получает значение в режиме `Auto/Auto` в `u17_scan_then_auto_connect_to_plain_server_with_unresolvable_dns` | Тесты Rust и локальный сервер async-opcua |
 | OPC UA | Поиск, подключение, обзор дерева и чтение переменной с локального сервера в `desktop_ua_discovers_connects_browses_and_reads_a_live_variable`. Проверки таймаутов и восстановления | Linux и Windows |
 | OPC DA | Статусы элементов пакета, обработка callback, COM и обмен с сервером в процессе | Общие тесты и Windows |
+| U31.3 · Внешний mock DA 2 и DA 3 | QueryInterface, активация, Browse, подписка, Cache/Device, частичный отказ, свойства, пауза, новый сеанс | Windows x64, отдельный EXE, [два профиля](ronbb-da3-matrix.md#межпроцессный-тест-в-windows-x64) |
 | Реальный DA | Обнаружение, удалённая активация, качество, время и уведомления | Отдельный стенд, [инструкция](rune-rust-opc.md) |
 | CLI и MCP | Отсутствие GUI, параллельные процессы, обновление сервера, переполнение очереди, протокол MCP, изоляция ответов | Тесты opclook-cli и opclook-control с функцией server |
 | GUI и автоматизация | Выбор адаптера, смена вкладки, отмена обхода, сводка качества. Подключение с папкой и повтор без дубликатов в `automation_connect_folder_and_inspect_share_live_gui_watch` | Модель App и локальный OPC UA |
