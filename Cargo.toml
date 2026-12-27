@@ -46,12 +46,12 @@ opclook-control = { path = "crates/control", features = ["server"] }
 opclook-engine = { path = "crates/engine" }
 opclook-contract = { path = "crates/contract" }
 opclook-locale = { path = "crates/locale" }
-rune = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b", default-features = false, features = [
+rune = { git = "https://github.com/anomalyco/rune", rev = "285d8f17119505255758223823419e1d17cfd238", default-features = false, features = [
     "accessibility", "icons", "cpu-boot", "desktop-shell", "embedded-fonts", "partial-damage",
     "png", "retained-paint", "text-edit", "tt-hinting", "virtual-list", "x11",
 ] }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b", features = ["slim-web-icons"] }
-rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b", default-features = false, features = [
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "285d8f17119505255758223823419e1d17cfd238", features = ["slim-web-icons"] }
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "285d8f17119505255758223823419e1d17cfd238", default-features = false, features = [
     "table", "shell-layout", "menu", "sortable", "code-editor", "extra-widgets",
 ] }
 serde = { version = "1", features = ["derive"] }
@@ -59,7 +59,7 @@ serde_json = "1"
 thiserror = "2"
 chrono = "0.4"
 rfd = "0.15"
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b", default-features = false, features = ["net"] }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "285d8f17119505255758223823419e1d17cfd238", default-features = false, features = ["net"] }
 semver = "1"
 tempfile = "3"
 
