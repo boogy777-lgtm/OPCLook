@@ -85,6 +85,10 @@ pub(super) struct Session<'a> {
     client: DaClient<'a>,
     items: HashMap<ItemKey, Registration>,
     server_handles: HashSet<ServerItemHandle>,
+    // A group-level Add failure can leave an item on the server without a
+    // usable handle. Keep just its key until this group is destroyed. Bounded
+    // by the same per-connection key budget as the registrations.
+    uncertain_adds: HashSet<ItemKey>,
     last_client_handle: u32,
 }
 
@@ -170,6 +174,7 @@ impl<'a> Session<'a> {
                 client,
                 items: HashMap::new(),
                 server_handles: HashSet::new(),
+                uncertain_adds: HashSet::new(),
                 last_client_handle: 0,
             },
             info,
@@ -313,6 +318,10 @@ impl<'a> Session<'a> {
         let mut repeated = HashSet::new();
         for packet in items.chunks(ITEM_BATCH) {
             for item in packet {
+                if self.uncertain_adds.contains(&item.key) {
+                    results.push((item.key, Err(unknown(BackendMsg::ItemNoResult))));
+                    continue;
+                }
                 let position = results.len();
                 results.push((item.key, Err(BackendMsg::InvalidItemHandle)));
                 if self.items.contains_key(&item.key) {
@@ -376,6 +385,9 @@ impl<'a> Session<'a> {
                         Some(Ok(added)) => Ok(self.register(*key, client, added)),
                     },
                 };
+                if matches!(result, Err(BackendMsg::DaOutcomeUnknown { .. })) {
+                    self.uncertain_adds.insert(*key);
+                }
                 if let Some(sub) = &self.subscription {
                     if result.is_ok() {
                         accepted.push(client);
@@ -517,6 +529,11 @@ impl<'a> Session<'a> {
                 if let Some(item) = self.items.get(&key) {
                     handles.push(item.target.server);
                     positions.push(results.len());
+                } else if self.uncertain_adds.contains(&key) {
+                    // A removal can be queued before the GUI sees AddItems.
+                    // Absence of a confirmed handle does not imply removal.
+                    results.push((key, Err(unknown(BackendMsg::ItemNoResult))));
+                    continue;
                 }
                 results.push((key, absent.clone()));
             }

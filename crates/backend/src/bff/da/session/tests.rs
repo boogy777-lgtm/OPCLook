@@ -195,6 +195,7 @@ fn test_session<'a>(apartment: &'a ComApartment, service: &Arc<TestServer>) -> S
         client,
         items: HashMap::new(),
         server_handles: HashSet::new(),
+        uncertain_adds: HashSet::new(),
         last_client_handle: 0,
     }
 }
@@ -298,7 +299,28 @@ fn packet_failures_keep_positions_retire_aliases_and_never_retry() {
     }
     assert_eq!(session.items[&input[512].key].target.client, 512);
     assert_eq!(session.items[&input[512].key].target.server.raw(), !512u32);
+
+    // Remove queued behind Add: an explicit rejection is safe to forget.
+    // Neither an ambiguous handle nor a whole-call failure is a local row.
+    let keys = [3, 1, 512, 256].map(|i| input[i].key);
+    let removed = session.remove(&keys);
+    assert_eq!(removed.len(), keys.len());
+    for ((key, result), expected) in removed.into_iter().zip(keys) {
+        assert_eq!(key, expected);
+        if key == input[3].key || key == input[256].key {
+            assert!(matches!(result, Err(BackendMsg::DaOutcomeUnknown { .. })));
+        } else {
+            assert_eq!(result, Ok(()));
+        }
+    }
+    assert!(matches!(
+        session.add(&input[256..257]).0[0].1,
+        Err(BackendMsg::DaOutcomeUnknown { .. })
+    ));
     session.close().unwrap();
+    let state = service.0.lock().unwrap();
+    assert_eq!(state.add_sizes, [255, 256, 1]);
+    assert_eq!(state.removed, [!512u32]);
 }
 
 #[test]
