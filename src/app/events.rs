@@ -379,6 +379,19 @@ impl App {
                 return;
             }
         };
+        if let Some(id) = request_id
+            && matches!(
+                &kind,
+                EventKind::Browse { .. }
+                    | EventKind::Error {
+                        operation: Operation::Browse,
+                        ..
+                    }
+            )
+            && let Some(control) = self.control.as_mut()
+        {
+            control.observe(session, id, &kind);
+        }
         self.project_session(session);
         if matches!(
             &kind,

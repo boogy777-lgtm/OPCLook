@@ -40,8 +40,10 @@ impl Server {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        let dir =
-            std::env::temp_dir().join(format!("opclook-cli-live-{}-{port}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "opclook-engine-probe-live-{}-{port}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -105,7 +107,7 @@ impl Server {
         }
     }
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_opclook-cli"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_opclook-engine-probe"));
         command
             .env("APPDATA", self.dir.join("client"))
             .args([
@@ -308,11 +310,14 @@ fn browse_read_write_push_forced_poll_and_idle_interrupt() {
 
 #[test]
 fn credential_errors_are_redacted_and_closed_pipe_is_clean() {
-    let dir = std::env::temp_dir().join(format!("opclook-cli-redact-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "opclook-engine-probe-redact-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let user = "redaction-user-4937";
     let password = "redaction-password-5291";
-    let mut child = Command::new(env!("CARGO_BIN_EXE_opclook-cli"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_opclook-engine-probe"))
         .env("APPDATA", &dir)
         .env("CLI_TEST_USER", user)
         .env("CLI_TEST_PASSWORD", password)
@@ -346,7 +351,7 @@ fn credential_errors_are_redacted_and_closed_pipe_is_clean() {
         assert!(!text.contains(user));
         assert!(!text.contains(password));
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_opclook-cli"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_opclook-engine-probe"))
         .arg("--help")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

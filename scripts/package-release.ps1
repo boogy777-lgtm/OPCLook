@@ -36,7 +36,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Cannot resolve Cargo target directory" }
     $targetDir = ($metadata | ConvertFrom-Json).target_directory
     $output = Join-Path $targetDir "$Target\$Configuration"
-    # Build exactly the three distribution binaries together, without diagnostics.
+    # Build the connector separately so the GUI cannot unify its server features.
     # Limit static CRT linkage to the Windows release target, not host build tools.
     $flags = @('--locked', '--target', $Target)
     $crt = 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS'
@@ -50,8 +50,9 @@ try {
             [Environment]::SetEnvironmentVariable($crt, "$savedFlags -C target-feature=+crt-static".Trim())
         }
         $programs = 'opclook', 'opclook-cli', 'opclook-nethelper'
-        foreach ($program in $programs) { $flags += @('--package', $program, '--bin', $program) }
-        cargo build @flags
+        cargo build @flags --package opclook-cli --bin opclook-cli
+        if ($LASTEXITCODE -ne 0) { throw 'Thin client build failed' }
+        cargo build @flags --package opclook --bin opclook --package opclook-nethelper --bin opclook-nethelper
         if ($LASTEXITCODE -ne 0) { throw 'Windows binary build failed' }
     } finally {
         [Environment]::SetEnvironmentVariable($crt, $savedFlags)

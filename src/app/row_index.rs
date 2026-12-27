@@ -2,8 +2,8 @@
 //!
 //! UA subscriptions deliver one `Values` event per data change and a table can
 //! hold thousands of rows, so `rows.iter().find(|r| r.key == key)` per value is
-//! O(N^2) overall. The index maps `ItemKey -> position` and remembers which
-//! `(session, item_id)` pairs exist (duplicate check for `add_items`).
+//! O(N^2) overall. The index maps `ItemKey -> position` and
+//! `(session, item_id) -> first key` for idempotent batch additions.
 //!
 //! Structural changes invalidate this index explicitly.
 
@@ -13,7 +13,8 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct RowIndex {
     positions: HashMap<ItemKey, usize>,
-    items: HashMap<SessionId, HashSet<String>>,
+    // The index owns an immutable ID, so no String capacity is needed.
+    items: HashMap<SessionId, HashMap<Box<str>, ItemKey>>,
     /// `rows.len()` the index was built (or incrementally kept) for.
     built_for: Option<u64>,
 }
@@ -36,7 +37,8 @@ impl App {
                 .items
                 .entry(row.session)
                 .or_default()
-                .insert(row.item_id.clone());
+                .entry(row.item_id.as_str().into())
+                .or_insert(row.key);
         }
         index.built_for = Some(self.rows_revision);
     }
@@ -61,11 +63,12 @@ impl App {
 
     /// Whether `session` already has a row for `item_id`.
     pub(super) fn has_row_for_item(&mut self, session: SessionId, item_id: &str) -> bool {
+        self.key_for_item(session, item_id).is_some()
+    }
+
+    pub(super) fn key_for_item(&mut self, session: SessionId, item_id: &str) -> Option<ItemKey> {
         self.ensure_row_index();
-        self.row_index
-            .items
-            .get(&session)
-            .is_some_and(|ids| ids.contains(item_id))
+        self.row_index.items.get(&session)?.get(item_id).copied()
     }
 
     /// Append a row and keep the index current without a rebuild.
@@ -79,7 +82,8 @@ impl App {
                 .items
                 .entry(row.session)
                 .or_default()
-                .insert(row.item_id.clone());
+                .entry(row.item_id.as_str().into())
+                .or_insert(row.key);
         }
         self.rows.push(row);
         self.rows_revision = self.rows_revision.wrapping_add(1);

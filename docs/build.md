@@ -58,14 +58,17 @@ rustup target add i686-pc-windows-msvc
 cargo build --locked --release -p opclook-cli --target i686-pc-windows-msvc
 ```
 
-Эта конфигурация собирает только консольный клиент. Закреплённая ревизия Rune использует несовместимые типы в обработчике буфера обмена Win32.
+Эта конфигурация собирает только консольный клиент. Для его работы требуется GUI x64 под той же учётной записью. Закреплённая ревизия Rune использует несовместимые типы в обработчике буфера обмена Win32.
+
+Для автономного измерения размера собирайте `cargo build --locked --release -p opclook-cli` отдельно от GUI. В Linux для замера RSS и PSS простаивающего процесса после инициализации запустите `cargo test --locked --release -p opclook-cli --test process local_listener_ -- --nocapture` с указанием Linux-цели через CARGO_BUILD_TARGET. В этом тесте сообщения принимает локальный тестовый обработчик. Расход памяти OPC и окна в замер не входит.
 
 ## Проверки и снимки
 
 ```powershell
 cargo fmt --all -- --check
 cargo test --locked -p opclook --features ui-snapshots
-cargo test --locked -p opclook-backend -p opclook-engine -p opclook-contract -p opclook-locale -p opclook-cli
+cargo test --locked -p opclook-backend -p opclook-engine -p opclook-contract -p opclook-locale -p opclook-cli -p opclook-control --features opclook-control/server
+cargo test --locked -p opclook-cli --bin opclook-cli response_forwarding_allocations -- --ignored --test-threads=1 --nocapture
 $env:OPCLOOK_SCREENSHOTS = "$PWD/screenshots"
 cargo test --locked -p opclook --features ui-snapshots --lib render_desktop_gallery -- --ignored
 ```

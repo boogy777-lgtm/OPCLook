@@ -315,6 +315,16 @@ async fn open_bound_socket(
     })
 }
 
+// Winsock IP_UNICAST_IF uses network order. IPV6_UNICAST_IF uses host order.
+#[cfg(any(windows, test))]
+fn interface_option_bytes(remote: IpAddr, index: u32) -> [u8; 4] {
+    if remote.is_ipv4() {
+        index.to_be_bytes()
+    } else {
+        index.to_ne_bytes()
+    }
+}
+
 #[cfg(windows)]
 fn apply_interface_option(socket: &TcpSocket, remote: IpAddr, index: u32) -> io::Result<()> {
     use std::os::windows::io::AsRawSocket;
@@ -327,8 +337,7 @@ fn apply_interface_option(socket: &TcpSocket, remote: IpAddr, index: u32) -> io:
         IpAddr::V4(_) => (IPPROTO_IP.0, IP_UNICAST_IF),
         IpAddr::V6(_) => (IPPROTO_IPV6.0, IPV6_UNICAST_IF),
     };
-    // The Winsock option takes the interface index in network byte order.
-    let value = index.to_be_bytes();
+    let value = interface_option_bytes(remote, index);
     let raw = socket.as_raw_socket();
     // SAFETY: socket is live and value contains the four-byte option for this call.
     let result = unsafe { setsockopt(SOCKET(raw as usize), level, option, Some(&value)) };
@@ -351,6 +360,19 @@ fn apply_interface_option(_socket: &TcpSocket, _remote: IpAddr, _index: u32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn winsock_interface_order_depends_on_family() {
+        let index = 0x0102_0304;
+        assert_eq!(
+            interface_option_bytes("192.0.2.1".parse().unwrap(), index),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(
+            interface_option_bytes("2001:db8::1".parse().unwrap(), index),
+            index.to_ne_bytes()
+        );
+    }
 
     #[test]
     fn loopback_binding_has_no_interface_option() {

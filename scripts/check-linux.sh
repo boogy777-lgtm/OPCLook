@@ -22,5 +22,7 @@ python3 docs/testing/ua-sdk-source.py --metadata "$metadata"
 cargo check --locked --workspace --exclude opclook-nethelper --all-targets --features opclook/ui-snapshots
 cargo build --locked -p opclook-cli
 python3 scripts/check-cli-boundary.py "$target"
+cargo test --locked -p opclook-cli --bin opclook-cli response_forwarding_allocations -- --ignored --test-threads=1 --nocapture
+cargo test --locked --release -p opclook-cli --test process local_listener_ -- --nocapture
 cargo build --locked -p opclook
-cargo test --locked --workspace --exclude opclook-nethelper --features opclook/ui-snapshots
+cargo test --locked --workspace --exclude opclook-nethelper --features opclook/ui-snapshots,opclook-engine-probe/diagnostics

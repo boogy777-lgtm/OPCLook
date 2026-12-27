@@ -1,0 +1,36 @@
+[package]
+name = "opclook-engine-probe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+
+publish = false
+autobins = false
+autotests = false
+
+# The old direct Engine driver remains solely for SDK regression tests.
+[features]
+diagnostics = []
+
+[[bin]]
+name = "opclook-engine-probe"
+path = "src/main.rs"
+required-features = ["diagnostics"]
+
+[[test]]
+name = "live"
+path = "tests/live.rs"
+required-features = ["diagnostics"]
+
+[dependencies]
+opclook-engine = { path = "../engine" }
+opclook-contract = { path = "../contract" }
+opclook-locale = { path = "../locale" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "signal"] }
+
+[dev-dependencies]
+opclook-engine = { path = "../engine", features = ["test-support"] }
+async-opcua = { version = "0.19", features = ["server"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }

@@ -12,8 +12,10 @@ LAYERS = {
     "opclook-backend": {"opclook-contract"},
     "opclook-engine": {"opclook-contract", "opclook-backend"},
     "opclook-locale": {"opclook-contract"},
-    "opclook-cli": {"opclook-contract", "opclook-engine", "opclook-locale"},
-    "opclook": {"opclook-contract", "opclook-engine", "opclook-locale"},
+    "opclook-control": set(),
+    "opclook-cli": {"opclook-control"},
+    "opclook-engine-probe": {"opclook-contract", "opclook-engine", "opclook-locale"},
+    "opclook": {"opclook-control", "opclook-contract", "opclook-engine", "opclook-locale"},
 }
 
 
@@ -32,8 +34,10 @@ def check_cli(target):
     # Include each Rune subcrate, even when it bypasses the GUI facade.
     forbidden = {name for name in names if name.startswith("rune-")}
     forbidden |= names.intersection({"rune", "rfd", "winit", "egui", "eframe", "egui_extras", "egui-winit"})
+    forbidden |= {n for n in names if n.startswith(("async-opcua", "opcua", "opc_da_", "tokio", "rustls", "openssl", "opclook-"))
+                  and n not in {"opclook-cli", "opclook-control"}}
     if forbidden:
-        raise SystemExit("CLI has forbidden graphics dependencies: " + ", ".join(sorted(forbidden)))
+        raise SystemExit("CLI has forbidden runtime dependencies: " + ", ".join(sorted(forbidden)))
 
 
 def check_layers():

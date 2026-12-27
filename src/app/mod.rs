@@ -22,6 +22,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 pub mod actions;
+mod automation;
 mod dialogs;
 mod events;
 mod present;
@@ -58,6 +59,7 @@ pub use view::{CHANGE_FLASH, MAX_FIELD_LINES, TableLine, is_numeric_value};
 use self::present::{is_loopback_host, operation_label};
 
 pub struct App {
+    control: Option<Box<automation::Control>>,
     engine: Engine<PendingCtx>,
     read_observations:
         std::sync::Arc<std::sync::Mutex<opclook_contract::read_observer::ReadObservations>>,
@@ -309,6 +311,7 @@ impl App {
                 .record(session, epoch, terminal);
         })));
         let mut app = Self {
+            control: None,
             engine,
             read_observations,
             settings,
@@ -455,7 +458,7 @@ impl App {
     }
 
     /// Explicit «Обновить»: fully replace the cache with the current Windows
-    /// inventory. This is the only caller of `GetAdaptersAddresses`.
+    /// inventory. Automation reads the same inventory on an IPC worker.
     pub fn refresh_network(&mut self) {
         let lang = self.lang();
         self.journal.info_l(Tr::NetworkRefreshStart, &[]);
@@ -474,6 +477,13 @@ impl App {
     /// Apply a freshly read inventory. Public so integration tests can exercise
     /// the same replacement path without touching the real Windows API.
     pub fn apply_network_inventory(&mut self, inventory: Vec<AdapterInfo>) {
+        self.replace_inventory(inventory);
+        let _ = self.sync_network_from_settings();
+        self.persist_settings();
+        self.dialogs.connect.error = None;
+    }
+
+    fn replace_inventory(&mut self, inventory: Vec<AdapterInfo>) {
         self.journal
             .info_l(Tr::NetworkRefreshInventory, &[&inventory.len()]);
         for adapter in &inventory {
@@ -494,11 +504,8 @@ impl App {
         self.network
             .set_adapters(cached.iter().map(CachedAdapter::to_info).collect());
         self.settings.network.cached_adapters = CachedAdapters::from_vec(cached);
-        let _ = self.sync_network_from_settings();
-        self.persist_settings();
         self.journal
             .info_l(Tr::NetworkRefreshDone, &[&self.network.adapters.len()]);
-        self.dialogs.connect.error = None;
     }
 
     fn journal_network_adapter(&mut self, adapter: &AdapterInfo) {
@@ -701,6 +708,7 @@ impl App {
         self.engine
             .set_auto_reconnect(self.settings.view.options.auto_reconnect);
         let mut changed = self.poll_events();
+        changed |= self.poll_control();
         if self.dialogs.about.updates.poll() {
             if let crate::updates::Status::Failed(error) = self.dialogs.about.updates.status {
                 self.journal.error(error.message(self.lang()));
@@ -1417,6 +1425,7 @@ impl App {
     /// localized diagnostics so the host can display failures on its own surface.
     #[must_use]
     pub fn shutdown(&mut self) -> Vec<String> {
+        self.control = None;
         self.dialogs.about.updates.shutdown();
         let save_error = self.save_settings();
         let sessions: Vec<(SessionId, Protocol)> = self

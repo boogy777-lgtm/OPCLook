@@ -95,7 +95,16 @@ pub fn run() {
         min_size: Some(MIN_WINDOW),
         poll: Some(poll),
         on_key: Some(actions::on_key),
-        ..AppSpec::new(TITLE, WINDOW, || State::new(App::new()), view)
+        ..AppSpec::new(
+            TITLE,
+            WINDOW,
+            || {
+                let mut app = App::new();
+                app.start_control();
+                State::new(app)
+            },
+            view,
+        )
     })
     .maximized(true)
     .on_close(shutdown)

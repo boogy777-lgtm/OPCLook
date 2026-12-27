@@ -319,6 +319,8 @@ fn render_desktop_gallery() {
         let mut rt = desktop(app, (width as f32, height as f32));
         if file == "OPCLook-Discovery.png" {
             rt.click("ua-found-trigger");
+        } else if file == "OPCLook-MCP.png" {
+            rt.click("tab-Journal");
         }
         for _ in 0..30 {
             rt.frame(1. / 60.);
@@ -449,6 +451,21 @@ fn render_desktop_gallery() {
         app.select_only(1);
         app
     };
+    {
+        let mut app = demo(Theme::Dark);
+        app.settings.view.options.show_log = true;
+        app.journal.info_l(
+            Tr::ControlRequest,
+            &[&1, &"MCP", &"ses_demo", &"inspect 1 --issues --limit 3"],
+        );
+        app.journal.info_l(Tr::ControlDone, &[&1]);
+        app.journal.info_l(
+            Tr::ControlRequest,
+            &[&2, &"CLI", &"-", &"watch 1 ns=2;s=PT101 --limit 1"],
+        );
+        app.journal.info_l(Tr::ControlDone, &[&2]);
+        render(app, "OPCLook-MCP.png");
+    }
     for (name, theme) in [
         ("OPCLook-About.png", Theme::Light),
         ("OPCLook-Update.png", Theme::Dark),
