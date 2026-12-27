@@ -101,6 +101,9 @@ fn station(lang: Lang, theme: Theme) -> App {
         );
         app.seed_row(SID, &item, tag, Value::F64(value));
         let row = app.rows_mut_for_test().last_mut().unwrap();
+        row.da_access_rights = Some(1);
+        row.canonical_vt = Some(crate::bff::model::VarType::R8);
+        row.paused = tag == "FT101";
         row.data_type = Some("VT_R8".into());
         row.quality = RowQuality::Server(Quality::from_da(code));
         row.timestamp = Some(chrono::Utc::now());
