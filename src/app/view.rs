@@ -311,6 +311,14 @@ pub fn is_numeric_value(value: &Value) -> bool {
 pub const MAX_FIELD_LINES: usize = 10_000;
 
 impl App {
+    /// Identifies the current row-key projection, including same-length
+    /// replacements. Materialize before the UI reads the revision: a filter
+    /// can change the visible set without touching the physical rows.
+    pub(crate) fn table_keys_revision(&self) -> u64 {
+        self.table_lines(&self.visible_row_positions());
+        self.table_keys_revision.get()
+    }
+
     /// The table's lines for the visible rows, with the expanded values
     /// unfolded under their rows.
     pub fn table_lines(&self, visible: &std::rc::Rc<Vec<usize>>) -> std::rc::Rc<Vec<TableLine>> {
@@ -334,6 +342,8 @@ impl App {
             }
         }
         let lines = std::rc::Rc::new(lines);
+        self.table_keys_revision
+            .set(self.table_keys_revision.get().wrapping_add(1));
         *self.table_cache.borrow_mut() =
             Some((visible.clone(), self.detail_revision, lines.clone()));
         lines
@@ -447,6 +457,26 @@ mod filter_tests {
     use std::rc::Rc;
 
     #[test]
+    fn stable_table_keys_survive_redraw_but_not_same_length_replacements() {
+        let mut app = App::new_test();
+        let a = SessionId::FIRST;
+        let b = SessionId::new(2).unwrap();
+        app.seed_session(a, EndpointSpec::da("", "First"));
+        app.seed_row(a, "Tag", "Tag", Value::I64(1));
+        app.seed_session(b, EndpointSpec::da("", "Second"));
+        let key = app.seed_row(b, "Tag", "Tag", Value::Array(vec![Value::I64(2)]));
+        let initial = app.table_keys_revision();
+        assert_eq!(initial, app.table_keys_revision());
+        app.toggle_value(key, vec![]);
+        assert_ne!(initial, app.table_keys_revision());
+        app.toggle_value(key, vec![]);
+        let collapsed = app.table_keys_revision();
+        app.active_session = Some(a);
+        assert_ne!(collapsed, app.table_keys_revision());
+        assert_eq!(app.visible_row_count(), 1);
+    }
+
+    #[test]
     fn quality_changes_move_rows_without_retargeting_a_group() {
         let sid = SessionId::FIRST;
         let mut app = App::new_test();
@@ -475,6 +505,7 @@ mod filter_tests {
         update(&mut app, a, 0xAB23);
         update(&mut app, b, 0x40);
         update(&mut app, c, 0x18);
+        let mut revision = app.table_keys_revision();
         for (filter, key) in [
             (WatchFilter::Waiting, a),
             (WatchFilter::Uncertain, b),
@@ -482,6 +513,8 @@ mod filter_tests {
         ] {
             app.set_watch_filter(filter);
             assert_eq!(app.visible_row_count(), 1);
+            assert_ne!(revision, app.table_keys_revision());
+            revision = app.table_keys_revision();
             assert_eq!(app.row_key(0), Some(key));
         }
         app.set_watch_filter(WatchFilter::Issues);

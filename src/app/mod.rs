@@ -75,6 +75,7 @@ pub struct App {
     rows_revision: u64,
     table_cache:
         std::cell::RefCell<Option<(std::rc::Rc<Vec<usize>>, u64, std::rc::Rc<Vec<TableLine>>)>>,
+    table_keys_revision: std::cell::Cell<u64>,
     detail_revision: u64,
     visible_cache: std::cell::RefCell<Option<(u64, Option<SessionId>, std::rc::Rc<Vec<usize>>)>>,
     pub journal: Journal,
@@ -334,6 +335,7 @@ impl App {
             rows: Vec::new(),
             rows_revision: 0,
             table_cache: std::cell::RefCell::new(None),
+            table_keys_revision: std::cell::Cell::new(0),
             detail_revision: 0,
             visible_cache: std::cell::RefCell::new(None),
             journal: Journal::default(),

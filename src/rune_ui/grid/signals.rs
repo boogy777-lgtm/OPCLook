@@ -333,6 +333,7 @@ pub(super) fn view(s: &State, kit: &Kit) -> El {
         |s| lines(s).len(),
         row_id,
     )
+    .version(s.app.table_keys_revision())
     .name(tr(lang, Tr::MenuSignals))
     .scroll_wide(true)
     .frozen_columns(usize::from(s.app.settings.view.columns.name_pinned))
