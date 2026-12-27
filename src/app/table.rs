@@ -582,11 +582,8 @@ impl App {
 
     /// Key of the row at `index` in the table's visible list (V1).
     pub fn row_key(&self, index: usize) -> Option<ItemKey> {
-        self.rows
-            .iter()
-            .filter(|row| self.row_shown(row))
-            .nth(index)
-            .map(|row| row.key)
+        let position = *self.visible_row_positions().get(index)?;
+        self.rows.get(position).map(|row| row.key)
     }
 
     pub fn select_only(&mut self, index: usize) {
@@ -675,18 +672,18 @@ impl App {
     /// focus stays on a row), so Delete / Enter / Ctrl+C act right away.
     pub fn select_all_rows(&mut self) {
         self.table_additive_base = None;
-        let keys: HashSet<ItemKey> = self
-            .rows
-            .iter()
-            .filter(|row| self.row_shown(row))
-            .map(|row| row.key)
-            .collect();
-        if keys.is_empty() {
-            self.selected_rows.clear();
+        let visible = self.visible_row_positions();
+        self.selected_rows.clear();
+        if visible.is_empty() {
             return;
         }
-        let count = keys.len();
-        self.selected_rows = keys;
+        let count = visible.len();
+        self.selected_rows.reserve(count);
+        self.selected_rows.extend(
+            visible
+                .iter()
+                .filter_map(|&pos| self.rows.get(pos).map(|row| row.key)),
+        );
         self.table_focus = Some(self.table_focus.unwrap_or(0).min(count - 1));
         self.table_focus_key = self.table_focus.and_then(|index| self.row_key(index));
         if self.table_anchor.is_none() {
@@ -706,15 +703,23 @@ impl App {
         if self.selected_rows.is_empty() {
             return None;
         }
-        let mut lines = Vec::new();
-        for row in self
-            .rows
-            .iter()
-            .filter(|r| self.selected_rows.contains(&r.key))
-        {
-            lines.push(format!("{}\t{}", row.display_name, row.value));
+        use std::fmt::Write as _;
+        let mut output = String::new();
+        let mut copied = 0usize;
+        for &position in self.visible_row_positions().iter() {
+            let row = self.rows.get(position)?;
+            if self.selected_rows.contains(&row.key) {
+                if copied > 0 {
+                    output.push('\n');
+                }
+                write!(&mut output, "{}\t{}", row.display_name, row.value).ok()?;
+                copied += 1;
+                if copied == self.selected_rows.len() {
+                    return Some(output);
+                }
+            }
         }
-        Some(lines.join("\n"))
+        None
     }
 }
 

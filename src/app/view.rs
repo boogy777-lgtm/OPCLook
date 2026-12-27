@@ -92,6 +92,13 @@ impl App {
         visible
     }
 
+    /// The projection is ordered by physical position, even when a filter
+    /// leaves gaps. Reuse the item index instead of scanning Watch on each key.
+    pub(crate) fn visible_row_index(&mut self, key: ItemKey) -> Option<usize> {
+        let position = self.row_position(key)?;
+        self.visible_row_positions().binary_search(&position).ok()
+    }
+
     /// Number of rows the table shows.
     pub fn visible_row_count(&self) -> usize {
         self.visible_row_positions().len()
@@ -484,11 +491,20 @@ mod filter_tests {
         update(&mut app, b, 0x44);
         assert!(Rc::ptr_eq(&before, &app.visible_row_positions()));
         update(&mut app, b, 0xc0);
+        // Even before the next Rune sync, a partially hidden selection cannot
+        // be copied as a different group.
+        assert_eq!(app.copy_selected_rows(), None);
+        assert_eq!(app.visible_row_index(a), Some(0));
+        assert_eq!(app.visible_row_index(b), None);
+        assert_eq!(app.visible_row_index(c), Some(1));
+        assert_eq!(app.row_key(1), Some(c));
+        assert_eq!(app.row_key(2), None);
         app.sync_table_view();
         assert_eq!(app.visible_row_count(), 2);
         assert!(app.selected_rows.is_empty());
         app.select_all_rows();
         assert_eq!(app.selected_rows, [a, c].into());
+        assert_eq!(app.copy_selected_rows().as_deref(), Some("A\t13\nC\t13"));
         app.set_watch_filter(WatchFilter::All);
         assert_eq!(app.selected_rows, [a, c].into());
         app.rows_mut_for_test()[0].quality = RowQuality::Error("local".into());

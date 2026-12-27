@@ -70,17 +70,11 @@ fn nesting(s: &State, i: usize) -> TableRowNesting {
     }
 }
 
-fn visible_index(app: &App, key: ItemKey) -> Option<usize> {
-    app.visible_row_positions()
-        .iter()
-        .position(|&i| app.rows().get(i).is_some_and(|r| r.key == key))
-}
-
 fn toggle(s: &mut State, id: &str, open: bool) {
     let Some((key, path)) = decode(id) else {
         return;
     };
-    let Some(index) = visible_index(&s.app, key) else {
+    let Some(index) = s.app.visible_row_index(key) else {
         return;
     };
     let current = if path.is_empty() {
@@ -116,7 +110,7 @@ fn open(s: &mut State, id: &str) {
     let Some(key) = id.parse().ok().and_then(ItemKey::new) else {
         return;
     };
-    if visible_index(&s.app, key).is_some() {
+    if s.app.visible_row_index(key).is_some() {
         s.app.open_write_dialog(vec![key]);
     }
 }
@@ -153,7 +147,7 @@ pub(super) fn sync_selection(s: &mut State) {
 
 fn select(s: &mut State, id: &str) {
     let Some((key, _)) = decode(id) else { return };
-    let Some(i) = visible_index(&s.app, key) else {
+    let Some(i) = s.app.visible_row_index(key) else {
         return;
     };
     s.app.focus_row_only(i);
@@ -365,7 +359,7 @@ pub(super) fn view(s: &State, kit: &Kit) -> El {
             if s.modal()
                 || s.grid.generation != generation
                 || s.app.active_session != Some(session)
-                || visible_index(&s.app, key).is_none()
+                || s.app.visible_row_index(key).is_none()
             {
                 return;
             }
