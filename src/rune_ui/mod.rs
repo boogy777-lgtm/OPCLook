@@ -3,6 +3,7 @@
 
 mod actions;
 mod dialogs;
+mod filters;
 mod grid;
 mod inspector;
 mod panels;
@@ -37,6 +38,7 @@ struct State {
     inspector: Option<inspector::Inspector>,
     dialogs: dialogs::DialogState,
     panels: panels::PanelState,
+    filters: filters::Filters,
     sidebar: Option<f32>,
     workspace: Option<f32>,
 }
@@ -50,6 +52,7 @@ impl State {
             inspector: None,
             dialogs: Default::default(),
             panels: Default::default(),
+            filters: Default::default(),
             sidebar: None,
             workspace: None,
         };
@@ -226,6 +229,9 @@ fn section(s: &State, k: &Kit, title: Tr, controls: &[Action], body: El) -> El {
                 .shrink(),
         )
         .child(el().grow(1.0));
+    if title == Tr::MenuSignals {
+        header = header.child(filters::quality(s, false).build_trigger(k));
+    }
     for action in controls {
         if action.visible(s) {
             header = header.child(action.button(s, k, false));
@@ -369,5 +375,5 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(overlay) = dialogs::view(s, cx, k).or_else(|| panels::modal(s, cx, k)) {
         root = root.child(overlay);
     }
-    grid::context::overlay(s, k, root)
+    grid::context::overlay(s, k, filters::overlay(s, k, root))
 }

@@ -264,3 +264,56 @@ fn an_agent_refresh_never_picks_a_replacement_ip_for_the_operator() {
     assert_eq!(app.settings.selected_local_ip(), Some(original));
     assert!(app.network.lease.is_none());
 }
+
+#[test]
+fn log_filter_pairs_each_open_code_request_and_result_without_matching_text() {
+    use crate::journal::{JournalMessage, LogSource};
+    let (mut app, tx) = desktop();
+    let mut replies = Vec::new();
+    for (client, source) in [
+        ("ses_a", Source::Mcp),
+        ("ses_b", Source::Mcp),
+        ("ses_a", Source::Cli),
+    ] {
+        let (reply, rx) = mpsc::sync_channel(1);
+        tx.try_send(Incoming {
+            request: Request {
+                v: VERSION,
+                source,
+                client: Some(client.into()),
+                timeout_ms: 5000,
+                op: Operation::Sessions,
+            },
+            inventory: Ok(vec![]),
+            deadline: deadline(),
+            reply,
+        })
+        .unwrap();
+        replies.push(rx);
+    }
+    app.journal.filter(LogSource::Mcp, "ses_b", "");
+    app.journal.info("Request #2 · MCP · ses_b");
+    app.poll_control();
+    assert!(replies.iter().all(|rx| rx.try_recv().unwrap().is_ok()));
+    assert_eq!(app.journal.visible_len(), 2);
+    for i in [0, 1] {
+        let entry = app.journal.visible(i).unwrap();
+        let JournalMessage::Control { request, .. } = &entry.message else {
+            panic!()
+        };
+        assert_eq!(request.id, 2);
+        for lang in Lang::ALL {
+            assert!(entry.render(lang).contains('2'));
+        }
+    }
+    app.journal.filter(LogSource::Cli, "ses_a", "");
+    assert_eq!(app.journal.visible_len(), 2);
+    app.journal.filter(LogSource::Control, "", "2");
+    assert_eq!(app.journal.visible_len(), 2);
+    app.journal.filter(LogSource::Control, "", "");
+    assert_eq!(app.journal.visible_len(), 6);
+    app.journal.filter(LogSource::All, "", "invalid");
+    assert_eq!(app.journal.visible_len(), 0);
+    app.journal.filter(LogSource::All, "", "");
+    assert_eq!(app.journal.visible_len(), app.journal.entries().len());
+}

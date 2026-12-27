@@ -10,13 +10,66 @@
 
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WatchFilter {
+    All,
+    Issues,
+    Waiting,
+    Bad,
+    Uncertain,
+    LocalError,
+    NoData,
+}
+
+impl WatchFilter {
+    pub(super) fn matches(self, row: &Row, protocol: Protocol) -> bool {
+        let class = match &row.quality {
+            RowQuality::Error(_) => Self::LocalError,
+            _ if row.pending => Self::Waiting,
+            RowQuality::Waiting(_) => Self::Waiting,
+            RowQuality::NoData(_) => Self::NoData,
+            RowQuality::Server(q) if q.waiting_for_initial_data(protocol) => Self::Waiting,
+            RowQuality::Server(q) => match q.kind {
+                QualityKind::Good => return self == Self::All,
+                QualityKind::Uncertain => Self::Uncertain,
+                QualityKind::Bad => Self::Bad,
+            },
+        };
+        matches!(self, Self::All | Self::Issues) || self == class
+    }
+}
+
 impl App {
-    /// Whether the table shows `row` (it belongs to the active session).
-    pub fn row_shown(&self, row: &Row) -> bool {
-        match self.active_session {
-            Some(session) => row.session == session,
-            None => true,
+    pub fn watch_filter(&self) -> WatchFilter {
+        self.watch_filter
+    }
+
+    pub fn set_watch_filter(&mut self, filter: WatchFilter) {
+        if self.watch_filter != filter {
+            self.watch_filter = filter;
+            self.filter_dirty = true;
+            *self.visible_cache.get_mut() = None;
+            self.sync_table_view();
         }
+    }
+
+    /// Keep the structural row index and the table projection independent.
+    pub(super) fn quality_changed(&mut self, session: SessionId) {
+        if self.watch_filter != WatchFilter::All
+            && self.active_session.is_none_or(|id| id == session)
+        {
+            self.filter_dirty = true;
+            *self.visible_cache.get_mut() = None;
+        }
+    }
+
+    pub fn row_shown(&self, row: &Row) -> bool {
+        self.active_session
+            .is_none_or(|session| row.session == session)
+            && (self.watch_filter == WatchFilter::All
+                || self
+                    .session_protocol(row.session)
+                    .is_some_and(|protocol| self.watch_filter.matches(row, protocol)))
     }
 
     /// Positions in `rows` of the rows the table shows, in table order.
@@ -44,24 +97,60 @@ impl App {
         self.visible_row_positions().len()
     }
 
-    /// Drop selection and focus that belong to another tab. Called every frame
-    /// before the table and the shortcuts see the state; work is done only
-    /// when the active tab changed.
+    /// Reconcile against stable keys after a tab switch or a change to the
+    /// filtered projection. A partial selection is retired as a group rather
+    /// than silently turning a multi-tag command into a different operation.
     pub fn sync_table_view(&mut self) {
-        if self.table_view_session == self.active_session {
+        let switched = self.table_view_session != self.active_session;
+        if !switched && !self.filter_dirty {
             return;
         }
+        self.filter_dirty = false;
         self.table_view_session = self.active_session;
         self.table_additive_base = None;
-        let shown: HashSet<ItemKey> = self
-            .rows
-            .iter()
-            .filter(|row| self.row_shown(row))
-            .map(|row| row.key)
-            .collect();
-        self.selected_rows.retain(|key| shown.contains(key));
-        self.table_focus = None;
-        self.table_anchor = None;
+        if switched {
+            self.table_focus = None;
+            self.table_anchor = None;
+            self.table_focus_key = None;
+            self.table_anchor_key = None;
+        }
+        if self.selected_rows.is_empty()
+            && self.table_focus.is_none()
+            && self.table_anchor.is_none()
+        {
+            return;
+        }
+        let visible = self.visible_row_positions();
+        let mut count = 0;
+        let mut focus = None;
+        let mut anchor = None;
+        for (index, &pos) in visible.iter().enumerate() {
+            let Some(row) = self.rows.get(pos) else {
+                continue;
+            };
+            if self.selected_rows.contains(&row.key) {
+                count += 1;
+            }
+            if self.table_focus.is_some() && self.table_focus_key == Some(row.key) {
+                focus = Some(index);
+            }
+            if self.table_anchor.is_some() && self.table_anchor_key == Some(row.key) {
+                anchor = Some(index);
+            }
+        }
+        if count != self.selected_rows.len() {
+            self.selected_rows.clear();
+            focus = None;
+            anchor = None;
+        }
+        self.table_focus = focus;
+        self.table_anchor = anchor;
+        if focus.is_none() {
+            self.table_focus_key = None;
+        }
+        if anchor.is_none() {
+            self.table_anchor_key = None;
+        }
     }
 
     /// Switch to the next (`forward`) or previous visible session tab.
@@ -341,5 +430,73 @@ impl App {
         };
         self.detail_revision = self.detail_revision.wrapping_add(1);
         self.expanded_values.retain(|(k, _)| *k != key);
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod filter_tests {
+    use super::*;
+    use crate::bff::model::{DataValue, EventKind};
+    use std::rc::Rc;
+
+    #[test]
+    fn quality_changes_move_rows_without_retargeting_a_group() {
+        let sid = SessionId::FIRST;
+        let mut app = App::new_test();
+        app.seed_session(sid, EndpointSpec::da("", "Quality.Test"));
+        let a = app.seed_row(sid, "A", "A", Value::I64(10));
+        let b = app.seed_row(sid, "B", "B", Value::I64(11));
+        let c = app.seed_row(sid, "C", "C", Value::I64(12));
+        app.sync_table_view();
+        let update = |app: &mut App, key, code| {
+            app.on_event_for_test_at(
+                sid,
+                EventKind::Values {
+                    values: vec![(
+                        key,
+                        DataValue {
+                            value: Value::I64(13),
+                            quality: Quality::from_da(code),
+                            timestamp: None,
+                            times: Default::default(),
+                            reason: None,
+                        },
+                    )],
+                },
+            )
+        };
+        update(&mut app, a, 0xAB23);
+        update(&mut app, b, 0x40);
+        update(&mut app, c, 0x18);
+        for (filter, key) in [
+            (WatchFilter::Waiting, a),
+            (WatchFilter::Uncertain, b),
+            (WatchFilter::Bad, c),
+        ] {
+            app.set_watch_filter(filter);
+            assert_eq!(app.visible_row_count(), 1);
+            assert_eq!(app.row_key(0), Some(key));
+        }
+        app.set_watch_filter(WatchFilter::Issues);
+        app.select_all_rows();
+        assert_eq!(app.selected_rows.len(), 3);
+        let before = app.visible_row_positions();
+        update(&mut app, b, 0x44);
+        assert!(Rc::ptr_eq(&before, &app.visible_row_positions()));
+        update(&mut app, b, 0xc0);
+        app.sync_table_view();
+        assert_eq!(app.visible_row_count(), 2);
+        assert!(app.selected_rows.is_empty());
+        app.select_all_rows();
+        assert_eq!(app.selected_rows, [a, c].into());
+        app.set_watch_filter(WatchFilter::All);
+        assert_eq!(app.selected_rows, [a, c].into());
+        app.rows_mut_for_test()[0].quality = RowQuality::Error("local".into());
+        app.rows_mut_for_test()[1].quality = RowQuality::NoData("none".into());
+        app.set_watch_filter(WatchFilter::NoData);
+        assert_eq!(app.row_key(0), Some(b));
+        app.set_watch_filter(WatchFilter::LocalError);
+        assert_eq!(app.row_key(0), Some(a));
+        assert_eq!(app.rows().len(), 3);
     }
 }

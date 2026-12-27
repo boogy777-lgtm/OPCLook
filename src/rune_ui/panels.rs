@@ -57,7 +57,8 @@ pub(super) fn sync(s: &mut State) -> bool {
 }
 
 pub(super) fn editing(s: &State) -> bool {
-    (active_tab(&s.app) == Some(BottomTab::Script) && s.panels.script.focused)
+    s.filters.editing()
+        || (active_tab(&s.app) == Some(BottomTab::Script) && s.panels.script.focused)
         || (s.app.dialogs.palette.open && (s.panels.query.focused || s.panels.node.focused))
 }
 
@@ -122,7 +123,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit) -> Option<El> {
                 (Tr::SaveJournal, |s| files::save_journal(&mut s.app)),
                 (Tr::LoadJournal, |s| files::load_journal(&mut s.app)),
             ],
-            text(fmt(lang, Tr::EntriesCount, &[&app.journal.entries().len()])),
+            text(fmt(lang, Tr::EntriesCount, &[&app.journal.visible_len()])),
         ),
         BottomTab::Script => (
             &[
@@ -153,7 +154,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit) -> Option<El> {
         );
     }
     let body = match selected {
-        BottomTab::Journal => journal(app, k),
+        BottomTab::Journal => col()
+            .w_full()
+            .gap(ITEM_SPACING.1)
+            .child(super::filters::journal(s, k))
+            .child(journal(app, k).grow(1.0).shrink().min_h(0.0)),
         BottomTab::Script => TextArea::new(&s.panels.script)
             .label(tr(lang, Tr::ScriptTab))
             .width(None)
@@ -192,11 +197,11 @@ fn journal(app: &App, k: &Kit) -> El {
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows::<State>(
-            app.journal.entries().len(),
+            app.journal.visible_len(),
             TABLE_ROW_HEIGHT,
             |_, index| index.to_string().into(),
             move |s, index| {
-                let Some(entry) = s.app.journal.entries().get(index) else {
+                let Some(entry) = s.app.journal.visible(index) else {
                     return el();
                 };
                 let color = match entry.level {

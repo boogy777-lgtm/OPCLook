@@ -240,6 +240,7 @@ impl App {
                         row.quality = RowQuality::Error(detail.clone());
                         row.pending = false;
                         row.invalidate_display();
+                        self.quality_changed(session);
                     }
                 }
                 if failed {
@@ -413,6 +414,15 @@ impl App {
             && let Some(control) = self.control.as_mut()
         {
             control.observe(session, id, &kind);
+        }
+        if matches!(
+            &kind,
+            EventKind::AddItems { .. }
+                | EventKind::UaRecovery { .. }
+                | EventKind::Error { .. }
+                | EventKind::Connected { .. }
+        ) {
+            self.quality_changed(session);
         }
         self.project_session(session);
         if matches!(
@@ -900,6 +910,10 @@ impl App {
             }
             EventKind::Values { values } => {
                 let protocol = self.session_protocol(session);
+                let filter = self.watch_filter;
+                let filtering = filter != WatchFilter::All
+                    && self.active_session.is_none_or(|id| id == session);
+                let mut changed = false;
                 for (key, value) in values {
                     if self
                         .engine
@@ -954,11 +968,20 @@ impl App {
                             // interface language.
                             quality.text = reason.into();
                         }
+                        // Most updates change only the value. Reuse virtual rows
+                        // unless an item crosses the active filter boundary.
+                        let check = filtering && !changed;
+                        let protocol = protocol.unwrap_or(Protocol::OpcUa);
+                        let before = check && filter.matches(row, protocol);
                         row.quality = RowQuality::Server(quality);
                         row.timestamp = value.timestamp;
                         row.times = value.times;
                         row.pending = false;
+                        changed |= check && before != filter.matches(row, protocol);
                     }
+                }
+                if changed {
+                    self.quality_changed(session);
                 }
                 if !self.rows.is_empty() {
                     self.last_update = Some(Utc::now());

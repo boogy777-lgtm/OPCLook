@@ -74,7 +74,9 @@ pub(super) fn table(s: &State, _cx: &mut Cx<State>, kit: &Kit) -> El {
         hint(
             s,
             kit,
-            if s.app.active_session.is_some() {
+            if s.app.watch_filter() != crate::app::WatchFilter::All {
+                Tr::FilterEmpty
+            } else if s.app.active_session.is_some() {
                 Tr::TableEmptyDragHint
             } else {
                 Tr::TableEmptyHelp

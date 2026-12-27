@@ -55,7 +55,7 @@ pub use state::{
     write_type_choices,
 };
 pub use value_time::{TimeOrder, TimeSelection};
-pub use view::{CHANGE_FLASH, MAX_FIELD_LINES, TableLine, is_numeric_value};
+pub use view::{CHANGE_FLASH, MAX_FIELD_LINES, TableLine, WatchFilter, is_numeric_value};
 
 use self::present::{is_loopback_host, operation_label};
 
@@ -96,6 +96,8 @@ pub struct App {
     /// Session whose rows the table showed last frame (V1); a change drops
     /// the selection so it never spans tabs.
     table_view_session: Option<SessionId>,
+    watch_filter: WatchFilter,
+    filter_dirty: bool,
     /// Structured / array values expanded in the table (V3): the row and the
     /// path of field indices from the row value down to the expanded node.
     expanded_values: HashSet<(ItemKey, Vec<u32>)>,
@@ -234,6 +236,7 @@ impl App {
     }
 
     fn rows_changed(&mut self) {
+        self.filter_dirty |= self.watch_filter != WatchFilter::All;
         self.table_additive_base = None;
         self.rows_revision = self.rows_revision.wrapping_add(1);
         self.detail_revision = self.detail_revision.wrapping_add(1);
@@ -340,6 +343,8 @@ impl App {
             tree_focus: None,
             tree_focused: false,
             table_view_session: None,
+            watch_filter: WatchFilter::All,
+            filter_dirty: false,
             expanded_values: HashSet::new(),
             last_update: None,
             bottom_tab: BottomTab::Journal,
@@ -949,6 +954,7 @@ impl App {
     /// quality with the localized stale text. Used whenever the link is lost
     /// (`Disconnected`, a manual disconnect, a failed connectivity test).
     pub(super) fn mark_session_rows_stale(&mut self, session: SessionId) {
+        self.quality_changed(session);
         let text = tr(self.lang(), Tr::StaleData).to_string();
         for row in self.rows.iter_mut().filter(|r| r.session == session) {
             row.quality = RowQuality::Error(text.clone());

@@ -9,9 +9,13 @@ mod watch;
 use super::{App, SessionState};
 use crate::bff::model::{EventKind, NodeKind, Protocol, RequestId, SessionId};
 use crate::i18n::Tr;
+use crate::journal::{ControlEvent, ControlRequest};
 use host::Incoming;
-use opclook_control::{DEFAULT_LIMIT, Operation, Source, transport};
+#[cfg(all(test, feature = "test-support"))]
+use opclook_control::Source;
+use opclook_control::{DEFAULT_LIMIT, Operation, transport};
 use serde_json::{Value, json};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::time::Instant;
 use watch::Watch;
@@ -29,7 +33,7 @@ pub(super) struct Control {
 }
 
 struct Job {
-    id: u64,
+    trace: Rc<ControlRequest>,
     deadline: Instant,
     reply: SyncSender<Outcome>,
     session: SessionId,
@@ -99,7 +103,7 @@ impl Control {
         while let Some(job) = self.jobs.get_mut(i) {
             if let Some(result) = job.poll(app) {
                 let completed = self.jobs.swap_remove(i);
-                finish(app, completed.id, completed.reply, result);
+                finish(app, completed.trace, completed.reply, result);
                 changed = true;
             } else {
                 i += 1;
@@ -124,14 +128,14 @@ impl Control {
         } = incoming;
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
-        let source = match request.source {
-            Source::Cli => "CLI",
-            Source::Mcp => "MCP",
-        };
-        let client = request.client.as_deref().unwrap_or("-");
-        app.journal.info_l(
-            Tr::ControlRequest,
-            &[&id, &source, &client, &description(&request.op)],
+        let trace = Rc::new(ControlRequest {
+            id,
+            source: request.source,
+            client: request.client,
+        });
+        app.journal.control(
+            Rc::clone(&trace),
+            ControlEvent::Started(description(&request.op)),
         );
         let result = if Instant::now() >= deadline {
             Err("timeout")
@@ -139,11 +143,11 @@ impl Control {
             self.begin(app, request.op, inventory)
         };
         match result {
-            Err(error) => finish(app, id, reply, Err(error)),
-            Ok(Started::Immediate(data)) => finish(app, id, reply, Ok(data)),
+            Err(error) => finish(app, trace, reply, Err(error)),
+            Ok(Started::Immediate(data)) => finish(app, trace, reply, Ok(data)),
             Ok(Started::Pending(session, stage)) => {
                 self.jobs.push(Job {
-                    id,
+                    trace,
                     session,
                     epoch: app.engine.connection_id(session),
                     generation: app.session(session).and_then(|v| v.context_generation),
@@ -468,11 +472,12 @@ fn description(op: &Operation) -> String {
     format!("{name}{out}")
 }
 
-fn finish(app: &mut App, id: u64, reply: SyncSender<Outcome>, result: Outcome) {
-    match &result {
-        Ok(_) => app.journal.info_l(Tr::ControlDone, &[&id]),
-        Err(error) => app.journal.warn_l(Tr::ControlRejected, &[&id, error]),
-    }
+fn finish(app: &mut App, trace: Rc<ControlRequest>, reply: SyncSender<Outcome>, result: Outcome) {
+    let event = match &result {
+        Ok(_) => ControlEvent::Done,
+        Err(error) => ControlEvent::Rejected(error),
+    };
+    app.journal.control(trace, event);
     let _ = reply.try_send(result);
 }
 
