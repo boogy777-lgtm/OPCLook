@@ -32,6 +32,7 @@ const MAILBOX_INTERVAL: Duration = Duration::from_millis(50);
 struct State {
     app: App,
     grid: grid::GridState,
+    context: Option<grid::context::Context>,
     dialogs: dialogs::DialogState,
     panels: panels::PanelState,
     sidebar: Option<f32>,
@@ -43,6 +44,7 @@ impl State {
         let mut s = Self {
             app,
             grid: Default::default(),
+            context: None,
             dialogs: Default::default(),
             panels: Default::default(),
             sidebar: None,
@@ -54,7 +56,7 @@ impl State {
     fn sync(&mut self) -> bool {
         let dirty = panels::sync(self) | grid::sync(self);
         dialogs::sync(self);
-        dirty
+        dirty | grid::context::sync(self)
     }
     fn active(&self) -> Option<&SessionView> {
         self.app
@@ -186,7 +188,8 @@ fn tabs(s: &State, k: &Kit) -> El {
                 s.sync();
             })
             .build(k)
-            .key(format!("session-{}", id.get()));
+            .key(format!("session-{}", id.get()))
+            .on_secondary_press(move |s: &mut State, point, _| grid::context::server(s, id, point));
         tabs = tabs.child(tab);
         if active {
             let close = tr(s.app.lang(), Tr::CloseTabTooltip);
@@ -358,5 +361,5 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(overlay) = dialogs::view(s, cx, k).or_else(|| panels::modal(s, cx, k)) {
         root = root.child(overlay);
     }
-    root
+    grid::context::overlay(s, k, root)
 }

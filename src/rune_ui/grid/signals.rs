@@ -288,6 +288,34 @@ pub(super) fn view(s: &State, kit: &Kit) -> El {
     .scroll_bar(true)
     .keyboard_resize(true)
     .selectable_cells(true)
+    .row(|s, i, row| {
+        // Only top-level rows can be command targets. Capture a scalar key
+        // rather than formatting a second string for every mounted row.
+        let lines = lines(s);
+        let Some(TableLine::Row { position, .. }) = lines.get(i) else {
+            return row;
+        };
+        let Some(item) = s.app.rows().get(*position) else {
+            return row;
+        };
+        let (key, session, generation) = (item.key, item.session, s.grid.generation);
+        row.on_secondary_press(move |s: &mut State, point, tx| {
+            if s.modal()
+                || s.grid.generation != generation
+                || s.app.active_session != Some(session)
+                || visible_index(&s.app, key).is_none()
+            {
+                return;
+            }
+            let id = key.to_string();
+            if !s.grid.table.is_selected(&id) {
+                s.grid.table.select(&id);
+            }
+            select(s, &id);
+            tx.focus("signals", false);
+            super::context::watch(s, key, point);
+        })
+    })
     .on_select(|s, key, _| select(s, key))
     .on_open(|s, key, tx| {
         if !tx.key_repeat() && tx.mods().is_empty() && !s.modal() {

@@ -476,6 +476,26 @@ fn outline(s: &State, kit: &Kit) -> El {
             el
         }
     })
+    .on_menu(|s, key, point, tx| {
+        if s.modal()
+            || s.grid.tree.visible_row(key).is_none()
+            || !s
+                .grid
+                .tree
+                .get(key)
+                .is_some_and(|node| node.kind.subscribable())
+        {
+            return;
+        }
+        let Some((_, id)) = select(s, key) else {
+            return;
+        };
+        if !s.grid.tree.is_selected(key) {
+            s.grid.tree.select(key);
+        }
+        tx.focus(TREE, false);
+        super::context::tree(s, id, key.to_owned(), point);
+    })
     .on_select(|s, key, _| {
         select(s, key);
     })
@@ -508,6 +528,23 @@ fn outline(s: &State, kit: &Kit) -> El {
     .grow(1.0)
     .min_h(0.0)
     .min_w(0.0)
+}
+
+pub(super) fn context_ids(s: &State) -> impl Iterator<Item = u64> + '_ {
+    let tree = &s.grid.tree;
+    tree.selected().filter_map(|key| {
+        tree.visible_row(key)?;
+        tree.get(key)
+            .filter(|node| node.kind.subscribable())
+            .map(|node| node.id)
+    })
+}
+
+pub(super) fn context_toggle(s: &mut State, key: &str, open: bool) {
+    if s.grid.tree.is_branch(key) && s.grid.tree.is_expanded(key) != open {
+        s.grid.tree.set_expanded(key, open);
+        toggle(s, key, open);
+    }
 }
 
 #[cfg(test)]

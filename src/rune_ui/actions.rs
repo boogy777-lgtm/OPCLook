@@ -14,6 +14,7 @@ pub(super) enum Action {
     Reconnect,
     Disconnect,
     Acquisition,
+    CheckLink,
     Stop,
     Resume,
     RemoveServer,
@@ -36,7 +37,7 @@ pub(super) enum Action {
 }
 
 impl Action {
-    fn spec(self) -> (Tr, &'static Icon) {
+    pub(super) fn spec(self) -> (Tr, &'static Icon) {
         use Action::*;
         match self {
             Connect => (Tr::ConnectEllipsis, &ic::SERVER),
@@ -44,6 +45,7 @@ impl Action {
             Reconnect => (Tr::Reconnect, &ic::LINK),
             Disconnect => (Tr::Disconnect, &ic::CIRCLE_BAN_SIGN),
             Acquisition => (Tr::AcquisitionEdit, &ic::SLIDERS),
+            CheckLink => (Tr::OpTest, &ic::LINK),
             Stop => (Tr::StopAttempts, &ic::CIRCLE_X),
             Resume => (Tr::ResumeAttempts, &ic::REFRESH),
             RemoveServer => (Tr::RemoveServerTooltip, &ic::TRASH),
@@ -93,7 +95,7 @@ impl Action {
         }
     }
 
-    fn enabled(self, s: &State) -> bool {
+    pub(super) fn enabled(self, s: &State) -> bool {
         use Action::*;
         if s.modal() || !self.visible(s) {
             return false;
@@ -120,6 +122,10 @@ impl Action {
                 })
             }
             Refresh | ByName => live,
+            CheckLink => {
+                live && s.active().is_some_and(|view| !view.read_in_flight)
+                    && s.app.active_connection_id().is_some()
+            }
             Read | Write => live && !s.app.selected_rows.is_empty(),
             Remove => !s.app.selected_rows.is_empty(),
             Export => !s.app.rows().is_empty(),
@@ -160,7 +166,7 @@ impl Action {
         button.key(format!("action-{self:?}"))
     }
 
-    fn run(self, s: &mut State) -> bool {
+    pub(super) fn run(self, s: &mut State) -> bool {
         use Action::*;
         if !self.enabled(s) {
             return false;
@@ -194,6 +200,7 @@ impl Action {
                 d.display_name.clear();
                 d.focus_pending = true;
             }
+            CheckLink => app.check_active_link(),
             Read => app.refresh_selected_values(),
             Write => app.open_write_dialog(Vec::new()),
             Remove => app.remove_selected_rows(),
@@ -255,7 +262,7 @@ impl Action {
 }
 
 pub(super) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.modal() || panels::editing(s) || e.mods.alt || e.mods.shift {
+    if s.context.is_some() || s.modal() || panels::editing(s) || e.mods.alt || e.mods.shift {
         return false;
     }
     let action = match e.key {
