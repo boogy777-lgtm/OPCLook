@@ -189,23 +189,31 @@ pub fn request_timeout(operation: Operation, configured_secs: u64) -> Duration {
     };
     Duration::from_secs(configured_secs).max(floor)
 }
-// Only unique confirmations in the request can mutate the scheduler.
-fn confirmed_da_keys(
+// Only unique replies to requested keys can change scheduling state.
+fn unique_da_keys(
     requested: &HashSet<ItemKey>,
     results: &[(ItemKey, Result<(), BackendMsg>)],
+    matches_result: impl Fn(&Result<(), BackendMsg>) -> bool,
 ) -> HashSet<ItemKey> {
     let mut seen = HashSet::with_capacity(requested.len());
-    let mut accepted = HashSet::with_capacity(requested.len());
+    let mut accepted = HashSet::new();
     for (key, result) in results {
         if requested.contains(key) {
             if !seen.insert(*key) {
                 accepted.remove(key);
-            } else if result.is_ok() {
+            } else if matches_result(result) {
                 accepted.insert(*key);
             }
         }
     }
     accepted
+}
+
+fn confirmed_da_keys(
+    requested: &HashSet<ItemKey>,
+    results: &[(ItemKey, Result<(), BackendMsg>)],
+) -> HashSet<ItemKey> {
+    unique_da_keys(requested, results, Result::is_ok)
 }
 
 #[derive(Clone, Debug)]
@@ -1719,6 +1727,21 @@ impl<C> Engine<C> {
             self.retire_keys(session, &removed.into_iter().collect());
         }
         if let Some(view) = session.and_then(|session| self.sessions.get_mut(&session)) {
+            // The session FIFO will process background reads enqueued now
+            // after SetActiveState. Suppress those reads until a definitive
+            // refusal; an explicit refresh remains a separate demand.
+            if operation == Operation::DaActive
+                && let Some(request) = self.requests.get(&(owner, id))
+                && request.da_active == Some(false)
+            {
+                view.da_paused.extend(
+                    request
+                        .requested_keys
+                        .iter()
+                        .filter(|k| view.items.contains_key(k))
+                        .copied(),
+                );
+            }
             if operation == Operation::Read {
                 view.read_in_flight = true;
                 view.last_poll = Instant::now();
@@ -2227,6 +2250,15 @@ impl<C> Engine<C> {
             } else {
                 &[]
             };
+            if !*active {
+                for key in unique_da_keys(&request.requested_keys, matching, |result| {
+                    result
+                        .as_ref()
+                        .is_err_and(|error| !matches!(error, BackendMsg::DaOutcomeUnknown { .. }))
+                }) {
+                    view.da_paused.remove(&key);
+                }
+            }
             for key in confirmed_da_keys(&request.requested_keys, matching) {
                 if !view.items.contains_key(&key) {
                     continue;
@@ -2538,6 +2570,9 @@ impl<C> Engine<C> {
                         let explicit_ua_subscription = view.endpoint.protocol == Protocol::OpcUa
                             && configured_poll == Some(false);
                         let mut keys = view.initial_keys(now, interval, explicit_ua_subscription);
+                        if !view.da_paused.is_empty() {
+                            keys.retain(|key| !view.da_paused.contains(key));
+                        }
                         let initial: HashSet<ItemKey> = keys.iter().copied().collect();
                         keys.extend(view.pending_demands.iter().map(|d| d.key));
                         let mut poll = HashSet::new();

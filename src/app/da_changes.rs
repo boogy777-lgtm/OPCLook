@@ -291,6 +291,63 @@ mod tests {
     }
 
     #[test]
+    fn pending_pause_defers_background_reads_but_allows_explicit_refresh() {
+        let (mut app, session, keys) = registered();
+        app.selected_rows.extend(keys.iter().copied());
+        app.set_selected_da_active(false);
+        let now = Instant::now() + Duration::from_secs(60);
+        assert!(app.engine.due(now, Duration::from_secs(1), None).is_empty());
+        app.engine.request_refresh(session, keys[1]).unwrap();
+        let due = app.engine.due(now, Duration::from_secs(1), None);
+        assert!(
+            matches!(due.as_slice(), [opclook_engine::Due::Read { keys: read, .. }] if read == &[keys[1]])
+        );
+    }
+
+    #[test]
+    fn queued_remove_keeps_unknown_registration_and_retires_confirmed_key() {
+        let (mut app, session, _) = registered();
+        assert!(app.add_items(
+            session,
+            vec![("new1".into(), "X".into()), ("new2".into(), "Y".into())]
+        ));
+        let first = app.rows[4].key;
+        let second = app.rows[5].key;
+        app.selected_rows.extend([first, second]);
+        app.remove_selected_rows();
+        let commands = app.dispatched_for_test();
+        let add = commands
+            .iter()
+            .find(|c| matches!(c.kind, CommandKind::AddItems { .. }))
+            .unwrap();
+        let remove = commands
+            .iter()
+            .find(|c| matches!(c.kind, CommandKind::RemoveItems { .. }))
+            .unwrap();
+        let uncertain = || BackendMsg::DaOutcomeUnknown {
+            cause: Box::new(BackendMsg::ItemNoResult),
+        };
+        app.on_event(Event {
+            owner: session.into(),
+            origin: Origin::Reply(add.request_id.unwrap()),
+            kind: EventKind::AddItems {
+                results: vec![(first, success()), (second, Err(uncertain()))],
+            },
+        });
+        assert!(app.rows[4..].iter().all(|row| row.removing));
+        app.on_event(Event {
+            owner: session.into(),
+            origin: Origin::Reply(remove.request_id.unwrap()),
+            kind: EventKind::DaRemoved {
+                results: vec![(first, Ok(())), (second, Err(uncertain()))],
+            },
+        });
+        assert!(app.row_position(first).is_none());
+        assert!(app.rows[app.row_position(second).unwrap()].da_unknown);
+        assert_eq!(app.engine.session(session).unwrap().items.len(), 4);
+    }
+
+    #[test]
     fn pause_is_per_key_and_resume_requests_one_fresh_value() {
         let (mut app, session, keys) = registered();
         app.selected_rows.extend([keys[0], keys[1]]);
