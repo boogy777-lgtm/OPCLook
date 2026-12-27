@@ -468,8 +468,13 @@ mod tests {
         secondary(&mut rt, &tab);
         assert_eq!(rt.state.app.active_session, Some(SID));
         assert!(rt.state.app.dispatched_for_test().is_empty());
+        assert!(rt.find("ctx-CheckLink").is_some());
         rt.state.app.sessions[0].context_generation = Some(2);
-        rt.click("ctx-CheckLink");
+        rt.state.sync();
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(rt.state.context.is_none());
+        assert!(rt.find("ctx-CheckLink").is_none());
         assert!(rt.state.app.dispatched_for_test().is_empty());
         rt.state.sync();
         settle(&mut rt);
