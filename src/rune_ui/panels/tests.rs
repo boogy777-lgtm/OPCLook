@@ -101,6 +101,28 @@ fn csv_dialog_validation_is_opt_in_and_escape_discards_pending_preview() {
 }
 
 #[test]
+fn large_csv_validation_scrolls_without_dispatching_more_batches() {
+    use crate::bff::model::{EndpointSpec, SessionId};
+    let mut app = App::new_test();
+    app.seed_session(SessionId::FIRST, EndpointSpec::da("", "A.OPC"));
+    app.record_dispatches_for_test();
+    csv::start_csv_import(&mut app, "A.OPC;tag;name\n".repeat(10_000));
+    app.start_csv_validation();
+    let mut rt = workspace(app);
+    rt.settle_all();
+    rt.frame(0.);
+    let (x, y) = rt.find("csv-viewport").unwrap();
+    let before = rt.scroll_offset_f64("csv-viewport").unwrap().1;
+    rt.wheel(x, y, -240.);
+    for _ in 0..15 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.scroll_offset_f64("csv-viewport").unwrap().1 > before);
+    assert_eq!(rt.state.app.dispatched_for_test().len(), 1);
+    assert!(rt.state.app.rows().is_empty());
+}
+
+#[test]
 fn import_escape_cancels_then_dismisses_without_resuming() {
     let mut app = App::new_test();
     let rows = "missing;tag;name\n".repeat(crate::constants::READ_MAX_ITEMS_PER_CALL + 1);

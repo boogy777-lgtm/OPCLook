@@ -381,21 +381,30 @@ pub(super) fn validation_dialog(
     if job.state != CsvImportState::Preview {
         let mono = kit.ty.mono;
         let c = kit.c;
-        dialog = dialog
-            .child(
-                text(fmt(
-                    lang,
-                    Tr::CsvValidationProgress,
-                    &[&job.processed, &job.total, &job.validation.valid],
-                ))
-                .font(kit.ty.ui_medium)
-                .color(c.text_base),
-            )
-            .child(
+        let viewport = col()
+            .key("csv-viewport")
+            .w_full()
+            .h((job.total as f32 * TABLE_ROW_HEIGHT).min(260.))
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            });
+        dialog = dialog.child(
+            text(fmt(
+                lang,
+                Tr::CsvValidationProgress,
+                &[&job.processed, &job.total, &job.validation.valid],
+            ))
+            .font(kit.ty.ui_medium)
+            .color(c.text_base),
+        );
+        dialog = dialog.child(
+            viewport.child(
                 col()
                     .key("csv-rows")
                     .w_full()
-                    .h((job.total as f32 * TABLE_ROW_HEIGHT).min(260.))
+                    // Validation mutates only the result slots. The physical
+                    // line order stays fixed throughout the review.
+                    .virtual_rows_version(job.total)
                     .growth(GrowthSpec::default())
                     .virtual_rows::<State>(
                         job.total,
@@ -478,7 +487,8 @@ pub(super) fn validation_dialog(
                                 .help(detail)
                         },
                     ),
-            );
+            ),
+        );
     }
     let footer = row()
         .w_full()
