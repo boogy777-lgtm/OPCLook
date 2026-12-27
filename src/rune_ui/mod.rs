@@ -4,6 +4,7 @@
 mod actions;
 mod dialogs;
 mod grid;
+mod inspector;
 mod panels;
 
 #[cfg(test)]
@@ -33,6 +34,7 @@ struct State {
     app: App,
     grid: grid::GridState,
     context: Option<grid::context::Context>,
+    inspector: Option<inspector::Inspector>,
     dialogs: dialogs::DialogState,
     panels: panels::PanelState,
     sidebar: Option<f32>,
@@ -45,6 +47,7 @@ impl State {
             app,
             grid: Default::default(),
             context: None,
+            inspector: None,
             dialogs: Default::default(),
             panels: Default::default(),
             sidebar: None,
@@ -56,7 +59,7 @@ impl State {
     fn sync(&mut self) -> bool {
         let dirty = panels::sync(self) | grid::sync(self);
         dialogs::sync(self);
-        dirty | grid::context::sync(self)
+        dirty | grid::context::sync(self) | inspector::sync(self)
     }
     fn active(&self) -> Option<&SessionView> {
         self.app
@@ -256,6 +259,10 @@ fn workspace(s: &State, cx: &mut Cx<State>, k: &Kit) -> El {
         &[ByName, Read, Write, Remove, Columns],
         grid::table(s, cx, k),
     );
+    let mut table = row().grow(1.).min_h(0.).min_w(0.).child(table);
+    if let Some(details) = inspector::view(s, k) {
+        table = table.child(details);
+    }
     let browser = SplitPane::horizontal(
         s.sidebar
             .unwrap_or(LEFT_PANEL_DEFAULT_WIDTH / width.max(1.)),

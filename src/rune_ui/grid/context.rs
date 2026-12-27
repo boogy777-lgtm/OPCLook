@@ -32,6 +32,8 @@ enum Entry {
     Shared(Action),
     Add,
     Toggle(bool),
+    Details,
+    SessionInfo,
     CopyId,
     CopyValue,
     CopyRows,
@@ -172,6 +174,8 @@ impl Context {
                     Tr::TreeCollapseLabel
                 },
             ),
+            Entry::Details => ("ctx-inspect".into(), Tr::InspectTag),
+            Entry::SessionInfo => ("ctx-server".into(), Tr::InspectSession),
             Entry::CopyId => ("ctx-id".into(), Tr::CopyIdCtx),
             Entry::CopyValue => ("ctx-value".into(), Tr::CopyValueCtx),
             Entry::CopyRows => ("ctx-copy".into(), Tr::CopyRowsCtx),
@@ -201,6 +205,12 @@ impl Context {
             Entry::Shared(action) => {
                 action.run(s);
             }
+            Entry::Details => {
+                if let Some(key) = self.single(s).map(|row|row.key) {
+                    crate::rune_ui::inspector::show_value(s, key);
+                }
+            }
+            Entry::SessionInfo => crate::rune_ui::inspector::show_session(s),
             Entry::CopyId => {
                 if let Target::Tree { id, .. } = self.target {
                     if let Some(node) = s.app.tree_item(self.session, id) {
@@ -256,6 +266,7 @@ pub(in crate::rune_ui) fn overlay(s: &State, k: &Kit, mut root: El) -> El {
         Target::Server => {
             menu = menu
                 .focus_return(format!("session-{}", ctx.session.get()))
+                .item(item(SessionInfo))
                 .item(shared(Action::CheckLink))
                 .item(shared(Action::Acquisition));
             for action in [Action::Reconnect, Action::Disconnect] {
@@ -282,6 +293,7 @@ pub(in crate::rune_ui) fn overlay(s: &State, k: &Kit, mut root: El) -> El {
             menu = menu.focus_return("signals");
             if rows.len() == 1 {
                 menu = menu
+                    .item(item(Details))
                     .item(item(CopyId))
                     .item(item(CopyValue))
                     .item(shared(Action::Write));

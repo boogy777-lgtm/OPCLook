@@ -15,6 +15,7 @@ mod ua_schedule;
 pub mod ua_schema;
 /// Plain metadata and inventory available to application frontends.
 pub mod metadata {
+    pub use opclook_backend::bff::da_status::server_state_name;
     pub use opclook_backend::bff::ua::{
         SCAN_SUBNET_TOO_LARGE, SECURITY_MODE_AUTO, SECURITY_MODE_NONE, SECURITY_MODE_SIGN,
         SECURITY_MODE_SIGN_AND_ENCRYPT, SECURITY_POLICY_AUTO, SECURITY_POLICY_BASIC256_SHA256,

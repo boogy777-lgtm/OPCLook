@@ -325,6 +325,11 @@ fn render_desktop_gallery() {
             rt.secondary_up(x, y);
             rt.frame(0.);
             rt.click("watch-pin-name");
+        } else if file == "OPCLook-Inspector.png" {
+            let key = rt.state.app.row_key(0).unwrap();
+            rt.click(&key.to_string());
+            inspector::show_value(&mut rt.state, key);
+            rt.invalidate();
         } else if file == "OPCLook-MCP.png" {
             rt.click("tab-Journal");
         }
@@ -473,6 +478,38 @@ fn render_desktop_gallery() {
         render(app, "OPCLook-MCP.png");
     }
     render(demo(Theme::Light), "OPCLook-Watch-Columns.png");
+    {
+        use crate::bff::model::{Quality, ValueOrigin, ValueTimes, VarType};
+        let mut app = App::new_test();
+        app.settings.view.options.theme = Theme::Dark;
+        let sid = SessionId::FIRST;
+        app.seed_session(sid, EndpointSpec::da("", "Demo.Simulation"));
+        let now = chrono::Utc::now();
+        for (i, (tag, value)) in [
+            ("PT101", 1.24),
+            ("PT102", 2.67),
+            ("TT101", 41.8),
+            ("FT101", 8.5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.seed_row(sid, &format!("Plant.Pump.{tag}"), tag, Value::F64(value));
+            let row = app.rows_mut_for_test().last_mut().unwrap();
+            row.da_access_rights = Some(1);
+            row.canonical_vt = Some(VarType::R8);
+            row.data_type = Some("VT_R8".into());
+            row.timestamp = Some(now);
+            row.times = ValueTimes::da(Some(now), now, ValueOrigin::Subscription);
+            row.quality = crate::app::RowQuality::Server(Quality::from_da(if i == 0 {
+                0x0044
+            } else {
+                0x00C0
+            }));
+        }
+        app.status = "Демонстрационные данные OPC DA".into();
+        render(app, "OPCLook-Inspector.png");
+    }
     for (name, theme) in [
         ("OPCLook-About.png", Theme::Light),
         ("OPCLook-Update.png", Theme::Dark),
