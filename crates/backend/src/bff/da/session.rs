@@ -6,7 +6,7 @@ use opc_classic_utils::ComApartment;
 use opc_da_abi::OPC_WRITEABLE;
 use opc_da_bindings::client::{
     AddedItem, DaClient, DaGroup, DataSource, GroupOptions, ItemError, ItemSpec as NativeItem,
-    ServerItemHandle, WriteValue,
+    ServerItemHandle, ServerStatus, WriteValue,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
@@ -35,6 +35,30 @@ fn checked_reply<T>(
     Ok(reply)
 }
 
+fn snapshot(
+    status: ServerStatus,
+    requested_ms: u32,
+    revised_ms: u32,
+    subscribed: bool,
+) -> DaSnapshot {
+    let mut vendor = status.vendor_info;
+    if vendor.len() > 2048 {
+        vendor.truncate(vendor.floor_char_boundary(2048));
+        vendor.shrink_to_fit();
+    }
+    DaSnapshot {
+        requested_ms,
+        revised_ms,
+        subscribed,
+        state: status.state.raw() as u32,
+        vendor,
+        version: status.version,
+        group_count: status.group_count,
+        started: crate::bff::filetime::ticks_to_utc(status.start_time.ticks()),
+        captured: chrono::Utc::now(),
+    }
+}
+
 struct Registration {
     target: Target<ServerItemHandle>,
     writable: bool,
@@ -42,7 +66,9 @@ struct Registration {
 
 pub(super) struct Session<'a> {
     // Drop order matters even during unwinding. Unadvise before RemoveGroup.
-    subscription: Option<(RequestId, Subscription)>,
+    subscription: Option<Subscription>,
+    epoch: Option<RequestId>,
+    requested_ms: u32,
     group: DaGroup<'a>,
     client: DaClient<'a>,
     items: HashMap<ItemKey, Registration>,
@@ -58,7 +84,7 @@ impl<'a> Session<'a> {
         id: SessionId,
         request: Option<RequestId>,
         events: &Sender<Event>,
-    ) -> Result<(Self, BackendMsg), BackendMsg> {
+    ) -> Result<(Self, BackendMsg, DaSnapshot), BackendMsg> {
         crate::validate_acquisition(endpoint)
             .map_err(|e| BackendMsg::raw(format!("DA acquisition: {e:?}")))?;
         let profile = endpoint
@@ -80,6 +106,7 @@ impl<'a> Session<'a> {
         // hClientGroup is scoped to this server instance (one group/session).
         options.client_handle =
             u32::try_from(id.get()).map_err(|_| BackendMsg::InvalidItemHandle)?;
+        let requested_ms = options.requested_update_rate;
         let group = client
             .add_group(options)
             .map_err(|e| BackendMsg::DaGroupCreateFailed {
@@ -89,31 +116,42 @@ impl<'a> Session<'a> {
         let status = client.status().map_err(|e| BackendMsg::DaLinkLost {
             detail: e.to_string(),
         })?;
+        let snapshot = snapshot(
+            status,
+            requested_ms,
+            group.revised_update_rate(),
+            epoch.is_some(),
+        );
         let info = da_status::format_connect_info(
             state.server_handle,
             group.revised_update_rate(),
             Some(&da_status::ServerStatusInfo {
-                major: status.version.0,
-                minor: status.version.1,
-                build: status.version.2,
-                group_count: status.group_count,
-                vendor: &status.vendor_info,
+                major: snapshot.version.0,
+                minor: snapshot.version.1,
+                build: snapshot.version.2,
+                group_count: snapshot.group_count,
+                vendor: &snapshot.vendor,
             }),
         );
         let subscription = if let Some(epoch) = epoch {
             if !state.active {
                 return Err(BackendMsg::DaGroupEmpty);
             }
-            Some((
+            Some(Subscription::attach(
+                &group,
+                id,
                 epoch,
-                Subscription::attach(&group, id, epoch, state.client_handle, events.clone())?,
-            ))
+                state.client_handle,
+                events.clone(),
+            )?)
         } else {
             None
         };
         Ok((
             Self {
                 subscription,
+                epoch: request,
+                requested_ms,
                 group,
                 client,
                 items: HashMap::new(),
@@ -121,17 +159,31 @@ impl<'a> Session<'a> {
                 last_client_handle: 0,
             },
             info,
+            snapshot,
         ))
     }
 
-    pub(super) fn announce(&self, id: SessionId, events: &Sender<Event>) {
-        if let Some((epoch, _)) = &self.subscription {
+    pub(super) fn announce(&self, id: SessionId, snapshot: DaSnapshot, events: &Sender<Event>) {
+        if let Some(epoch) = self.epoch
+            && self.subscription.is_some()
+        {
             let _ = events.send(Event {
                 owner: id.into(),
-                origin: Origin::Session(*epoch),
+                origin: Origin::Session(epoch),
                 kind: EventKind::SubscriptionState {
                     state: SubscriptionState::Active,
                 },
+            });
+        }
+        self.publish_snapshot(id.into(), snapshot, events);
+    }
+
+    fn publish_snapshot(&self, owner: Owner, snapshot: DaSnapshot, events: &Sender<Event>) {
+        if let Some(epoch) = self.epoch {
+            let _ = events.send(Event {
+                owner,
+                origin: Origin::Session(epoch),
+                kind: EventKind::DaSnapshot { snapshot },
             });
         }
     }
@@ -155,12 +207,23 @@ impl<'a> Session<'a> {
                 .map_err(|e| BackendMsg::DaLinkLost {
                     detail: e.to_string(),
                 })
-                .and_then(|status| da_status::check_server_state(status.state.raw()))
+                .and_then(|status| {
+                    let verdict = da_status::check_server_state(status.state.raw());
+                    // Preserve the server's report even when its state is not Running.
+                    let snapshot = snapshot(
+                        status,
+                        self.requested_ms,
+                        self.group.revised_update_rate(),
+                        self.subscription.is_some(),
+                    );
+                    self.publish_snapshot(command.owner, snapshot, events);
+                    verdict
+                })
                 .map(|message| EventKind::Log { message }),
             CommandKind::AddItems { items } => {
                 let (results, accepted) = self.add(items);
                 reply(events, command, Ok(EventKind::AddItems { results }));
-                if let Some((_, subscription)) = &self.subscription {
+                if let Some(subscription) = &self.subscription {
                     for packet in accepted.chunks(ITEM_BATCH) {
                         subscription.activate(packet);
                     }
@@ -222,7 +285,7 @@ impl<'a> Session<'a> {
                 continue;
             }
 
-            if let Some((_, sub)) = &self.subscription {
+            if let Some(sub) = &self.subscription {
                 sub.register(
                     specs
                         .iter()
@@ -246,7 +309,7 @@ impl<'a> Session<'a> {
             for (index, ((position, _), spec)) in slots.drain(..).zip(specs.drain(..)).enumerate() {
                 let client = spec.client_handle.0;
                 let Some((key, result)) = results.get_mut(position) else {
-                    if let Some((_, sub)) = &self.subscription {
+                    if let Some(sub) = &self.subscription {
                         sub.retire(client);
                     }
                     continue;
@@ -262,7 +325,7 @@ impl<'a> Session<'a> {
                         Some(Ok(added)) => Ok(self.register(*key, client, added)),
                     },
                 };
-                if let Some((_, sub)) = &self.subscription {
+                if let Some(sub) = &self.subscription {
                     if result.is_ok() {
                         accepted.push(client);
                     } else {
@@ -315,7 +378,7 @@ impl<'a> Session<'a> {
                 });
             match removed {
                 Ok(()) => {
-                    if let Some((_, sub)) = &self.subscription {
+                    if let Some(sub) = &self.subscription {
                         sub.retire(registration.target.client);
                     }
                     self.server_handles.remove(&registration.target.server);

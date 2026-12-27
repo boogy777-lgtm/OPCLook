@@ -84,6 +84,10 @@ fn browse_and_read_scalar() {
             }
         ));
     }
+    assert!(matches!(
+        await_event(&gateway, stream, IO_TIMEOUT),
+        EventKind::DaSnapshot { snapshot } if snapshot.subscribed == subscribe
+    ));
     let browse = request(
         &gateway,
         2,

@@ -41,11 +41,122 @@ impl App {
         changed
     }
 
+    pub(crate) fn da_snapshot(&self, id: SessionId) -> Option<&crate::bff::model::DaSnapshot> {
+        let view = self.session(id)?;
+        let (epoch, data) = view.da_snapshot.as_ref()?;
+        (view.state == SessionState::Connected && self.engine.connection_id(id) == Some(*epoch))
+            .then_some(data)
+    }
+
+    pub(crate) fn has_da_route(&self, id: SessionId) -> bool {
+        self.engine.has_da_route(id)
+    }
+
+    pub(crate) fn read_terminal_detail(
+        &self,
+        session: SessionId,
+        terminal: &crate::bff::model::ReadTerminal,
+    ) -> (String, bool) {
+        use crate::bff::model::{ReadCancelReason, ReadTerminalStatus};
+        let lang = self.lang();
+        match &terminal.status {
+            ReadTerminalStatus::Received(value) => {
+                let reason = value
+                    .reason
+                    .as_ref()
+                    .map(|r| self.session_backend_text(session, r))
+                    .unwrap_or_default();
+                let quality = self.session_backend_text(
+                    session,
+                    &crate::bff::model::BackendMsg::Raw(value.quality.text.to_string()),
+                );
+                (
+                    fmt(lang, Tr::ReadTerminalReceived, &[&quality, &reason]),
+                    value.quality.kind != QualityKind::Good || value.reason.is_some(),
+                )
+            }
+            ReadTerminalStatus::ReceivedMetadata {
+                quality, reason, ..
+            } => {
+                let failed = quality.kind != QualityKind::Good || reason.is_some();
+                let reason = reason
+                    .as_ref()
+                    .map(|r| self.session_backend_text(session, r))
+                    .unwrap_or_default();
+                let text = self.session_backend_text(
+                    session,
+                    &crate::bff::model::BackendMsg::Raw(quality.text.to_string()),
+                );
+                (
+                    fmt(lang, Tr::ReadTerminalReceived, &[&text, &reason]),
+                    failed,
+                )
+            }
+            ReadTerminalStatus::InitialPush {
+                quality, reason, ..
+            } => {
+                let has_reason = reason.is_some();
+                let reason = reason
+                    .as_ref()
+                    .map(|r| self.session_backend_text(session, r))
+                    .unwrap_or_default();
+                let text = self.session_backend_text(
+                    session,
+                    &crate::bff::model::BackendMsg::Raw(quality.text.to_string()),
+                );
+                (
+                    fmt(lang, Tr::ReadTerminalInitial, &[&text, &reason]),
+                    quality.kind != QualityKind::Good || has_reason,
+                )
+            }
+            ReadTerminalStatus::MissingResult => {
+                (tr(lang, Tr::ReadTerminalMissing).to_string(), true)
+            }
+            ReadTerminalStatus::ServiceError(reason) => (
+                fmt(
+                    lang,
+                    Tr::ReadTerminalServiceError,
+                    &[&self.session_backend_text(session, reason)],
+                ),
+                true,
+            ),
+            ReadTerminalStatus::Timeout { seconds } => {
+                (fmt(lang, Tr::ReadTerminalTimeout, &[seconds]), true)
+            }
+            ReadTerminalStatus::Cancelled(reason) => {
+                let reason = tr(
+                    lang,
+                    match reason {
+                        ReadCancelReason::Removed => Tr::ReadCancelRemoved,
+                        ReadCancelReason::Disconnected => Tr::ReadCancelDisconnected,
+                        ReadCancelReason::EpochChanged => Tr::ReadCancelEpoch,
+                        ReadCancelReason::Cancelled => Tr::ReadCancelExplicit,
+                    },
+                );
+                (fmt(lang, Tr::ReadTerminalCancelled, &[&reason]), false)
+            }
+            ReadTerminalStatus::DispatchFailed(reason) => (
+                fmt(
+                    lang,
+                    Tr::ReadTerminalDispatchFailed,
+                    &[&opclook_locale::send_error_text(lang, *reason)],
+                ),
+                true,
+            ),
+            ReadTerminalStatus::Unavailable => {
+                (tr(lang, Tr::ReadTerminalUnavailable).to_string(), true)
+            }
+            ReadTerminalStatus::UnexpectedReply => {
+                (tr(lang, Tr::ReadTerminalUnexpected).to_string(), true)
+            }
+        }
+    }
+
     /// Project the latest observation per key on the UI thread. No sink
     /// callback performs UI work or I/O; superseded and overflow counts are
     /// made visible rather than silently hidden.
     pub(super) fn drain_read_observations(&mut self) -> bool {
-        use crate::bff::model::{ReadCancelReason, ReadTerminalStatus};
+        use crate::bff::model::ReadTerminalStatus;
         let batch = self
             .read_observations
             .lock()
@@ -63,97 +174,7 @@ impl App {
             let session = observation.session;
             let terminal = &observation.terminal;
             let lang = self.lang();
-            let (detail, failed) = match &terminal.status {
-                ReadTerminalStatus::Received(value) => {
-                    let reason = value
-                        .reason
-                        .as_ref()
-                        .map(|r| self.session_backend_text(session, r))
-                        .unwrap_or_default();
-                    let quality = self.session_backend_text(
-                        session,
-                        &crate::bff::model::BackendMsg::Raw(value.quality.text.to_string()),
-                    );
-                    (
-                        fmt(lang, Tr::ReadTerminalReceived, &[&quality, &reason]),
-                        value.quality.kind != QualityKind::Good || value.reason.is_some(),
-                    )
-                }
-                ReadTerminalStatus::ReceivedMetadata {
-                    quality, reason, ..
-                } => {
-                    let failed = quality.kind != QualityKind::Good || reason.is_some();
-                    let reason = reason
-                        .as_ref()
-                        .map(|r| self.session_backend_text(session, r))
-                        .unwrap_or_default();
-                    let text = self.session_backend_text(
-                        session,
-                        &crate::bff::model::BackendMsg::Raw(quality.text.to_string()),
-                    );
-                    (
-                        fmt(lang, Tr::ReadTerminalReceived, &[&text, &reason]),
-                        failed,
-                    )
-                }
-                ReadTerminalStatus::InitialPush {
-                    quality, reason, ..
-                } => {
-                    let has_reason = reason.is_some();
-                    let reason = reason
-                        .as_ref()
-                        .map(|r| self.session_backend_text(session, r))
-                        .unwrap_or_default();
-                    let text = self.session_backend_text(
-                        session,
-                        &crate::bff::model::BackendMsg::Raw(quality.text.to_string()),
-                    );
-                    (
-                        fmt(lang, Tr::ReadTerminalInitial, &[&text, &reason]),
-                        quality.kind != QualityKind::Good || has_reason,
-                    )
-                }
-                ReadTerminalStatus::MissingResult => {
-                    (tr(lang, Tr::ReadTerminalMissing).to_string(), true)
-                }
-                ReadTerminalStatus::ServiceError(reason) => (
-                    fmt(
-                        lang,
-                        Tr::ReadTerminalServiceError,
-                        &[&self.session_backend_text(session, reason)],
-                    ),
-                    true,
-                ),
-                ReadTerminalStatus::Timeout { seconds } => {
-                    (fmt(lang, Tr::ReadTerminalTimeout, &[seconds]), true)
-                }
-                ReadTerminalStatus::Cancelled(reason) => {
-                    let reason = tr(
-                        lang,
-                        match reason {
-                            ReadCancelReason::Removed => Tr::ReadCancelRemoved,
-                            ReadCancelReason::Disconnected => Tr::ReadCancelDisconnected,
-                            ReadCancelReason::EpochChanged => Tr::ReadCancelEpoch,
-                            ReadCancelReason::Cancelled => Tr::ReadCancelExplicit,
-                        },
-                    );
-                    (fmt(lang, Tr::ReadTerminalCancelled, &[&reason]), false)
-                }
-                ReadTerminalStatus::DispatchFailed(reason) => (
-                    fmt(
-                        lang,
-                        Tr::ReadTerminalDispatchFailed,
-                        &[&opclook_locale::send_error_text(lang, *reason)],
-                    ),
-                    true,
-                ),
-                ReadTerminalStatus::Unavailable => {
-                    (tr(lang, Tr::ReadTerminalUnavailable).to_string(), true)
-                }
-                ReadTerminalStatus::UnexpectedReply => {
-                    (tr(lang, Tr::ReadTerminalUnexpected).to_string(), true)
-                }
-            };
+            let (detail, failed) = self.read_terminal_detail(session, terminal);
             let request = terminal
                 .request_id
                 .map(|id| id.to_string())
@@ -208,6 +229,7 @@ impl App {
                     // Server quality is already projected from Values; do not
                     // overwrite its native Bad/Uncertain code with a summary.
                     if failed
+                        && row.times.origin != crate::bff::model::ValueOrigin::Subscription
                         && !matches!(
                             terminal.status,
                             ReadTerminalStatus::Received(_)
@@ -497,6 +519,15 @@ impl App {
     ) {
         let lang = self.lang();
         match kind {
+            EventKind::DaSnapshot { snapshot } => {
+                if let Some(epoch) = self.engine.connection_id(session)
+                    && let Some(view) = self.session_mut(session)
+                    && view.protocol() == Protocol::OpcDa
+                    && view.state == SessionState::Connected
+                {
+                    view.da_snapshot = Some((epoch, snapshot));
+                }
+            }
             EventKind::UaRecovery { state } => {
                 use crate::bff::model::{UaRecoveryMode, UaRecoveryState};
                 let text = match state {

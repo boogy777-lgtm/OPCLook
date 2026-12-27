@@ -399,7 +399,7 @@ impl DaHost for NativeHost {
         let result = apartment.as_ref().map_err(Clone::clone).and_then(|apt| {
             session::Session::open(self, apt, endpoint, id, command.request_id, events)
         });
-        let (mut session, info) = match result {
+        let (mut session, info, snapshot) = match result {
             Ok(open) => open,
             Err(error) => {
                 reply(events, &command, Err(error));
@@ -414,7 +414,7 @@ impl DaHost for NativeHost {
                 info,
             }),
         );
-        session.announce(id, events);
+        session.announce(id, snapshot, events);
         while let Some(next) = commands.blocking_recv() {
             if matches!(next.kind, CommandKind::Disconnect) {
                 let reason = session

@@ -194,6 +194,20 @@ pub enum UaRecoveryState {
     },
 }
 
+/// Facts observed while opening the group or testing the same connection.
+#[derive(Clone, Debug)]
+pub struct DaSnapshot {
+    pub requested_ms: u32,
+    pub revised_ms: u32,
+    pub subscribed: bool,
+    pub state: u32,
+    pub vendor: String,
+    pub version: (u16, u16, u16),
+    pub group_count: u32,
+    pub started: Option<chrono::DateTime<chrono::Utc>>,
+    pub captured: chrono::DateTime<chrono::Utc>,
+}
+
 #[derive(Clone, Debug)]
 pub enum EventKind {
     Servers {
@@ -243,6 +257,9 @@ pub enum EventKind {
     },
     AddItems {
         results: Vec<(ItemKey, Result<ItemInfo, BackendMsg>)>,
+    },
+    DaSnapshot {
+        snapshot: DaSnapshot,
     },
     Removed {
         keys: Vec<ItemKey>,

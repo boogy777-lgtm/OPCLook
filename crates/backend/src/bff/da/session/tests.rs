@@ -131,6 +131,8 @@ fn test_session<'a>(apartment: &'a ComApartment, service: &Arc<TestServer>) -> S
     let group = client.add_group(GroupOptions::new("")).unwrap();
     Session {
         subscription: None,
+        epoch: Some(RequestId::FIRST),
+        requested_ms: 100,
         group,
         client,
         items: HashMap::new(),
@@ -246,4 +248,37 @@ fn malformed_reply_lengths_never_confirm_an_ambiguous_slot() {
             Err(BackendMsg::DaOutcomeUnknown { .. })
         ));
     }
+}
+
+#[test]
+fn diagnostics_keep_requested_and_revised_rates_and_connection_identity() {
+    let apartment = ComApartment::mta().unwrap();
+    let service = Arc::new(TestServer::default());
+    let session = test_session(&apartment, &service);
+    let status = ServerStatus {
+        start_time: Timestamp::from_ticks(Timestamp::UNIX_EPOCH_TICKS),
+        current_time: Timestamp::from_ticks(0),
+        last_update_time: Timestamp::from_ticks(0),
+        state: opc_da_bindings::client::ServerState::Failed,
+        group_count: 7,
+        bandwidth: 0,
+        version: (4, 3, 2),
+        vendor_info: "測".repeat(4096),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    session.announce(SessionId::FIRST, snapshot(status, 100, 500, false), &tx);
+    let event = rx.try_recv().unwrap();
+    assert_eq!(event.origin, Origin::Session(RequestId::FIRST));
+    assert_eq!(event.owner, Owner::Session(SessionId::FIRST));
+    let EventKind::DaSnapshot { snapshot } = event.kind else {
+        panic!("missing snapshot")
+    };
+    assert_eq!((snapshot.requested_ms, snapshot.revised_ms), (100, 500));
+    assert!(!snapshot.subscribed);
+    assert_eq!(snapshot.group_count, 7);
+    assert_eq!(snapshot.version, (4, 3, 2));
+    assert_eq!(snapshot.state, 2);
+    assert_eq!(snapshot.started.unwrap().timestamp(), 0);
+    assert_eq!(snapshot.vendor.len(), 2046);
+    session.close().unwrap();
 }
