@@ -680,11 +680,15 @@ impl App {
                     PendingCtx::AddKeys(keys) => Some(keys.into_iter().collect::<HashSet<_>>()),
                     _ => None,
                 };
+                let da = self
+                    .session(session)
+                    .is_some_and(|s| s.protocol() == Protocol::OpcDa);
+                let mut early_values = Vec::new();
                 let mut restore_paused = Vec::new();
                 let mut accepted = 0usize;
                 let mut rejected = 0usize;
                 let mut unknown = 0usize;
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::with_capacity(results.len());
                 let mut duplicates = HashSet::new();
                 for (key, _) in &results {
                     if !seen.insert(*key) {
@@ -711,7 +715,7 @@ impl App {
                     {
                         row.pending = false;
                         row.pending_push = None;
-                        row.da_unknown = true;
+                        row.da_unknown = da;
                         row.quality = RowQuality::Error(message.clone());
                         self.journal.error(message);
                     }
@@ -749,14 +753,7 @@ impl App {
                                 });
                             self.apply_item_info(key, info);
                             if let Some(value) = early {
-                                self.on_data_event(
-                                    session,
-                                    EventKind::Values {
-                                        values: vec![(key, value)],
-                                    },
-                                    PendingCtx::None,
-                                    None,
-                                );
+                                early_values.push((key, value));
                             }
                         }
                         Err(message) => {
@@ -779,6 +776,16 @@ impl App {
                             }
                         }
                     }
+                }
+                if !early_values.is_empty() {
+                    self.on_data_event(
+                        session,
+                        EventKind::Values {
+                            values: early_values,
+                        },
+                        PendingCtx::None,
+                        None,
+                    );
                 }
                 self.send_active(session, restore_paused, false);
                 self.journal
@@ -976,7 +983,7 @@ impl App {
                         if row.session != session {
                             continue;
                         }
-                        if row.paused && request_id.is_none() {
+                        if row.da_unknown || (row.paused && request_id.is_none()) {
                             continue;
                         }
                         if row.pending {
@@ -1180,6 +1187,9 @@ impl App {
                 // The whole command failed (or never got an answer):
                 // its rows must not wait for values forever.
                 if let PendingCtx::AddKeys(keys) = &ctx {
+                    let da = self
+                        .session(session)
+                        .is_some_and(|s| s.protocol() == Protocol::OpcDa);
                     self.journal
                         .warn_l(Tr::RegistrationResults, &[&0, &0, &keys.len()]);
                     for key in keys {
@@ -1188,7 +1198,7 @@ impl App {
                         {
                             row.pending = false;
                             row.pending_push = None;
-                            row.da_unknown = true;
+                            row.da_unknown = da;
                             row.quality = RowQuality::Error(message.clone());
                         }
                     }

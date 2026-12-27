@@ -124,6 +124,58 @@ mod tests {
         (app, session, keys)
     }
 
+    fn success() -> Result<crate::bff::model::ItemInfo, BackendMsg> {
+        Ok(crate::bff::model::ItemInfo {
+            da_access_rights: Some(1),
+            ua_binding: None,
+            data_type: None,
+            type_id: None,
+            writable: false,
+        })
+    }
+
+    #[test]
+    fn ambiguous_registration_never_enters_the_schedule_or_consumes_a_late_value() {
+        let (mut app, session, old) = registered();
+        assert!(app.add_items(
+            session,
+            vec![("new1".into(), "X".into()), ("new2".into(), "Y".into())]
+        ));
+        let first = app.rows[4].key;
+        let second = app.rows[5].key;
+        let request = app
+            .dispatched_for_test()
+            .into_iter()
+            .find(|cmd| matches!(cmd.kind, CommandKind::AddItems { .. }))
+            .unwrap();
+        app.on_event(Event {
+            owner: session.into(),
+            origin: Origin::Reply(request.request_id.unwrap()),
+            kind: EventKind::AddItems {
+                results: vec![
+                    (first, success()),
+                    (first, success()),
+                    (old[0], Err(BackendMsg::InvalidItemHandle)),
+                ],
+            },
+        });
+        let items = &app.engine.session(session).unwrap().items;
+        assert!(items.contains_key(&old[0]));
+        assert!(!items.contains_key(&first) && !items.contains_key(&second));
+        assert!(app.rows[4..].iter().all(|r| r.da_unknown && !r.pending));
+        assert!(app.rows[0].da_access_rights.is_some());
+        let mut late = crate::bff::model::DataValue::bad(BackendMsg::NoConnection);
+        late.value = Value::I64(123);
+        app.on_event(Event {
+            owner: session.into(),
+            origin: Origin::Session(app.engine.connection_id(session).unwrap()),
+            kind: EventKind::Values {
+                values: vec![(first, late)],
+            },
+        });
+        assert!(matches!(app.rows[4].value, Value::Empty));
+    }
+
     #[test]
     fn remove_commits_only_confirmed_da_keys_and_quarantines_missing_or_duplicate() {
         let (mut app, session, keys) = registered();
@@ -204,13 +256,7 @@ mod tests {
                             if key == keys[2] {
                                 Err(BackendMsg::InvalidItemHandle)
                             } else {
-                                Ok(crate::bff::model::ItemInfo {
-                                    da_access_rights: Some(1),
-                                    ua_binding: None,
-                                    data_type: None,
-                                    type_id: None,
-                                    writable: false,
-                                })
+                                success()
                             },
                         )
                     })

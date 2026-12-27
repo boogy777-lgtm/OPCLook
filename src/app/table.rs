@@ -36,6 +36,7 @@ impl App {
         };
         let protocol = view.protocol();
         let server_label = view.endpoint().display_name();
+        let original_len = self.rows.len();
         let mut specs = Vec::new();
         let mut added = 0usize;
         let mut existing = 0usize;
@@ -67,7 +68,7 @@ impl App {
                 key,
                 session,
                 item_id: item_id.clone(),
-                display_name: display_name.clone(),
+                display_name,
                 server_label: server_label.clone(),
                 data_type: None,
                 canonical_vt: None,
@@ -117,7 +118,7 @@ impl App {
                 session,
                 protocol,
                 CommandKind::AddItems { items: specs },
-                PendingCtx::AddKeys(keys.clone()),
+                PendingCtx::AddKeys(keys),
             )
             .is_some()
         {
@@ -127,7 +128,10 @@ impl App {
             );
             true
         } else {
-            self.remove_rows(&keys.into_iter().collect());
+            // This command has not left the GUI. Only the newly appended
+            // suffix needs rollback, with no second list of item keys.
+            self.rows.truncate(original_len);
+            self.rows_changed();
             false
         }
     }
@@ -183,7 +187,7 @@ impl App {
                     session,
                     protocol,
                     CommandKind::AddItems { items: specs },
-                    PendingCtx::AddKeys(keys.clone()),
+                    PendingCtx::AddKeys(keys),
                 )
                 .is_none()
             {

@@ -2259,7 +2259,7 @@ impl<C> Engine<C> {
         if let (Some(additions), EventKind::AddItems { results }) = (additions, &event.kind)
             && let Some(view) = self.sessions.get_mut(&session)
         {
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::with_capacity(results.len());
             let mut duplicate = HashSet::new();
             for (key, _) in results {
                 if !seen.insert(*key) {
