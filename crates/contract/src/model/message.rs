@@ -17,6 +17,9 @@ pub enum Operation {
     Read,
     Write,
     AddItems,
+    DaProperties,
+    DaValidate,
+    DaActive,
     RemoveItems,
     Test,
     Discover,
@@ -30,7 +33,7 @@ pub enum Operation {
 
 impl Operation {
     /// Every variant, in declaration order (guard tests walk this list).
-    pub const ALL: [Operation; 17] = [
+    pub const ALL: [Operation; 20] = [
         Operation::Connect,
         Operation::Disconnect,
         Operation::Browse,
@@ -39,6 +42,9 @@ impl Operation {
         Operation::Read,
         Operation::Write,
         Operation::AddItems,
+        Operation::DaProperties,
+        Operation::DaValidate,
+        Operation::DaActive,
         Operation::RemoveItems,
         Operation::Test,
         Operation::Discover,
@@ -61,6 +67,9 @@ impl Operation {
             Operation::Read => "read",
             Operation::Write => "write",
             Operation::AddItems => "add_items",
+            Operation::DaProperties => "da_properties",
+            Operation::DaValidate => "da_validate",
+            Operation::DaActive => "da_active",
             Operation::RemoveItems => "remove_items",
             Operation::Test => "test",
             Operation::Discover => "discover",
@@ -178,6 +187,19 @@ pub enum BackendMsg {
     NodeNotSubscribed,
     ServerReturnedNoValue,
     ItemNoResult,
+    /// Original bits and optional server text are separate from translated advice.
+    DaHresult {
+        code: i32,
+        detail: String,
+        server: Option<String>,
+    },
+    DaPropertyType {
+        vt: u16,
+    },
+    DaPropertyLimit,
+    DaOutcomeUnknown {
+        cause: Box<BackendMsg>,
+    },
     // ---- unsupported / routing ----
     DaOnlyOnWindows,
     DaNoUaServerSearch,
@@ -207,9 +229,11 @@ pub enum BackendMsg {
     // ---- DA connect / browse / test ----
     DaProgIdMissing,
     DaNoOpcServer {
+        code: i32,
         detail: String,
     },
     DaGroupCreateFailed {
+        code: i32,
         detail: String,
     },
     DaGroupEmpty,
@@ -232,6 +256,7 @@ pub enum BackendMsg {
         detail: String,
     },
     DaLinkLost {
+        code: i32,
         detail: String,
     },
     DaNoState,
@@ -246,6 +271,7 @@ pub enum BackendMsg {
         host: String,
     },
     DaProgIdLookupFailed {
+        code: i32,
         prog_id: String,
         detail: String,
     },
@@ -254,6 +280,7 @@ pub enum BackendMsg {
         cause: Box<BackendMsg>,
     },
     DaServerListHostUnavailable {
+        code: i32,
         host: String,
         detail: String,
     },

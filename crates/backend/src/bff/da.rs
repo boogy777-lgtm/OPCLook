@@ -27,6 +27,14 @@ use windows::core::{GUID, IUnknown, Interface, PCWSTR, PWSTR};
 
 mod session;
 
+fn sdk_failure(error: ClassicError) -> BackendMsg {
+    BackendMsg::DaHresult {
+        code: error.code().raw(),
+        detail: error.message().into(),
+        server: None,
+    }
+}
+
 fn diagnostic(error: impl std::fmt::Display) -> BackendMsg {
     BackendMsg::raw(error.to_string())
 }
@@ -76,7 +84,13 @@ fn activate(host: &str, clsid: GUID) -> Result<ComObject, BackendMsg> {
     };
     // SAFETY: null-initialized, taken exactly once even on partial failure.
     let interface = unsafe { ManuallyDrop::take(&mut query.pItf) };
-    result.and_then(|_| query.hr.ok()).map_err(diagnostic)?;
+    result
+        .and_then(|_| query.hr.ok())
+        .map_err(|error| BackendMsg::DaHresult {
+            code: error.code().0,
+            detail: error.message(),
+            server: None,
+        })?;
     let interface = interface.ok_or_else(|| BackendMsg::DaEmptyInterface { host: host.into() })?;
     // SAFETY: transfer ownership of the one successful QueryInterface result.
     unsafe { ComObject::from_raw_owned(interface.into_raw()) }.map_err(diagnostic)
@@ -97,6 +111,7 @@ fn server_list_error(host: &str, error: &ClassicError) -> BackendMsg {
             hresult: error.code().raw(),
         },
         _ => BackendMsg::DaServerListHostUnavailable {
+            code: error.code().raw(),
             host: host.into(),
             detail: error.to_string(),
         },
@@ -128,6 +143,7 @@ impl ClsidLookup for &NativeHost {
         unsafe { CLSIDFromProgID(PCWSTR(prog_id.as_ptr())) }
             .map(|id| id.to_u128())
             .map_err(|e| BackendMsg::DaProgIdLookupFailed {
+                code: e.code().0,
                 prog_id: id.into(),
                 detail: e.to_string(),
             })
@@ -222,6 +238,7 @@ impl NativeHost {
             DaClient::from_object(apartment, &object)
         };
         result.map_err(|error| BackendMsg::DaNoOpcServer {
+            code: error.code().raw(),
             detail: error.to_string(),
         })
     }
@@ -399,7 +416,7 @@ impl DaHost for NativeHost {
         let result = apartment.as_ref().map_err(Clone::clone).and_then(|apt| {
             session::Session::open(self, apt, endpoint, id, command.request_id, events)
         });
-        let (mut session, info) = match result {
+        let (mut session, info, snapshot) = match result {
             Ok(open) => open,
             Err(error) => {
                 reply(events, &command, Err(error));
@@ -414,7 +431,7 @@ impl DaHost for NativeHost {
                 info,
             }),
         );
-        session.announce(id, events);
+        session.announce(id, snapshot, events);
         while let Some(next) = commands.blocking_recv() {
             if matches!(next.kind, CommandKind::Disconnect) {
                 let reason = session
@@ -475,6 +492,7 @@ mod tests {
         assert_eq!(
             server_list_error("remote", &other),
             BackendMsg::DaServerListHostUnavailable {
+                code: other.code().raw(),
                 host: "remote".into(),
                 detail: other.to_string(),
             }

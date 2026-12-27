@@ -26,3 +26,5 @@ cargo test --locked -p opclook-cli --bin opclook-cli response_forwarding_allocat
 cargo test --locked --release -p opclook-cli --test process local_listener_ -- --nocapture
 cargo build --locked -p opclook
 cargo test --locked --workspace --exclude opclook-nethelper --features opclook/ui-snapshots,opclook-engine-probe/diagnostics
+# Separate test processes keep process RSS peaks independent of other sizes.
+bash scripts/measure-watch-da.sh

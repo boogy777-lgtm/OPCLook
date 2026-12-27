@@ -11,7 +11,7 @@ use chrono::Utc;
 use std::time::{Duration, Instant};
 
 impl App {
-    fn session_backend_text(
+    pub(super) fn session_backend_text(
         &self,
         session: SessionId,
         message: &crate::bff::model::BackendMsg,
@@ -41,11 +41,122 @@ impl App {
         changed
     }
 
+    pub(crate) fn da_snapshot(&self, id: SessionId) -> Option<&crate::bff::model::DaSnapshot> {
+        let view = self.session(id)?;
+        let (epoch, data) = view.da_snapshot.as_ref()?;
+        (view.state == SessionState::Connected && self.engine.connection_id(id) == Some(*epoch))
+            .then_some(data)
+    }
+
+    pub(crate) fn has_da_route(&self, id: SessionId) -> bool {
+        self.engine.has_da_route(id)
+    }
+
+    pub(crate) fn read_terminal_detail(
+        &self,
+        session: SessionId,
+        terminal: &crate::bff::model::ReadTerminal,
+    ) -> (String, bool) {
+        use crate::bff::model::{ReadCancelReason, ReadTerminalStatus};
+        let lang = self.lang();
+        match &terminal.status {
+            ReadTerminalStatus::Received(value) => {
+                let reason = value
+                    .reason
+                    .as_ref()
+                    .map(|r| self.session_backend_text(session, r))
+                    .unwrap_or_default();
+                let quality = self.session_backend_text(
+                    session,
+                    &crate::bff::model::BackendMsg::Raw(value.quality.text.to_string()),
+                );
+                (
+                    fmt(lang, Tr::ReadTerminalReceived, &[&quality, &reason]),
+                    value.quality.kind != QualityKind::Good || value.reason.is_some(),
+                )
+            }
+            ReadTerminalStatus::ReceivedMetadata {
+                quality, reason, ..
+            } => {
+                let failed = quality.kind != QualityKind::Good || reason.is_some();
+                let reason = reason
+                    .as_ref()
+                    .map(|r| self.session_backend_text(session, r))
+                    .unwrap_or_default();
+                let text = self.session_backend_text(
+                    session,
+                    &crate::bff::model::BackendMsg::Raw(quality.text.to_string()),
+                );
+                (
+                    fmt(lang, Tr::ReadTerminalReceived, &[&text, &reason]),
+                    failed,
+                )
+            }
+            ReadTerminalStatus::InitialPush {
+                quality, reason, ..
+            } => {
+                let has_reason = reason.is_some();
+                let reason = reason
+                    .as_ref()
+                    .map(|r| self.session_backend_text(session, r))
+                    .unwrap_or_default();
+                let text = self.session_backend_text(
+                    session,
+                    &crate::bff::model::BackendMsg::Raw(quality.text.to_string()),
+                );
+                (
+                    fmt(lang, Tr::ReadTerminalInitial, &[&text, &reason]),
+                    quality.kind != QualityKind::Good || has_reason,
+                )
+            }
+            ReadTerminalStatus::MissingResult => {
+                (tr(lang, Tr::ReadTerminalMissing).to_string(), true)
+            }
+            ReadTerminalStatus::ServiceError(reason) => (
+                fmt(
+                    lang,
+                    Tr::ReadTerminalServiceError,
+                    &[&self.session_backend_text(session, reason)],
+                ),
+                true,
+            ),
+            ReadTerminalStatus::Timeout { seconds } => {
+                (fmt(lang, Tr::ReadTerminalTimeout, &[seconds]), true)
+            }
+            ReadTerminalStatus::Cancelled(reason) => {
+                let reason = tr(
+                    lang,
+                    match reason {
+                        ReadCancelReason::Removed => Tr::ReadCancelRemoved,
+                        ReadCancelReason::Disconnected => Tr::ReadCancelDisconnected,
+                        ReadCancelReason::EpochChanged => Tr::ReadCancelEpoch,
+                        ReadCancelReason::Cancelled => Tr::ReadCancelExplicit,
+                    },
+                );
+                (fmt(lang, Tr::ReadTerminalCancelled, &[&reason]), false)
+            }
+            ReadTerminalStatus::DispatchFailed(reason) => (
+                fmt(
+                    lang,
+                    Tr::ReadTerminalDispatchFailed,
+                    &[&opclook_locale::send_error_text(lang, *reason)],
+                ),
+                true,
+            ),
+            ReadTerminalStatus::Unavailable => {
+                (tr(lang, Tr::ReadTerminalUnavailable).to_string(), true)
+            }
+            ReadTerminalStatus::UnexpectedReply => {
+                (tr(lang, Tr::ReadTerminalUnexpected).to_string(), true)
+            }
+        }
+    }
+
     /// Project the latest observation per key on the UI thread. No sink
     /// callback performs UI work or I/O; superseded and overflow counts are
     /// made visible rather than silently hidden.
     pub(super) fn drain_read_observations(&mut self) -> bool {
-        use crate::bff::model::{ReadCancelReason, ReadTerminalStatus};
+        use crate::bff::model::ReadTerminalStatus;
         let batch = self
             .read_observations
             .lock()
@@ -63,97 +174,7 @@ impl App {
             let session = observation.session;
             let terminal = &observation.terminal;
             let lang = self.lang();
-            let (detail, failed) = match &terminal.status {
-                ReadTerminalStatus::Received(value) => {
-                    let reason = value
-                        .reason
-                        .as_ref()
-                        .map(|r| self.session_backend_text(session, r))
-                        .unwrap_or_default();
-                    let quality = self.session_backend_text(
-                        session,
-                        &crate::bff::model::BackendMsg::Raw(value.quality.text.to_string()),
-                    );
-                    (
-                        fmt(lang, Tr::ReadTerminalReceived, &[&quality, &reason]),
-                        value.quality.kind != QualityKind::Good || value.reason.is_some(),
-                    )
-                }
-                ReadTerminalStatus::ReceivedMetadata {
-                    quality, reason, ..
-                } => {
-                    let failed = quality.kind != QualityKind::Good || reason.is_some();
-                    let reason = reason
-                        .as_ref()
-                        .map(|r| self.session_backend_text(session, r))
-                        .unwrap_or_default();
-                    let text = self.session_backend_text(
-                        session,
-                        &crate::bff::model::BackendMsg::Raw(quality.text.to_string()),
-                    );
-                    (
-                        fmt(lang, Tr::ReadTerminalReceived, &[&text, &reason]),
-                        failed,
-                    )
-                }
-                ReadTerminalStatus::InitialPush {
-                    quality, reason, ..
-                } => {
-                    let has_reason = reason.is_some();
-                    let reason = reason
-                        .as_ref()
-                        .map(|r| self.session_backend_text(session, r))
-                        .unwrap_or_default();
-                    let text = self.session_backend_text(
-                        session,
-                        &crate::bff::model::BackendMsg::Raw(quality.text.to_string()),
-                    );
-                    (
-                        fmt(lang, Tr::ReadTerminalInitial, &[&text, &reason]),
-                        quality.kind != QualityKind::Good || has_reason,
-                    )
-                }
-                ReadTerminalStatus::MissingResult => {
-                    (tr(lang, Tr::ReadTerminalMissing).to_string(), true)
-                }
-                ReadTerminalStatus::ServiceError(reason) => (
-                    fmt(
-                        lang,
-                        Tr::ReadTerminalServiceError,
-                        &[&self.session_backend_text(session, reason)],
-                    ),
-                    true,
-                ),
-                ReadTerminalStatus::Timeout { seconds } => {
-                    (fmt(lang, Tr::ReadTerminalTimeout, &[seconds]), true)
-                }
-                ReadTerminalStatus::Cancelled(reason) => {
-                    let reason = tr(
-                        lang,
-                        match reason {
-                            ReadCancelReason::Removed => Tr::ReadCancelRemoved,
-                            ReadCancelReason::Disconnected => Tr::ReadCancelDisconnected,
-                            ReadCancelReason::EpochChanged => Tr::ReadCancelEpoch,
-                            ReadCancelReason::Cancelled => Tr::ReadCancelExplicit,
-                        },
-                    );
-                    (fmt(lang, Tr::ReadTerminalCancelled, &[&reason]), false)
-                }
-                ReadTerminalStatus::DispatchFailed(reason) => (
-                    fmt(
-                        lang,
-                        Tr::ReadTerminalDispatchFailed,
-                        &[&opclook_locale::send_error_text(lang, *reason)],
-                    ),
-                    true,
-                ),
-                ReadTerminalStatus::Unavailable => {
-                    (tr(lang, Tr::ReadTerminalUnavailable).to_string(), true)
-                }
-                ReadTerminalStatus::UnexpectedReply => {
-                    (tr(lang, Tr::ReadTerminalUnexpected).to_string(), true)
-                }
-            };
+            let (detail, failed) = self.read_terminal_detail(session, terminal);
             let request = terminal
                 .request_id
                 .map(|id| id.to_string())
@@ -208,6 +229,7 @@ impl App {
                     // Server quality is already projected from Values; do not
                     // overwrite its native Bad/Uncertain code with a summary.
                     if failed
+                        && row.times.origin != crate::bff::model::ValueOrigin::Subscription
                         && !matches!(
                             terminal.status,
                             ReadTerminalStatus::Received(_)
@@ -218,6 +240,7 @@ impl App {
                         row.quality = RowQuality::Error(detail.clone());
                         row.pending = false;
                         row.invalidate_display();
+                        self.quality_changed(session);
                     }
                 }
                 if failed {
@@ -392,6 +415,17 @@ impl App {
         {
             control.observe(session, id, &kind);
         }
+        if matches!(
+            &kind,
+            EventKind::AddItems { .. }
+                | EventKind::DaActive { .. }
+                | EventKind::DaRemoved { .. }
+                | EventKind::UaRecovery { .. }
+                | EventKind::Error { .. }
+                | EventKind::Connected { .. }
+        ) {
+            self.quality_changed(session);
+        }
         self.project_session(session);
         if matches!(
             &kind,
@@ -497,6 +531,25 @@ impl App {
     ) {
         let lang = self.lang();
         match kind {
+            EventKind::DaValidated { results } => {
+                if matches!(ctx, PendingCtx::DaValidate) {
+                    self.on_da_validated(session, request_id, results);
+                }
+            }
+            EventKind::DaProperties { key, properties } => {
+                if matches!(ctx, PendingCtx::Properties(expected) if expected == key) {
+                    self.complete_properties(session, key, request_id, Ok(properties));
+                }
+            }
+            EventKind::DaSnapshot { snapshot } => {
+                if let Some(epoch) = self.engine.connection_id(session)
+                    && let Some(view) = self.session_mut(session)
+                    && view.protocol() == Protocol::OpcDa
+                    && view.state == SessionState::Connected
+                {
+                    view.da_snapshot = Some((epoch, snapshot));
+                }
+            }
             EventKind::UaRecovery { state } => {
                 use crate::bff::model::{UaRecoveryMode, UaRecoveryState};
                 let text = match state {
@@ -624,15 +677,39 @@ impl App {
                 }
             }
             EventKind::AddItems { results } => {
-                let mut seen = HashSet::new();
+                use crate::bff::model::BackendMsg;
+                let mut expected = match ctx {
+                    PendingCtx::AddKeys(keys) => Some(keys.into_iter().collect::<HashSet<_>>()),
+                    _ => None,
+                };
+                let da = self
+                    .session(session)
+                    .is_some_and(|s| s.protocol() == Protocol::OpcDa);
+                let mut early_values = Vec::new();
+                let mut restore_paused = Vec::new();
+                let mut accepted = 0usize;
+                let mut rejected = 0usize;
+                let mut unknown = 0usize;
+                let mut seen = HashSet::with_capacity(results.len());
                 let mut duplicates = HashSet::new();
                 for (key, _) in &results {
                     if !seen.insert(*key) {
                         duplicates.insert(*key);
                     }
                 }
-                for key in &duplicates {
-                    let message = tr(lang, Tr::AddDuplicateResult).to_string();
+                for key in duplicates
+                    .iter()
+                    .chain(expected.iter().flat_map(|keys| keys.difference(&seen)))
+                {
+                    if expected.as_ref().is_some_and(|keys| !keys.contains(key)) {
+                        continue;
+                    }
+                    unknown = unknown.saturating_add(1);
+                    let message = if duplicates.contains(key) {
+                        tr(lang, Tr::AddDuplicateResult).to_string()
+                    } else {
+                        backend_text(lang, &BackendMsg::ItemNoResult)
+                    };
                     if let Some(row) = self
                         .row_position(*key)
                         .and_then(|i| self.rows.get_mut(i))
@@ -640,46 +717,103 @@ impl App {
                     {
                         row.pending = false;
                         row.pending_push = None;
+                        row.da_unknown = da;
                         row.quality = RowQuality::Error(message.clone());
                         self.journal.error(message);
                     }
                 }
                 for (key, result) in results {
-                    if duplicates.contains(&key) {
+                    if duplicates.contains(&key)
+                        || expected.as_mut().is_some_and(|keys| !keys.remove(&key))
+                        || !self
+                            .row_position(key)
+                            .and_then(|i| self.rows.get(i))
+                            .is_some_and(|r| r.session == session)
+                    {
                         continue;
                     }
                     match result {
                         Ok(info) => {
+                            accepted = accepted.saturating_add(1);
                             let early = self
                                 .row_position(key)
                                 .and_then(|i| self.rows.get_mut(i))
                                 .filter(|row| row.session == session)
-                                .and_then(|row| row.pending_push.take());
+                                .and_then(|row| {
+                                    let early = row.pending_push.take();
+                                    // Re-registration starts active. Reapply the intent only to
+                                    // confirmed keys and discard samples from that interval.
+                                    if row.paused
+                                        && !row.removing
+                                        && info.da_access_rights.is_some()
+                                    {
+                                        restore_paused.push(key);
+                                        None
+                                    } else {
+                                        early
+                                    }
+                                });
                             self.apply_item_info(key, info);
                             if let Some(value) = early {
-                                self.on_data_event(
-                                    session,
-                                    EventKind::Values {
-                                        values: vec![(key, value)],
-                                    },
-                                    PendingCtx::None,
-                                    None,
-                                );
+                                early_values.push((key, value));
                             }
                         }
                         Err(message) => {
+                            let uncertain = matches!(&message, BackendMsg::DaOutcomeUnknown { .. });
+                            if uncertain {
+                                unknown = unknown.saturating_add(1);
+                            } else {
+                                rejected = rejected.saturating_add(1);
+                            }
                             let message = self.session_backend_text(session, &message);
                             if let Some(row) =
                                 self.row_position(key).and_then(|p| self.rows.get_mut(p))
                             {
                                 row.pending = false;
                                 row.pending_push = None;
+                                row.da_unknown = uncertain;
                                 row.quality = RowQuality::Error(message.clone());
                                 let name = row.display_name.clone();
                                 self.journal.error_l(Tr::AddFailedName, &[&name, &message]);
                             }
                         }
                     }
+                }
+                if !early_values.is_empty() {
+                    self.on_data_event(
+                        session,
+                        EventKind::Values {
+                            values: early_values,
+                        },
+                        PendingCtx::None,
+                        None,
+                    );
+                }
+                self.send_active(session, restore_paused, false);
+                self.journal
+                    .info_l(Tr::RegistrationResults, &[&accepted, &rejected, &unknown]);
+            }
+            EventKind::DaActive { active, results } => {
+                if let PendingCtx::DaActive {
+                    keys,
+                    active: expected,
+                } = ctx
+                {
+                    self.complete_da_active(
+                        session,
+                        keys,
+                        expected,
+                        if active == expected {
+                            results
+                        } else {
+                            Vec::new()
+                        },
+                    );
+                }
+            }
+            EventKind::DaRemoved { results } => {
+                if let PendingCtx::DaRemove(keys) = ctx {
+                    self.complete_da_remove(session, keys, results);
                 }
             }
             EventKind::Removed { keys } => {
@@ -828,6 +962,10 @@ impl App {
             }
             EventKind::Values { values } => {
                 let protocol = self.session_protocol(session);
+                let filter = self.watch_filter;
+                let filtering = filter != WatchFilter::All
+                    && self.active_session.is_none_or(|id| id == session);
+                let mut changed = false;
                 for (key, value) in values {
                     if self
                         .engine
@@ -845,6 +983,9 @@ impl App {
                     }
                     if let Some(row) = self.row_position(key).and_then(|p| self.rows.get_mut(p)) {
                         if row.session != session {
+                            continue;
+                        }
+                        if row.da_unknown || (row.paused && request_id.is_none()) {
                             continue;
                         }
                         if row.pending {
@@ -882,11 +1023,21 @@ impl App {
                             // interface language.
                             quality.text = reason.into();
                         }
+                        // Most updates change only the value. Reuse virtual rows
+                        // unless an item crosses the active filter boundary.
+                        let check = filtering && !changed;
+                        let protocol = protocol.unwrap_or(Protocol::OpcUa);
+                        let before = check && filter.matches(row, protocol);
                         row.quality = RowQuality::Server(quality);
                         row.timestamp = value.timestamp;
                         row.times = value.times;
                         row.pending = false;
+                        row.da_awaiting_sample = false;
+                        changed |= check && before != filter.matches(row, protocol);
                     }
+                }
+                if changed {
+                    self.quality_changed(session);
                 }
                 if !self.rows.is_empty() {
                     self.last_update = Some(Utc::now());
@@ -1020,26 +1171,50 @@ impl App {
                     self.dialogs.add_signal.error = Some(message);
                 }
             }
+            Operation::DaActive => {
+                if let PendingCtx::DaActive { keys, active } = ctx {
+                    self.complete_da_active(session, keys, active, Vec::new());
+                }
+            }
+            Operation::DaValidate => {
+                if matches!(ctx, PendingCtx::DaValidate) {
+                    self.da_validation_failed(session, request_id, message);
+                }
+            }
+            Operation::DaProperties => {
+                if let PendingCtx::Properties(key) = ctx {
+                    self.complete_properties(session, key, request_id, Err(message));
+                }
+            }
             Operation::AddItems => {
                 // The whole command failed (or never got an answer):
                 // its rows must not wait for values forever.
                 if let PendingCtx::AddKeys(keys) = &ctx {
+                    let da = self
+                        .session(session)
+                        .is_some_and(|s| s.protocol() == Protocol::OpcDa);
+                    self.journal
+                        .warn_l(Tr::RegistrationResults, &[&0, &0, &keys.len()]);
                     for key in keys {
                         if let Some(row) =
                             self.row_position(*key).and_then(|p| self.rows.get_mut(p))
                         {
                             row.pending = false;
                             row.pending_push = None;
+                            row.da_unknown = da;
                             row.quality = RowQuality::Error(message.clone());
                         }
                     }
                 }
             }
+            Operation::RemoveItems | Operation::Remove => {
+                if let PendingCtx::DaRemove(keys) = ctx {
+                    self.complete_da_remove(session, keys, Vec::new());
+                }
+            }
             Operation::Disconnect
             | Operation::Write
-            | Operation::RemoveItems
             | Operation::Add
-            | Operation::Remove
             | Operation::Subscription
             | Operation::UaRuntime => {}
             Operation::Discover => self.da_discovery_failed(&ctx, message),
@@ -1285,6 +1460,8 @@ impl App {
                 .map(|s| s.protocol() == Protocol::OpcUa)
                 .unwrap_or(false);
             if !is_ua {
+                row.da_access_rights = info.da_access_rights;
+                row.da_unknown = false;
                 row.canonical_vt = info.type_id.map(crate::bff::model::VarType);
             } else {
                 row.ua_type_id = info.type_id;

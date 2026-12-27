@@ -3,7 +3,9 @@
 
 mod actions;
 mod dialogs;
+mod filters;
 mod grid;
+mod inspector;
 mod panels;
 
 #[cfg(test)]
@@ -32,8 +34,11 @@ const MAILBOX_INTERVAL: Duration = Duration::from_millis(50);
 struct State {
     app: App,
     grid: grid::GridState,
+    context: Option<grid::context::Context>,
+    inspector: Option<inspector::Inspector>,
     dialogs: dialogs::DialogState,
     panels: panels::PanelState,
+    filters: filters::Filters,
     sidebar: Option<f32>,
     workspace: Option<f32>,
 }
@@ -43,8 +48,11 @@ impl State {
         let mut s = Self {
             app,
             grid: Default::default(),
+            context: None,
+            inspector: None,
             dialogs: Default::default(),
             panels: Default::default(),
+            filters: Default::default(),
             sidebar: None,
             workspace: None,
         };
@@ -54,7 +62,7 @@ impl State {
     fn sync(&mut self) -> bool {
         let dirty = panels::sync(self) | grid::sync(self);
         dialogs::sync(self);
-        dirty
+        dirty | grid::context::sync(self) | inspector::sync(self)
     }
     fn active(&self) -> Option<&SessionView> {
         self.app
@@ -186,7 +194,8 @@ fn tabs(s: &State, k: &Kit) -> El {
                 s.sync();
             })
             .build(k)
-            .key(format!("session-{}", id.get()));
+            .key(format!("session-{}", id.get()))
+            .on_secondary_press(move |s: &mut State, point, _| grid::context::server(s, id, point));
         tabs = tabs.child(tab);
         if active {
             let close = tr(s.app.lang(), Tr::CloseTabTooltip);
@@ -220,6 +229,9 @@ fn section(s: &State, k: &Kit, title: Tr, controls: &[Action], body: El) -> El {
                 .shrink(),
         )
         .child(el().grow(1.0));
+    if title == Tr::MenuSignals {
+        header = header.child(filters::quality(s, false).build_trigger(k));
+    }
     for action in controls {
         if action.visible(s) {
             header = header.child(action.button(s, k, false));
@@ -253,6 +265,10 @@ fn workspace(s: &State, cx: &mut Cx<State>, k: &Kit) -> El {
         &[ByName, Read, Write, Remove, Columns],
         grid::table(s, cx, k),
     );
+    let mut table = row().grow(1.).min_h(0.).min_w(0.).child(table);
+    if let Some(details) = inspector::view(s, k) {
+        table = table.child(details);
+    }
     let browser = SplitPane::horizontal(
         s.sidebar
             .unwrap_or(LEFT_PANEL_DEFAULT_WIDTH / width.max(1.)),
@@ -355,8 +371,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(workspace(s, cx, k))
         .child(line(k))
         .child(status(s, k));
+    root = grid::header::overlay(s, cx, k, root);
     if let Some(overlay) = dialogs::view(s, cx, k).or_else(|| panels::modal(s, cx, k)) {
         root = root.child(overlay);
     }
-    root
+    grid::context::overlay(s, k, filters::overlay(s, k, root))
 }

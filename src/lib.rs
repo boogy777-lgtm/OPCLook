@@ -6,7 +6,7 @@ pub mod bff {
         pub use opclook_contract::net::NetworkBinding;
     }
     pub mod da_variant {
-        pub use opclook_engine::metadata::vt_name;
+        pub use opclook_engine::metadata::{server_state_name, vt_name};
     }
     pub mod ua {
         pub use opclook_engine::metadata::{

@@ -59,6 +59,7 @@ fn setup(now: Instant) -> (Engine<()>, SessionId, ItemKey) {
                     results: vec![(
                         key,
                         Ok(ItemInfo {
+                            da_access_rights: None,
                             ua_binding: None,
                             data_type: None,
                             type_id: None,
@@ -195,6 +196,7 @@ fn register_as(
                         results: vec![(
                             key,
                             Ok(ItemInfo {
+                                da_access_rights: None,
                                 ua_binding: None,
                                 data_type: None,
                                 type_id: None,
@@ -953,6 +955,7 @@ fn ua_timeout_for_removed_inflight_key_still_stops_other_pending_read() {
                     results: vec![(
                         other,
                         Ok(ItemInfo {
+                            da_access_rights: None,
                             ua_binding: None,
                             data_type: None,
                             type_id: None,
@@ -1594,6 +1597,7 @@ fn multi_key_batch_reports_independent_needs_and_missing_value() {
                     results: vec![(
                         second,
                         Ok(ItemInfo {
+                            da_access_rights: None,
                             ua_binding: None,
                             data_type: None,
                             type_id: None,

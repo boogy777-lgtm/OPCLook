@@ -136,6 +136,7 @@ pub(super) fn inspect(
 
 fn waiting(row: &Row, protocol: Protocol) -> bool {
     row.pending
+        || (row.da_awaiting_sample && !row.paused && !row.da_unknown)
         || matches!(row.quality, RowQuality::Waiting(_) | RowQuality::NoData(_))
         || matches!(&row.quality, RowQuality::Server(q) if q.waiting_for_initial_data(protocol))
 }
@@ -167,11 +168,17 @@ fn snapshot(
         {
             continue;
         }
-        let stale = disconnected || matches!(row.quality, RowQuality::Error(_));
-        let quality = if stale {
+        // A retained Watch sample can predate a pause or resume. An explicit
+        // read during pause is still valid, but a prior read is not evidence
+        // of a new sample. Preserve the existing IPC envelope and counters.
+        let unavailable =
+            disconnected || row.da_unknown || matches!(row.quality, RowQuality::Error(_));
+        let retained = row.da_awaiting_sample || row.removing;
+        let stale = unavailable || retained;
+        let quality = if unavailable {
             bad += 1;
             "bad"
-        } else if waiting(row, view.protocol()) {
+        } else if retained || waiting(row, view.protocol()) {
             pending += 1;
             "waiting"
         } else {

@@ -18,6 +18,39 @@ fn write_input_fits(text_bytes: usize, request_count: usize) -> bool {
 }
 
 impl Row {
+    pub(crate) fn registration_guard(&self) -> Option<Tr> {
+        if self.da_unknown {
+            Some(Tr::DaUncertain)
+        } else if self.removing {
+            Some(Tr::DaRemoving)
+        } else if self.pending {
+            Some(Tr::WaitingValue)
+        } else {
+            None
+        }
+    }
+
+    /// Manual refresh is allowed during pause. DA bit 0 is OPC_READABLE.
+    pub(crate) fn refresh_guard(&self, protocol: Protocol) -> Option<Tr> {
+        self.registration_guard().or_else(|| {
+            (protocol == Protocol::OpcDa && self.da_access_rights.is_none_or(|mask| mask & 1 == 0))
+                .then_some(Tr::InspectNoAccess)
+        })
+    }
+
+    /// DA bit 1 is OPC_WRITEABLE. Keep the server mask and the model's
+    /// normalized permission in agreement before acting on a saved selection.
+    pub(crate) fn write_guard(&self) -> Option<Tr> {
+        if let Some(reason) = self.registration_guard() {
+            return Some(reason);
+        }
+        if !self.ua_access_known {
+            return Some(Tr::UaAccessUnknown);
+        }
+        (!self.writable || self.da_access_rights.is_some_and(|mask| mask & 2 == 0))
+            .then_some(Tr::ReadOnly)
+    }
+
     /// Two branches can expose the same short name, such as Pump1/Run
     /// and Pump2/Run. A keyboard user cannot rely on the hover tooltip.
     pub(crate) fn write_target(&self) -> std::borrow::Cow<'_, str> {
@@ -36,8 +69,10 @@ impl App {
         };
         let protocol = view.protocol();
         let server_label = view.endpoint().display_name();
+        let original_len = self.rows.len();
         let mut specs = Vec::new();
         let mut added = 0usize;
+        let mut existing = 0usize;
         let mut exhausted = false;
         for (item_id, display_name) in items {
             if item_id.trim().is_empty() {
@@ -46,6 +81,7 @@ impl App {
             // Index lookup (A4): a CSV import or an add-children job calls this
             // once per item, so a scan of all rows would be O(N^2).
             if self.has_row_for_item(session, &item_id) {
+                existing = existing.saturating_add(1);
                 continue;
             }
             let Some(key) = self.next_key else {
@@ -65,10 +101,16 @@ impl App {
                 key,
                 session,
                 item_id: item_id.clone(),
-                display_name: display_name.clone(),
+                display_name,
                 server_label: server_label.clone(),
                 data_type: None,
                 canonical_vt: None,
+                da_access_rights: None,
+                da_unknown: false,
+                removing: false,
+                paused: false,
+                pause_pending: false,
+                da_awaiting_sample: false,
                 write_type: None,
                 writable: false,
                 ua_access_known: true,
@@ -96,7 +138,10 @@ impl App {
             added += 1;
         }
         if specs.is_empty() {
-            if !exhausted {
+            if existing != 0 {
+                self.journal
+                    .info_l(Tr::RegistrationSent, &[&existing, &existing, &0]);
+            } else if !exhausted {
                 self.journal.info_l(Tr::AddFailedEmpty, &[]);
             }
             return false;
@@ -107,19 +152,26 @@ impl App {
                 session,
                 protocol,
                 CommandKind::AddItems { items: specs },
-                PendingCtx::AddKeys(keys.clone()),
+                PendingCtx::AddKeys(keys),
             )
             .is_some()
         {
-            self.journal.info_l(Tr::AddedSignals, &[&added.to_string()]);
+            self.journal.info_l(
+                Tr::RegistrationSent,
+                &[&added.saturating_add(existing), &existing, &added],
+            );
             true
         } else {
-            self.remove_rows(&keys.into_iter().collect());
+            // This command has not left the GUI. Only the newly appended
+            // suffix needs rollback, with no second list of item keys.
+            self.rows.truncate(original_len);
+            self.rows_changed();
             false
         }
     }
 
     pub(super) fn register_rows(&mut self, session: SessionId) {
+        self.properties.clear_session(session);
         let Some(view) = self.session(session) else {
             return;
         };
@@ -133,6 +185,15 @@ impl App {
         let initial = specs.is_empty();
         for row in self.rows.iter_mut().filter(|r| r.session == session) {
             row.pending = true;
+            row.da_unknown = false;
+            row.removing = false;
+            row.pause_pending = false;
+            row.da_awaiting_sample = protocol == Protocol::OpcDa;
+            row.da_access_rights = None;
+            if protocol == Protocol::OpcDa {
+                row.writable = false;
+                row.canonical_vt = None;
+            }
             if protocol == Protocol::OpcUa {
                 row.writable = false;
                 row.ua_access_known = false;
@@ -161,7 +222,7 @@ impl App {
                     session,
                     protocol,
                     CommandKind::AddItems { items: specs },
-                    PendingCtx::AddKeys(keys.clone()),
+                    PendingCtx::AddKeys(keys),
                 )
                 .is_none()
             {
@@ -180,6 +241,37 @@ impl App {
         let Some(id) = self.active_session else {
             return;
         };
+        let Some(protocol) = self.session_protocol(id) else {
+            return;
+        };
+        self.sync_table_view();
+        if self.selected_rows.is_empty() {
+            return;
+        }
+        // Check the whole selection before enqueueing any demand. F5,
+        // the toolbar and the context menu all enter here.
+        let mut count = 0usize;
+        for &position in self.visible_row_positions().iter() {
+            let Some(row) = self
+                .rows
+                .get(position)
+                .filter(|r| self.selected_rows.contains(&r.key))
+            else {
+                continue;
+            };
+            if let Some(reason) = row.refresh_guard(protocol) {
+                self.journal.error_l(reason, &[]);
+                self.status = tr(self.lang(), reason).to_owned();
+                return;
+            }
+            count += 1;
+            if count == self.selected_rows.len() {
+                break;
+            }
+        }
+        if count != self.selected_rows.len() {
+            return;
+        }
         let mut failure = None;
         for key in &self.selected_rows {
             if let Err(reason) = self.engine.request_refresh(id, *key) {
@@ -197,6 +289,7 @@ impl App {
     }
 
     pub fn remove_selected_rows(&mut self) {
+        self.sync_table_view();
         if self.selected_rows.is_empty() {
             return;
         }
@@ -206,6 +299,9 @@ impl App {
             .iter()
             .filter(|r| self.selected_rows.contains(&r.key))
         {
+            if !self.row_shown(row) {
+                return;
+            }
             if let Some(view) = self.sessions.iter().find(|s| s.id == row.session) {
                 if let Some(entry) = by_session.iter_mut().find(|e| e.0 == row.session) {
                     entry.2.push(row.key);
@@ -216,6 +312,10 @@ impl App {
         }
         let mut removed = std::collections::HashSet::new();
         for (session, protocol, keys) in by_session {
+            if protocol == Protocol::OpcDa {
+                self.remove_da(session, keys, &mut removed);
+                continue;
+            }
             if self
                 .send(
                     session,
@@ -242,6 +342,7 @@ impl App {
 impl App {
     pub fn open_write_dialog(&mut self, keys: Vec<ItemKey>) {
         let mut keys: Vec<ItemKey> = if keys.is_empty() {
+            self.sync_table_view();
             self.selected_rows.iter().copied().collect()
         } else {
             keys
@@ -381,11 +482,15 @@ impl App {
             if row.session != session {
                 return Err(tr(lang, Tr::SameServerMsg).to_owned());
             }
-            if !row.ua_access_known {
-                return Err(tr(lang, Tr::UaAccessUnknown).to_owned());
+            if !self.row_shown(row) {
+                return Err(tr(lang, Tr::PaletteWriteStale).to_owned());
             }
-            if !row.writable {
-                return Err(fmt(lang, Tr::NotWritable, &[&row.display_name]));
+            if let Some(reason) = row.write_guard() {
+                return Err(if reason == Tr::ReadOnly {
+                    fmt(lang, Tr::NotWritable, &[&row.display_name])
+                } else {
+                    tr(lang, reason).to_owned()
+                });
             }
             if self
                 .engine
@@ -556,11 +661,8 @@ impl App {
 
     /// Key of the row at `index` in the table's visible list (V1).
     pub fn row_key(&self, index: usize) -> Option<ItemKey> {
-        self.rows
-            .iter()
-            .filter(|row| self.row_shown(row))
-            .nth(index)
-            .map(|row| row.key)
+        let position = *self.visible_row_positions().get(index)?;
+        self.rows.get(position).map(|row| row.key)
     }
 
     pub fn select_only(&mut self, index: usize) {
@@ -649,18 +751,18 @@ impl App {
     /// focus stays on a row), so Delete / Enter / Ctrl+C act right away.
     pub fn select_all_rows(&mut self) {
         self.table_additive_base = None;
-        let keys: HashSet<ItemKey> = self
-            .rows
-            .iter()
-            .filter(|row| self.row_shown(row))
-            .map(|row| row.key)
-            .collect();
-        if keys.is_empty() {
-            self.selected_rows.clear();
+        let visible = self.visible_row_positions();
+        self.selected_rows.clear();
+        if visible.is_empty() {
             return;
         }
-        let count = keys.len();
-        self.selected_rows = keys;
+        let count = visible.len();
+        self.selected_rows.reserve(count);
+        self.selected_rows.extend(
+            visible
+                .iter()
+                .filter_map(|&pos| self.rows.get(pos).map(|row| row.key)),
+        );
         self.table_focus = Some(self.table_focus.unwrap_or(0).min(count - 1));
         self.table_focus_key = self.table_focus.and_then(|index| self.row_key(index));
         if self.table_anchor.is_none() {
@@ -680,15 +782,23 @@ impl App {
         if self.selected_rows.is_empty() {
             return None;
         }
-        let mut lines = Vec::new();
-        for row in self
-            .rows
-            .iter()
-            .filter(|r| self.selected_rows.contains(&r.key))
-        {
-            lines.push(format!("{}\t{}", row.display_name, row.value));
+        use std::fmt::Write as _;
+        let mut output = String::new();
+        let mut copied = 0usize;
+        for &position in self.visible_row_positions().iter() {
+            let row = self.rows.get(position)?;
+            if self.selected_rows.contains(&row.key) {
+                if copied > 0 {
+                    output.push('\n');
+                }
+                write!(&mut output, "{}\t{}", row.display_name, row.value).ok()?;
+                copied += 1;
+                if copied == self.selected_rows.len() {
+                    return Some(output);
+                }
+            }
         }
-        Some(lines.join("\n"))
+        None
     }
 }
 
@@ -860,6 +970,73 @@ mod write_preflight_tests {
         app.open_write_dialog(vec![a, b]);
         app.dialogs.write.text = "5".into();
         (app, b)
+    }
+
+    #[test]
+    fn write_confirmation_rejects_stale_unregistered_and_hidden_group_members() {
+        for change in 0..5 {
+            let mut app = App::new_test();
+            app.record_dispatches_for_test();
+            let sid = SessionId::FIRST;
+            app.seed_session(sid, EndpointSpec::da("", "Write.Test"));
+            let first = app.seed_writable_row(sid, "A", "A", Value::I64(1));
+            let second = app.seed_writable_row(sid, "B", "B", Value::I64(2));
+            app.rows[0].da_access_rights = Some(3);
+            app.rows[1].da_access_rights = Some(3);
+            app.settings.view.options.confirm_write = true;
+            app.open_write_dialog(vec![first, second]);
+            app.dialogs.write.text = "5".into();
+            app.apply_write();
+            assert!(app.dialogs.confirm.is_some());
+            let row = app.rows.iter_mut().find(|row| row.key == second).unwrap();
+            match change {
+                0 => row.da_unknown = true,
+                1 => row.removing = true,
+                2 => row.pending = true,
+                3 => row.da_access_rights = Some(1),
+                _ => app.set_watch_filter(WatchFilter::Issues),
+            }
+            app.confirm_yes();
+            assert!(app.dispatched_for_test().is_empty());
+            assert!(app.dialogs.write.error.is_some());
+        }
+    }
+
+    #[test]
+    fn manual_refresh_preflights_every_da_target_without_reactivating_a_paused_row() {
+        let sid = SessionId::FIRST;
+        let mut app = App::new_test();
+        app.record_dispatches_for_test();
+        app.seed_session(sid, EndpointSpec::da("", "Refresh.Test"));
+        let first = app.seed_row(sid, "A", "A", Value::I64(1));
+        app.seed_row(sid, "B", "B", Value::I64(2));
+        app.rows[0].da_access_rights = Some(1);
+        app.rows[0].paused = true;
+        app.rows[1].da_access_rights = Some(2);
+        app.sync_fixture_sessions();
+        app.select_all_rows();
+        let due = |app: &mut App| {
+            app.engine
+                .due(Instant::now(), Duration::from_secs(60), None)
+        };
+        app.refresh_selected_values();
+        assert_eq!(app.status, tr(app.lang(), Tr::InspectNoAccess));
+        assert!(due(&mut app).is_empty());
+        app.rows[1].da_access_rights = Some(3);
+        app.rows[1].da_unknown = true;
+        app.refresh_selected_values();
+        assert!(due(&mut app).is_empty());
+        app.select_only(0);
+        app.refresh_selected_values();
+        if cfg!(windows) {
+            assert!(
+                matches!(due(&mut app).as_slice(), [opclook_engine::Due::Read { keys, .. }] if keys == &[first])
+            );
+        } else {
+            assert_eq!(app.status, tr(app.lang(), Tr::AcquisitionUnsupported));
+            assert!(due(&mut app).is_empty());
+        }
+        assert!(app.rows[0].paused);
     }
 
     #[test]

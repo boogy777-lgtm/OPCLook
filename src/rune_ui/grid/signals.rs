@@ -70,17 +70,11 @@ fn nesting(s: &State, i: usize) -> TableRowNesting {
     }
 }
 
-fn visible_index(app: &App, key: ItemKey) -> Option<usize> {
-    app.visible_row_positions()
-        .iter()
-        .position(|&i| app.rows().get(i).is_some_and(|r| r.key == key))
-}
-
 fn toggle(s: &mut State, id: &str, open: bool) {
     let Some((key, path)) = decode(id) else {
         return;
     };
-    let Some(index) = visible_index(&s.app, key) else {
+    let Some(index) = s.app.visible_row_index(key) else {
         return;
     };
     let current = if path.is_empty() {
@@ -116,7 +110,7 @@ fn open(s: &mut State, id: &str) {
     let Some(key) = id.parse().ok().and_then(ItemKey::new) else {
         return;
     };
-    if visible_index(&s.app, key).is_some() {
+    if s.app.visible_row_index(key).is_some() {
         s.app.open_write_dialog(vec![key]);
     }
 }
@@ -153,7 +147,7 @@ pub(super) fn sync_selection(s: &mut State) {
 
 fn select(s: &mut State, id: &str) {
     let Some((key, _)) = decode(id) else { return };
-    let Some(i) = visible_index(&s.app, key) else {
+    let Some(i) = s.app.visible_row_index(key) else {
         return;
     };
     s.app.focus_row_only(i);
@@ -173,6 +167,59 @@ fn status(row: &Row, kit: &Kit) -> (&'static Icon, Color) {
 }
 
 fn signal(app: &App, row: &Row, id: ColumnId, kit: &Kit) -> Cell {
+    if id == ColumnId::Status && (row.removing || row.da_unknown) {
+        let label = tr(
+            app.lang(),
+            if row.removing {
+                Tr::DaRemoving
+            } else {
+                Tr::DaUncertain
+            },
+        );
+        return Cell::el(
+            icon(
+                if row.removing {
+                    &glyphs::CLOCK
+                } else {
+                    &glyphs::WARNING
+                },
+                kit.ty.ui.size,
+            )
+            .color(kit.c.warning.fg)
+            .help(label),
+        )
+        .label(label);
+    }
+    if row.paused || row.pause_pending {
+        let marker = tr(
+            app.lang(),
+            if row.pause_pending {
+                Tr::DaChanging
+            } else {
+                Tr::DaPaused
+            },
+        );
+        match id {
+            ColumnId::Status => {
+                return Cell::el(
+                    icon(&glyphs::CLOCK, kit.ty.ui.size)
+                        .color(kit.c.text_muted)
+                        .help(marker),
+                )
+                .label(marker);
+            }
+            ColumnId::FullName => {
+                return Cell::el(
+                    text(format!("{} · {marker}", row.display_name))
+                        .font(kit.ty.text_small)
+                        .truncate()
+                        .help(&row.item_id),
+                )
+                .label(&row.item_id);
+            }
+            _ => {}
+        }
+    }
     let colors = app.settings.view.options.show_colors;
     match id {
         ColumnId::Status => {
@@ -227,7 +274,7 @@ fn signal(app: &App, row: &Row, id: ColumnId, kit: &Kit) -> Cell {
     }
 }
 
-fn cell(s: &State, i: usize, column: ColumnId, kit: &Kit) -> Cell {
+fn cell(s: &State, i: usize, column: ColumnId, tree_column: ColumnId, kit: &Kit) -> Cell {
     match lines(s).get(i) {
         Some(TableLine::Row { position, .. }) => s
             .app
@@ -241,7 +288,11 @@ fn cell(s: &State, i: usize, column: ColumnId, kit: &Kit) -> Cell {
             numeric,
             ..
         }) => match column {
-            ColumnId::FullName => Cell::text(name).muted(),
+            id if id == tree_column => match id {
+                ColumnId::Type => Cell::text(format!("{name} · {type_text}")).muted(),
+                ColumnId::Value => Cell::text(format!("{name} · {value_text}")),
+                _ => Cell::text(name).muted(),
+            },
             ColumnId::Value if *numeric => Cell::text(value_text).mono(),
             ColumnId::Value => Cell::text(value_text),
             ColumnId::Type => Cell::text(type_text).muted(),
@@ -251,22 +302,9 @@ fn cell(s: &State, i: usize, column: ColumnId, kit: &Kit) -> Cell {
     }
 }
 
-fn columns(app: &App) -> Vec<ColumnId> {
-    let mut cols: Vec<_> = app
-        .settings
-        .resolved_order()
-        .into_iter()
-        .filter(|&id| app.settings.view.columns.is_visible(id))
-        .collect();
-    if cols.is_empty() {
-        cols.push(ColumnId::FullName);
-    }
-    cols
-}
-
 fn reorder(s: &mut State, from: usize, to: usize) {
     s.grid.table.reset_column_order();
-    let Some(&id) = columns(&s.app).get(from) else {
+    let Some(&id) = s.app.settings.watch_columns().get(from) else {
         return;
     };
     let gap = if to > from { to.saturating_add(1) } else { to };
@@ -277,17 +315,64 @@ fn reorder(s: &mut State, from: usize, to: usize) {
 
 pub(super) fn view(s: &State, kit: &Kit) -> El {
     let lang = s.app.lang();
+    let columns = s.app.settings.watch_columns();
+    // A structured value must remain expandable even if the name is hidden.
+    // Prefer a text column over the narrow status indicator.
+    let tree_column = if columns.contains(&ColumnId::FullName) {
+        ColumnId::FullName
+    } else {
+        columns
+            .iter()
+            .copied()
+            .find(|id| *id != ColumnId::Status)
+            .unwrap_or(ColumnId::Status)
+    };
     let mut table = Table::new(
         |s: &State| &s.grid.table,
         |s: &mut State| &mut s.grid.table,
         |s| lines(s).len(),
         row_id,
     )
+    .version(s.app.table_keys_revision())
     .name(tr(lang, Tr::MenuSignals))
     .scroll_wide(true)
+    .frozen_columns(usize::from(s.app.settings.view.columns.name_pinned))
+    .on_header_secondary_press(|s, _, point, _| {
+        if !s.modal() {
+            s.grid.header = Some(super::header::Anchor::Pointer(point));
+        }
+    })
     .scroll_bar(true)
     .keyboard_resize(true)
     .selectable_cells(true)
+    .row(|s, i, row| {
+        // Only top-level rows can be command targets. Capture a scalar key
+        // rather than formatting a second string for every mounted row.
+        let lines = lines(s);
+        let Some(TableLine::Row { position, .. }) = lines.get(i) else {
+            return row;
+        };
+        let Some(item) = s.app.rows().get(*position) else {
+            return row;
+        };
+        let (key, session, generation) = (item.key, item.session, s.grid.generation);
+        row.on_secondary_press(move |s: &mut State, point, tx| {
+            if s.modal()
+                || s.grid.generation != generation
+                || s.app.active_session != Some(session)
+                || s.app.visible_row_index(key).is_none()
+            {
+                return;
+            }
+            let id = key.to_string();
+            if !s.grid.table.is_selected(&id) {
+                s.grid.table.select(&id);
+            }
+            select(s, &id);
+            tx.focus("signals", false);
+            super::context::watch(s, key, point);
+        })
+    })
     .on_select(|s, key, _| select(s, key))
     .on_open(|s, key, tx| {
         if !tx.key_repeat() && tx.mods().is_empty() && !s.modal() {
@@ -295,8 +380,8 @@ pub(super) fn view(s: &State, kit: &Kit) -> El {
         }
     })
     .on_reorder(|s, from, to, _| reorder(s, from, to));
-    let mut ids = Vec::new();
-    for id in columns(&s.app) {
+    let mut ids = Vec::with_capacity(columns.len());
+    for id in columns {
         let key = format!("{id:?}");
         let mut column = TableColumn::new(&key, tr(lang, id.title_tr()))
             .label(tr(lang, id.hint_tr()))
@@ -307,13 +392,16 @@ pub(super) fn view(s: &State, kit: &Kit) -> El {
                 .min(style.cell_pad * 2.0 + kit.ty.ui.size)
                 .align(Align::Center);
         } else if id == ColumnId::FullName {
-            column = column.row_header(true).min(id.width()).flex(1.0);
+            column = column.min(id.width()).flex(1.0);
+        } else if id == ColumnId::Value {
+            column = column.align(Align::End);
+        }
+        if id == tree_column {
+            column = column.row_header(true);
             table = table
                 .tree_column(&key)
                 .row_nesting(nesting)
                 .on_toggle(|s, key, open, _| toggle(s, key, open));
-        } else if id == ColumnId::Value {
-            column = column.align(Align::End);
         }
         table = table.column(column);
         ids.push((key, id));
@@ -321,12 +409,13 @@ pub(super) fn view(s: &State, kit: &Kit) -> El {
     let palette = kit.clone();
     table
         .cell(move |s, i, column| {
-            ids.iter()
-                .find(|(key, _)| key == column)
-                .map_or_else(|| Cell::text(""), |(_, id)| cell(s, i, *id, &palette))
+            ids.iter().find(|(key, _)| key == column).map_or_else(
+                || Cell::text(""),
+                |(_, id)| cell(s, i, *id, tree_column, &palette),
+            )
         })
         .build(s, kit)
-        .on_key_preview(super::super::ignore_modified_enter)
+        .on_key_preview(super::header::key)
         .on_focus_change(|s: &mut State, focused, _| {
             if focused {
                 s.app.tree_focused = false;

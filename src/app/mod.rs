@@ -23,9 +23,12 @@ use std::time::{Duration, Instant};
 
 pub mod actions;
 mod automation;
+pub(crate) mod csv;
+mod da_changes;
 mod dialogs;
 mod events;
 mod present;
+mod properties;
 mod row_index;
 mod runtime;
 mod search;
@@ -54,12 +57,13 @@ pub use state::{
     write_type_choices,
 };
 pub use value_time::{TimeOrder, TimeSelection};
-pub use view::{CHANGE_FLASH, MAX_FIELD_LINES, TableLine, is_numeric_value};
+pub use view::{CHANGE_FLASH, MAX_FIELD_LINES, TableLine, WatchFilter, is_numeric_value};
 
 use self::present::{is_loopback_host, operation_label};
 
 pub struct App {
     control: Option<Box<automation::Control>>,
+    properties: properties::Cache,
     engine: Engine<PendingCtx>,
     read_observations:
         std::sync::Arc<std::sync::Mutex<opclook_contract::read_observer::ReadObservations>>,
@@ -71,6 +75,7 @@ pub struct App {
     rows_revision: u64,
     table_cache:
         std::cell::RefCell<Option<(std::rc::Rc<Vec<usize>>, u64, std::rc::Rc<Vec<TableLine>>)>>,
+    table_keys_revision: std::cell::Cell<u64>,
     detail_revision: u64,
     visible_cache: std::cell::RefCell<Option<(u64, Option<SessionId>, std::rc::Rc<Vec<usize>>)>>,
     pub journal: Journal,
@@ -94,6 +99,8 @@ pub struct App {
     /// Session whose rows the table showed last frame (V1); a change drops
     /// the selection so it never spans tabs.
     table_view_session: Option<SessionId>,
+    watch_filter: WatchFilter,
+    filter_dirty: bool,
     /// Structured / array values expanded in the table (V3): the row and the
     /// path of field indices from the row value down to the expanded node.
     expanded_values: HashSet<(ItemKey, Vec<u32>)>,
@@ -179,6 +186,13 @@ pub(super) enum PendingCtx {
     /// One `Write` of a batch: if no reply ever comes, the write is reported
     /// as failed for this row so the batch counters can complete (K1).
     WriteKey(ItemKey),
+    DaActive {
+        keys: Vec<ItemKey>,
+        active: bool,
+    },
+    DaRemove(Vec<ItemKey>),
+    DaValidate,
+    Properties(ItemKey),
     /// `AddItems` of these rows: if the whole command fails or never answers
     /// the rows must leave the "waiting" state (K1).
     AddKeys(Vec<ItemKey>),
@@ -231,6 +245,7 @@ impl App {
     }
 
     fn rows_changed(&mut self) {
+        self.filter_dirty |= self.watch_filter != WatchFilter::All;
         self.table_additive_base = None;
         self.rows_revision = self.rows_revision.wrapping_add(1);
         self.detail_revision = self.detail_revision.wrapping_add(1);
@@ -320,6 +335,7 @@ impl App {
             rows: Vec::new(),
             rows_revision: 0,
             table_cache: std::cell::RefCell::new(None),
+            table_keys_revision: std::cell::Cell::new(0),
             detail_revision: 0,
             visible_cache: std::cell::RefCell::new(None),
             journal: Journal::default(),
@@ -337,12 +353,15 @@ impl App {
             tree_focus: None,
             tree_focused: false,
             table_view_session: None,
+            watch_filter: WatchFilter::All,
+            filter_dirty: false,
             expanded_values: HashSet::new(),
             last_update: None,
             bottom_tab: BottomTab::Journal,
             status_popup: false,
             write_batch: WriteBatch::default(),
             csv_import: None,
+            properties: Default::default(),
             add_children: Default::default(),
             next_session: Some(SessionId::FIRST),
             next_key: Some(ItemKey::FIRST),
@@ -920,6 +939,7 @@ impl App {
     /// Clear the UI state associated with a link that can no longer answer.
     /// Reconnect policy remains owned by Engine and is projected separately.
     pub(super) fn mark_link_lost(&mut self, session: SessionId, reason: Option<&str>) {
+        self.properties.clear_session(session);
         self.cancel_add_children(session);
         self.clear_pending_requests(session);
         if let Some(view) = self.sessions.iter_mut().find(|view| view.id == session) {
@@ -944,8 +964,15 @@ impl App {
     /// quality with the localized stale text. Used whenever the link is lost
     /// (`Disconnected`, a manual disconnect, a failed connectivity test).
     pub(super) fn mark_session_rows_stale(&mut self, session: SessionId) {
+        self.quality_changed(session);
         let text = tr(self.lang(), Tr::StaleData).to_string();
         for row in self.rows.iter_mut().filter(|r| r.session == session) {
+            if row.da_access_rights.take().is_some() {
+                row.writable = false;
+                row.canonical_vt = None;
+            }
+            row.removing = false;
+            row.pause_pending = false;
             row.quality = RowQuality::Error(text.clone());
             row.pending_push = None;
         }
@@ -1140,6 +1167,12 @@ impl App {
             server_label,
             data_type: None,
             canonical_vt: None,
+            da_access_rights: None,
+            da_unknown: false,
+            removing: false,
+            paused: false,
+            pause_pending: false,
+            da_awaiting_sample: false,
             write_type: None,
             writable: false,
             ua_access_known: true,

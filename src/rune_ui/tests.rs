@@ -5,6 +5,8 @@ use rune::{Env, Key, KeyEvent, Runtime};
 
 #[path = "browse_tests.rs"]
 mod browse_tests;
+#[path = "watch_gallery.rs"]
+mod watch_gallery;
 #[path = "write_tests.rs"]
 mod write_tests;
 
@@ -300,6 +302,9 @@ fn initial_ua_tab_does_not_dispatch_da_until_the_user_opens_da() {
     );
 }
 
+#[path = "watch_tests.rs"]
+mod watch_tests;
+
 /// Export the actual Rune views against an isolated, in-memory test session.
 /// The .invalid endpoint is only a display label. No network request is made.
 #[test]
@@ -317,10 +322,25 @@ fn render_desktop_gallery() {
     let (width, height) = (1440u32, 900u32);
     let render = |app: App, file: &str| {
         let mut rt = desktop(app, (width as f32, height as f32));
-        if file == "OPCLook-Discovery.png" {
+        if file.starts_with("OPCLook-Diagnostics-") {
+            watch_tests::diagnostic_scene(&mut rt, file.ends_with("Properties.png"));
+        } else if file == "OPCLook-Discovery.png" {
             rt.click("ua-found-trigger");
+        } else if file == "OPCLook-Watch-Columns.png" {
+            let (x, y) = rt.find("FullName").unwrap();
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            rt.frame(0.);
+            rt.click("watch-pin-name");
+        } else if file == "OPCLook-Inspector.png" {
+            let key = rt.state.app.row_key(0).unwrap();
+            rt.click(&key.to_string());
+            inspector::show_value(&mut rt.state, key);
+            rt.invalidate();
         } else if file == "OPCLook-MCP.png" {
             rt.click("tab-Journal");
+        } else if file.starts_with("OPCLook-Filters-") {
+            watch_gallery::filter_controls(&mut rt);
         }
         for _ in 0..30 {
             rt.frame(1. / 60.);
@@ -345,6 +365,15 @@ fn render_desktop_gallery() {
         )
         .unwrap();
     };
+
+    render(
+        watch_tests::station(Lang::En, Theme::Light),
+        "OPCLook-Diagnostics-Session.png",
+    );
+    render(
+        watch_tests::station(Lang::Zh, Theme::Dark),
+        "OPCLook-Diagnostics-Properties.png",
+    );
 
     let url = "opc.tcp://demo.invalid:4840";
     let demo = |theme: Theme| {
@@ -466,6 +495,39 @@ fn render_desktop_gallery() {
         app.journal.info_l(Tr::ControlDone, &[&2]);
         render(app, "OPCLook-MCP.png");
     }
+    render(demo(Theme::Light), "OPCLook-Watch-Columns.png");
+    {
+        use crate::bff::model::{Quality, ValueOrigin, ValueTimes, VarType};
+        let mut app = App::new_test();
+        app.settings.view.options.theme = Theme::Dark;
+        let sid = SessionId::FIRST;
+        app.seed_session(sid, EndpointSpec::da("", "Demo.Simulation"));
+        let now = chrono::Utc::now();
+        for (i, (tag, value)) in [
+            ("PT101", 1.24),
+            ("PT102", 2.67),
+            ("TT101", 41.8),
+            ("FT101", 8.5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.seed_row(sid, &format!("Plant.Pump.{tag}"), tag, Value::F64(value));
+            let row = app.rows_mut_for_test().last_mut().unwrap();
+            row.da_access_rights = Some(1);
+            row.canonical_vt = Some(VarType::R8);
+            row.data_type = Some("VT_R8".into());
+            row.timestamp = Some(now);
+            row.times = ValueTimes::da(Some(now), now, ValueOrigin::Subscription);
+            row.quality = crate::app::RowQuality::Server(Quality::from_da(if i == 0 {
+                0x0044
+            } else {
+                0x00C0
+            }));
+        }
+        app.status = "Демонстрационные данные OPC DA".into();
+        render(app, "OPCLook-Inspector.png");
+    }
     for (name, theme) in [
         ("OPCLook-About.png", Theme::Light),
         ("OPCLook-Update.png", Theme::Dark),
@@ -562,6 +624,7 @@ fn render_desktop_gallery() {
     settings.open_options_dialog();
     render(settings, "OPCLook-Settings.png");
     render(demo(Theme::Light), "OPCLook-Light.png");
+    watch_gallery::scenes(render);
 }
 
 #[test]

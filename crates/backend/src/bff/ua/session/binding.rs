@@ -239,6 +239,7 @@ impl UaSession {
             diagnostic,
         };
         let info = ItemInfo {
+            da_access_rights: None,
             data_type,
             type_id,
             writable,

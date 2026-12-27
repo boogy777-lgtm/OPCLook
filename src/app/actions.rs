@@ -1,7 +1,27 @@
 //! GUI-local actions. Availability is a read-only query; execution rechecks it.
 use super::App;
+use crate::bff::model::{CommandKind, RequestId};
 use crate::i18n::Tr;
 use opclook_contract::actions::ActionId;
+
+impl App {
+    /// Compare a captured action with the Engine's actual connection epoch.
+    pub(crate) fn active_connection_id(&self) -> Option<RequestId> {
+        self.engine.connection_id(self.active_session?)
+    }
+
+    /// Use the same session worker and event path as the periodic link test.
+    pub(crate) fn check_active_link(&mut self) {
+        if let Some(id) = self.active_session
+            && let Some(view) = self.session(id)
+            && view.state == super::SessionState::Connected
+            && !view.read_in_flight
+            && self.active_connection_id().is_some()
+        {
+            self.send(id, view.protocol(), CommandKind::Test);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UiAction {
@@ -176,10 +196,11 @@ impl App {
                 else {
                     return Some(Tr::PaletteSelectOne);
                 };
-                if !row.writable {
-                    return Some(Tr::ReadOnly);
+                if !self.row_shown(row) {
+                    return Some(Tr::PaletteWriteStale);
                 }
-                self.write_unavailable(session, protocol)
+                row.write_guard()
+                    .or_else(|| self.write_unavailable(session, protocol))
             }
             ActionId::OpenConnectDialog => None,
         }

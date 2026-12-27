@@ -30,6 +30,9 @@ pub struct CsvImportRow {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CsvImportState {
+    Preview,
+    Validating,
+    Reviewed,
     Running,
     Cancelled,
     Completed,
@@ -44,6 +47,7 @@ pub struct CsvImportJob {
     pub loaded: usize,
     /// Rows not yet dispatched to the gateway.
     pub remaining: Vec<CsvImportRow>,
+    pub(crate) validation: super::csv::Validation,
 }
 
 /// Stable row keys for one tracked addition, including pre-existing rows.
@@ -158,6 +162,7 @@ pub struct SessionView {
     pub(super) deferred_expansions: std::collections::VecDeque<u64>,
     tree_visible_cache: std::cell::RefCell<Option<std::rc::Rc<Vec<usize>>>>,
     pub next_tree_id: u64,
+    pub(super) da_snapshot: Option<(super::RequestId, crate::bff::model::DaSnapshot)>,
     pub context_generation: Option<u64>,
     pub root_loaded: bool,
     pub root_loading: bool,
@@ -185,6 +190,7 @@ impl SessionView {
             deferred_expansions: Default::default(),
             tree_visible_cache: std::cell::RefCell::new(None),
             next_tree_id: 1,
+            da_snapshot: None,
             context_generation: Some(1),
             root_loaded: false,
             root_loading: false,
@@ -357,6 +363,14 @@ pub struct Row {
     pub server_label: String,
     pub data_type: Option<String>,
     pub canonical_vt: Option<VarType>,
+    pub da_access_rights: Option<u32>,
+    pub paused: bool,
+    pub pause_pending: bool,
+    /// Retain the last value in Watch, but do not advertise a sample from
+    /// before the last confirmed activation change as current over IPC.
+    pub(super) da_awaiting_sample: bool,
+    pub removing: bool,
+    pub da_unknown: bool,
     pub write_type: Option<VarType>,
     pub writable: bool,
     pub ua_access_known: bool,

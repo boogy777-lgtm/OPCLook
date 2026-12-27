@@ -138,8 +138,11 @@ impl Form<'_> {
         } else if let Some(dt) = &first.data_type {
             body = body.child(self.note(fmt(lang, Tr::ServerDataType, &[dt])));
         }
-        let unavailable = app.write_dialog_unavailable(first.session, protocol);
-        let enabled = first.writable && unavailable.is_none();
+        let unavailable = app
+            .write_dialog_unavailable(first.session, protocol)
+            .or_else(|| (!app.row_shown(first)).then_some(Tr::PaletteWriteStale))
+            .or_else(|| first.write_guard());
+        let enabled = unavailable.is_none();
         let types = write_type_choices(protocol)
             .iter()
             .enumerate()
@@ -163,15 +166,6 @@ impl Form<'_> {
             ));
         if let Some(reason) = unavailable {
             body = body.child(self.error(tr(lang, reason)));
-        } else if !first.writable {
-            body = body.child(self.error(tr(
-                lang,
-                if first.ua_access_known {
-                    Tr::ReadOnly
-                } else {
-                    Tr::UaAccessUnknown
-                },
-            )));
         } else if app.settings.view.options.confirm_write {
             body = body.child(self.note(tr(lang, Tr::ConfirmAfterWrite)));
         }

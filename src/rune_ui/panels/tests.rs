@@ -65,6 +65,64 @@ fn column_arrow_changes_order_without_closing_the_dialog() {
 }
 
 #[test]
+fn csv_dialog_validation_is_opt_in_and_escape_discards_pending_preview() {
+    use crate::bff::model::{EndpointSpec, SessionId};
+    let mut app = App::new_test();
+    app.seed_session(SessionId::FIRST, EndpointSpec::da("", "A.OPC"));
+    app.record_dispatches_for_test();
+    csv::start_csv_import(&mut app, "A.OPC;tag;name\n".into());
+    let mut rt = workspace(app);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.app.dispatched_for_test().is_empty());
+    rt.click("csv-check");
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.app.csv_import.as_ref().unwrap().state,
+        CsvImportState::Validating
+    );
+    assert_eq!(
+        rt.state
+            .app
+            .pending_request_ids_for_test(SessionId::FIRST)
+            .len(),
+        1
+    );
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(0.0);
+    assert!(rt.state.app.csv_import.is_none());
+    assert!(
+        rt.state
+            .app
+            .pending_request_ids_for_test(SessionId::FIRST)
+            .is_empty()
+    );
+    assert!(rt.state.app.rows().is_empty());
+}
+
+#[test]
+fn large_csv_validation_scrolls_without_dispatching_more_batches() {
+    use crate::bff::model::{EndpointSpec, SessionId};
+    let mut app = App::new_test();
+    app.seed_session(SessionId::FIRST, EndpointSpec::da("", "A.OPC"));
+    app.record_dispatches_for_test();
+    csv::start_csv_import(&mut app, "A.OPC;tag;name\n".repeat(10_000));
+    app.start_csv_validation();
+    let mut rt = workspace(app);
+    rt.settle_all();
+    rt.frame(0.);
+    let (x, y) = rt.find("csv-viewport").unwrap();
+    let before = rt.scroll_offset_f64("csv-viewport").unwrap().1;
+    rt.wheel(x, y, -240.);
+    for _ in 0..15 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.scroll_offset_f64("csv-viewport").unwrap().1 > before);
+    assert_eq!(rt.state.app.dispatched_for_test().len(), 1);
+    assert!(rt.state.app.rows().is_empty());
+}
+
+#[test]
 fn import_escape_cancels_then_dismisses_without_resuming() {
     let mut app = App::new_test();
     let rows = "missing;tag;name\n".repeat(crate::constants::READ_MAX_ITEMS_PER_CALL + 1);

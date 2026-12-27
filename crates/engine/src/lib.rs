@@ -15,6 +15,7 @@ mod ua_schedule;
 pub mod ua_schema;
 /// Plain metadata and inventory available to application frontends.
 pub mod metadata {
+    pub use opclook_backend::bff::da_status::server_state_name;
     pub use opclook_backend::bff::ua::{
         SCAN_SUBNET_TOO_LARGE, SECURITY_MODE_AUTO, SECURITY_MODE_NONE, SECURITY_MODE_SIGN,
         SECURITY_MODE_SIGN_AND_ENCRYPT, SECURITY_POLICY_AUTO, SECURITY_POLICY_BASIC256_SHA256,
@@ -188,6 +189,33 @@ pub fn request_timeout(operation: Operation, configured_secs: u64) -> Duration {
     };
     Duration::from_secs(configured_secs).max(floor)
 }
+// Only unique replies to requested keys can change scheduling state.
+fn unique_da_keys(
+    requested: &HashSet<ItemKey>,
+    results: &[(ItemKey, Result<(), BackendMsg>)],
+    matches_result: impl Fn(&Result<(), BackendMsg>) -> bool,
+) -> HashSet<ItemKey> {
+    let mut seen = HashSet::with_capacity(requested.len());
+    let mut accepted = HashSet::new();
+    for (key, result) in results {
+        if requested.contains(key) {
+            if !seen.insert(*key) {
+                accepted.remove(key);
+            } else if matches_result(result) {
+                accepted.insert(*key);
+            }
+        }
+    }
+    accepted
+}
+
+fn confirmed_da_keys(
+    requested: &HashSet<ItemKey>,
+    results: &[(ItemKey, Result<(), BackendMsg>)],
+) -> HashSet<ItemKey> {
+    unique_da_keys(requested, results, Result::is_ok)
+}
+
 #[derive(Clone, Debug)]
 pub struct PendingRequest<C> {
     pub operation: Operation,
@@ -197,8 +225,9 @@ pub struct PendingRequest<C> {
     pub read_demands: Vec<ReadDemand>,
     /// Per-key terminal results produced by accepting this Read's reply.
     pub read_terminals: Vec<opclook_contract::model::ReadTerminal>,
-    // Original requested keys stay intact when Remove cancels terminal coverage.
-    read_keys: HashSet<ItemKey>,
+    // Read or DA mutation targets. Never trust a response key outside this request.
+    da_active: Option<bool>,
+    requested_keys: HashSet<ItemKey>,
     read_coverage: Vec<(ItemKey, Vec<opclook_contract::model::ReadNeed>)>,
     read_epoch: Option<RequestId>,
     write_readback_key: Option<ItemKey>,
@@ -211,7 +240,8 @@ impl<C> PendingRequest<C> {
             ctx,
             read_demands: Vec::new(),
             read_terminals: Vec::new(),
-            read_keys: HashSet::new(),
+            da_active: None,
+            requested_keys: HashSet::new(),
             read_coverage: Vec::new(),
             read_epoch: None,
             write_readback_key: None,
@@ -268,6 +298,7 @@ pub struct SessionRuntime {
     pub last_poll: Instant,
     pub last_test: Instant,
     pub items: HashMap<ItemKey, bool>,
+    da_paused: HashSet<ItemKey>,
     pending_initial: HashMap<ItemKey, Instant>,
     pending_demands: HashSet<ReadDemand>,
     reserved_demands: HashSet<ReadDemand>,
@@ -307,6 +338,7 @@ impl SessionRuntime {
             last_poll: now.checked_sub(Duration::from_secs(10)).unwrap_or(now),
             last_test: now,
             items: HashMap::new(),
+            da_paused: HashSet::new(),
             pending_initial: HashMap::new(),
             pending_demands: HashSet::new(),
             reserved_demands: HashSet::new(),
@@ -729,6 +761,7 @@ impl<C> Engine<C> {
             view.subscription = SubscriptionState::Inactive;
             view.ua_schedule.clear();
             view.items.clear();
+            view.da_paused.clear();
             view.pending_initial.clear();
             view.pending_demands.clear();
             view.reserved_demands.clear();
@@ -745,7 +778,8 @@ impl<C> Engine<C> {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -1283,7 +1317,7 @@ impl<C> Engine<C> {
             _ => Vec::new(),
         };
         let removed = match &kind {
-            CommandKind::RemoveItems { keys } => keys.clone(),
+            CommandKind::RemoveItems { keys } if protocol != Protocol::OpcDa => keys.clone(),
             _ => Vec::new(),
         };
         if let Some(view) = session.and_then(|session| self.sessions.get(&session))
@@ -1556,7 +1590,18 @@ impl<C> Engine<C> {
                     sent: Instant::now(),
                     read_demands: covered_demands,
                     read_terminals: Vec::new(),
-                    read_keys: read_coverage.iter().map(|(key, _)| *key).collect(),
+                    da_active: match &kind {
+                        CommandKind::DaActive { active, .. } => Some(*active),
+                        _ => None,
+                    },
+                    requested_keys: match &kind {
+                        CommandKind::RemoveItems { keys } | CommandKind::DaActive { keys, .. }
+                            if protocol == Protocol::OpcDa =>
+                        {
+                            keys.iter().copied().collect()
+                        }
+                        _ => read_coverage.iter().map(|(key, _)| *key).collect(),
+                    },
                     read_coverage,
                     read_epoch: session
                         .and_then(|id| self.sessions.get(&id))
@@ -1579,6 +1624,7 @@ impl<C> Engine<C> {
             view.subscription = SubscriptionState::Inactive;
             view.ua_schedule.clear();
             view.items.clear();
+            view.da_paused.clear();
             view.pending_initial.clear();
             view.pending_demands.clear();
             view.reserved_demands.clear();
@@ -1652,6 +1698,7 @@ impl<C> Engine<C> {
             if let Some(view) = session.and_then(|id| self.sessions.get_mut(&id)) {
                 view.connection_id = None;
                 view.ua_schedule.clear();
+                view.da_paused.clear();
                 view.pending_initial.clear();
                 view.pending_demands.clear();
                 view.reserved_demands.clear();
@@ -1677,30 +1724,23 @@ impl<C> Engine<C> {
         if let Some(session) = session
             && !removed.is_empty()
         {
-            let keys: HashSet<ItemKey> = removed.iter().copied().collect();
-            self.cancel_reads(
-                session,
-                Some(&keys),
-                opclook_contract::model::ReadCancelReason::Removed,
-            );
-        }
-        if !removed.is_empty()
-            && let Some(batches) = self.pending_adds.get_mut(&owner)
-        {
-            for pending in batches.values_mut() {
-                for key in &removed {
-                    pending.remove(key);
-                }
-            }
+            self.retire_keys(session, &removed.into_iter().collect());
         }
         if let Some(view) = session.and_then(|session| self.sessions.get_mut(&session)) {
-            for key in removed {
-                view.ua_lifecycle.retire(key);
-                view.items.remove(&key);
-                view.pending_initial.remove(&key);
-                view.pending_demands.retain(|d| d.key != key);
-                view.reserved_demands.retain(|d| d.key != key);
-                view.poll_defer_since.remove(&key);
+            // The session FIFO will process background reads enqueued now
+            // after SetActiveState. Suppress those reads until a definitive
+            // refusal; an explicit refresh remains a separate demand.
+            if operation == Operation::DaActive
+                && let Some(request) = self.requests.get(&(owner, id))
+                && request.da_active == Some(false)
+            {
+                view.da_paused.extend(
+                    request
+                        .requested_keys
+                        .iter()
+                        .filter(|k| view.items.contains_key(k))
+                        .copied(),
+                );
             }
             if operation == Operation::Read {
                 view.read_in_flight = true;
@@ -1709,6 +1749,33 @@ impl<C> Engine<C> {
         }
         Ok(id)
     }
+    fn retire_keys(&mut self, session: SessionId, keys: &HashSet<ItemKey>) {
+        if keys.is_empty() {
+            return;
+        }
+        self.cancel_reads(
+            session,
+            Some(keys),
+            opclook_contract::model::ReadCancelReason::Removed,
+        );
+        if let Some(batches) = self.pending_adds.get_mut(&Owner::Session(session)) {
+            for batch in batches.values_mut() {
+                batch.retain(|key, _| !keys.contains(key));
+            }
+        }
+        if let Some(view) = self.sessions.get_mut(&session) {
+            for &key in keys {
+                view.da_paused.remove(&key);
+                view.ua_lifecycle.retire(key);
+                view.items.remove(&key);
+                view.pending_initial.remove(&key);
+                view.poll_defer_since.remove(&key);
+            }
+            view.pending_demands.retain(|d| !keys.contains(&d.key));
+            view.reserved_demands.retain(|d| !keys.contains(&d.key));
+        }
+    }
+
     fn take_pending_add(&mut self, owner: Owner, request: RequestId) -> Option<PendingAddBatch> {
         let batches = self.pending_adds.get_mut(&owner)?;
         let batch = batches.remove(&request)?;
@@ -2126,7 +2193,7 @@ impl<C> Engine<C> {
             && p.read_epoch == view.connection_id
             && let EventKind::Values { values } = &event.kind
             && values.iter().any(|(key, value)| {
-                p.read_keys.contains(key)
+                p.requested_keys.contains(key)
                     && matches!(&value.reason,
                         Some(BackendMsg::Context { cause, .. })
                             if matches!(cause.as_ref(), BackendMsg::TimeoutRead))
@@ -2171,11 +2238,60 @@ impl<C> Engine<C> {
                 }
             }
         }
+        if let EventKind::DaActive { active, results } = &event.kind {
+            let Some(request) = pending.as_ref().filter(|p| {
+                p.operation == Operation::DaActive && p.read_epoch == self.connection_id(session)
+            }) else {
+                return Err(());
+            };
+            let view = self.sessions.get_mut(&session).ok_or(())?;
+            let matching = if request.da_active == Some(*active) {
+                results.as_slice()
+            } else {
+                &[]
+            };
+            if !*active {
+                for key in unique_da_keys(&request.requested_keys, matching, |result| {
+                    result
+                        .as_ref()
+                        .is_err_and(|error| !matches!(error, BackendMsg::DaOutcomeUnknown { .. }))
+                }) {
+                    view.da_paused.remove(&key);
+                }
+            }
+            for key in confirmed_da_keys(&request.requested_keys, matching) {
+                if !view.items.contains_key(&key) {
+                    continue;
+                }
+                if *active {
+                    view.da_paused.remove(&key);
+                    // Coalesce with any explicit refresh already queued.
+                    view.pending_demands.insert(ReadDemand {
+                        key,
+                        kind: ReadDemandKind::ExplicitRefresh,
+                    });
+                } else {
+                    view.da_paused.insert(key);
+                    view.pending_initial.remove(&key);
+                }
+            }
+        }
+        if let EventKind::DaRemoved { results } = &event.kind {
+            let Some(request) = pending.as_ref().filter(|p| {
+                p.operation == Operation::RemoveItems && p.read_epoch == self.connection_id(session)
+            }) else {
+                return Err(());
+            };
+            self.retire_keys(
+                session,
+                &confirmed_da_keys(&request.requested_keys, results),
+            );
+        }
         let mut initial_terminals = Vec::new();
         if let (Some(additions), EventKind::AddItems { results }) = (additions, &event.kind)
             && let Some(view) = self.sessions.get_mut(&session)
         {
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::with_capacity(results.len());
             let mut duplicate = HashSet::new();
             for (key, _) in results {
                 if !seen.insert(*key) {
@@ -2312,6 +2428,7 @@ impl<C> Engine<C> {
                     view.read_in_flight = false;
                     view.subscription = SubscriptionState::Inactive;
                     view.ua_schedule.clear();
+                    view.da_paused.clear();
                     view.pending_initial.clear();
                     view.pending_demands.clear();
                     view.reserved_demands.clear();
@@ -2329,6 +2446,7 @@ impl<C> Engine<C> {
                     view.read_in_flight = false;
                     view.subscription = SubscriptionState::Inactive;
                     view.ua_schedule.clear();
+                    view.da_paused.clear();
                     view.pending_initial.clear();
                     view.pending_demands.clear();
                     view.reserved_demands.clear();
@@ -2351,6 +2469,7 @@ impl<C> Engine<C> {
                     view.read_in_flight = false;
                     view.subscription = SubscriptionState::Inactive;
                     view.ua_schedule.clear();
+                    view.da_paused.clear();
                     view.pending_initial.clear();
                     view.pending_demands.clear();
                     view.reserved_demands.clear();
@@ -2451,6 +2570,9 @@ impl<C> Engine<C> {
                         let explicit_ua_subscription = view.endpoint.protocol == Protocol::OpcUa
                             && configured_poll == Some(false);
                         let mut keys = view.initial_keys(now, interval, explicit_ua_subscription);
+                        if !view.da_paused.is_empty() {
+                            keys.retain(|key| !view.da_paused.contains(key));
+                        }
                         let initial: HashSet<ItemKey> = keys.iter().copied().collect();
                         keys.extend(view.pending_demands.iter().map(|d| d.key));
                         let mut poll = HashSet::new();
@@ -2466,6 +2588,7 @@ impl<C> Engine<C> {
                                     });
                                 ((!push || (configured_poll.is_none() && poll_only))
                                     && !startup_wait
+                                    && !view.da_paused.contains(&key)
                                     && !view.recovery_blocked.contains(&key))
                                 .then_some(key)
                             }));
@@ -2803,6 +2926,7 @@ impl<C> Engine<C> {
             view.read_in_flight = false;
             view.subscription = SubscriptionState::Inactive;
             view.ua_schedule.clear();
+            view.da_paused.clear();
             view.pending_initial.clear();
             view.pending_demands.clear();
             view.reserved_demands.clear();
@@ -2934,6 +3058,7 @@ impl<C> Engine<C> {
             session.connection_id = old.connection_id;
             session.ua_schedule = old.ua_schedule.clone();
             session.ua_schedule.invalidate_deadline();
+            session.da_paused = old.da_paused.clone();
             session.pending_initial = old.pending_initial.clone();
             session.pending_demands = old.pending_demands.clone();
             session.reserved_demands = old.reserved_demands.clone();
@@ -4183,6 +4308,7 @@ mod tests {
                 results: vec![(
                     item,
                     Ok(ItemInfo {
+                        da_access_rights: None,
                         ua_binding: None,
                         data_type: None,
                         type_id: None,
@@ -5041,6 +5167,7 @@ mod tests {
             assert!(observed.lock().unwrap().is_empty());
             let result = if accepted {
                 Ok(ItemInfo {
+                    da_access_rights: None,
                     ua_binding: None,
                     data_type: None,
                     type_id: None,
@@ -5180,6 +5307,7 @@ mod tests {
                         results: vec![(
                             key(1),
                             Ok(ItemInfo {
+                                da_access_rights: None,
                                 ua_binding: None,
                                 data_type: None,
                                 type_id: None,
@@ -5273,6 +5401,7 @@ mod tests {
                             (
                                 key(1),
                                 Ok(ItemInfo {
+                                    da_access_rights: None,
                                     ua_binding: None,
                                     data_type: None,
                                     type_id: None,
@@ -5614,7 +5743,8 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -5628,7 +5758,8 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -5665,7 +5796,8 @@ mod tests {
                 sent: Instant::now() - Duration::from_secs(100),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -5896,7 +6028,8 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -5945,7 +6078,8 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -6005,7 +6139,8 @@ mod tests {
                 sent: Instant::now() - Duration::from_secs(100),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -6055,7 +6190,8 @@ mod tests {
                 sent: Instant::now() - Duration::from_secs(100),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -6138,6 +6274,7 @@ mod tests {
                             results: vec![(
                                 key(1),
                                 Ok(ItemInfo {
+                                    da_access_rights: None,
                                     ua_binding: None,
                                     data_type: None,
                                     type_id: None,
@@ -6810,6 +6947,7 @@ mod tests {
             )
             .unwrap();
         let info = ItemInfo {
+            da_access_rights: None,
             ua_binding: None,
             data_type: None,
             type_id: None,
@@ -6910,6 +7048,7 @@ mod tests {
                         results: vec![(
                             key(2),
                             Ok(ItemInfo {
+                                da_access_rights: None,
                                 ua_binding: None,
                                 data_type: None,
                                 type_id: None,
@@ -7039,6 +7178,7 @@ mod tests {
                     results: vec![(
                         key(1),
                         Ok(ItemInfo {
+                            da_access_rights: None,
                             ua_binding: None,
                             data_type: None,
                             type_id: None,
@@ -7175,6 +7315,7 @@ mod tests {
                     results: vec![(
                         key(2),
                         Ok(ItemInfo {
+                            da_access_rights: None,
                             ua_binding: None,
                             data_type: None,
                             type_id: None,
@@ -7235,6 +7376,7 @@ mod tests {
                             results: vec![(
                                 key(n),
                                 Ok(ItemInfo {
+                                    da_access_rights: None,
                                     ua_binding: None,
                                     data_type: None,
                                     type_id: None,
@@ -7280,6 +7422,7 @@ mod tests {
             })
             .unwrap();
         let info = opclook_contract::model::ItemInfo {
+            da_access_rights: None,
             ua_binding: None,
             data_type: None,
             type_id: None,
@@ -7321,6 +7464,7 @@ mod tests {
             )
             .unwrap();
         let info = opclook_contract::model::ItemInfo {
+            da_access_rights: None,
             ua_binding: None,
             data_type: None,
             type_id: None,
@@ -7376,7 +7520,8 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -7486,7 +7631,8 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -7667,7 +7813,8 @@ mod tests {
                     sent: now,
                     read_demands: Vec::new(),
                     read_terminals: Vec::new(),
-                    read_keys: HashSet::new(),
+                    da_active: None,
+                    requested_keys: HashSet::new(),
                     read_coverage: Vec::new(),
                     read_epoch: None,
                     write_readback_key: None,
@@ -7729,7 +7876,8 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -7779,7 +7927,8 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,
@@ -7853,7 +8002,8 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
-                read_keys: HashSet::new(),
+                da_active: None,
+                requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
                 write_readback_key: None,

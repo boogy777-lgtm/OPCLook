@@ -57,7 +57,8 @@ pub(super) fn sync(s: &mut State) -> bool {
 }
 
 pub(super) fn editing(s: &State) -> bool {
-    (active_tab(&s.app) == Some(BottomTab::Script) && s.panels.script.focused)
+    s.filters.editing()
+        || (active_tab(&s.app) == Some(BottomTab::Script) && s.panels.script.focused)
         || (s.app.dialogs.palette.open && (s.panels.query.focused || s.panels.node.focused))
 }
 
@@ -122,7 +123,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit) -> Option<El> {
                 (Tr::SaveJournal, |s| files::save_journal(&mut s.app)),
                 (Tr::LoadJournal, |s| files::load_journal(&mut s.app)),
             ],
-            text(fmt(lang, Tr::EntriesCount, &[&app.journal.entries().len()])),
+            text(fmt(lang, Tr::EntriesCount, &[&app.journal.visible_len()])),
         ),
         BottomTab::Script => (
             &[
@@ -153,7 +154,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit) -> Option<El> {
         );
     }
     let body = match selected {
-        BottomTab::Journal => journal(app, k),
+        BottomTab::Journal => col()
+            .w_full()
+            .gap(ITEM_SPACING.1)
+            .child(super::filters::journal(s, k))
+            .child(journal(app, k).grow(1.0).shrink().min_h(0.0)),
         BottomTab::Script => TextArea::new(&s.panels.script)
             .label(tr(lang, Tr::ScriptTab))
             .width(None)
@@ -192,11 +197,11 @@ fn journal(app: &App, k: &Kit) -> El {
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows::<State>(
-            app.journal.entries().len(),
+            app.journal.visible_len(),
             TABLE_ROW_HEIGHT,
             |_, index| index.to_string().into(),
             move |s, index| {
-                let Some(entry) = s.app.journal.entries().get(index) else {
+                let Some(entry) = s.app.journal.visible(index) else {
                     return el();
                 };
                 let color = match entry.level {
@@ -269,13 +274,16 @@ fn dismiss_import(s: &mut State) {
         job.state = CsvImportState::Cancelled;
         job.remaining = Vec::new();
     } else {
-        s.app.csv_import = None;
+        s.app.cancel_csv_preview();
     }
 }
 
 fn import_dialog(app: &App, job: &CsvImportJob, k: &Kit) -> Dialog {
     let lang = app.lang();
     let (message, action) = match job.state {
+        CsvImportState::Preview | CsvImportState::Validating | CsvImportState::Reviewed => {
+            return csv::validation_dialog(app, job, k);
+        }
         CsvImportState::Running => (
             fmt(lang, Tr::ImportProgress, &[&job.processed, &job.total]),
             Tr::Cancel,
@@ -362,11 +370,8 @@ fn columns(s: &State, k: &Kit) -> Dialog {
             .child(
                 Checkbox::new(visible)
                     .label(tr(lang, column.title_tr()))
-                    .on_toggle(move |s: &mut State| {
-                        let columns = &mut s.app.settings.view.columns;
-                        columns.set_visible(column, !columns.is_visible(column));
-                        s.app.persist_settings();
-                    })
+                    .aria_disabled(!app.settings.view.columns.can_toggle(column))
+                    .on_toggle(move |s: &mut State| super::grid::header::toggle(s, column))
                     .build(k)
                     .help(tr(lang, column.hint_tr()))
                     .grow(1.0),
@@ -426,9 +431,7 @@ fn columns(s: &State, k: &Kit) -> Dialog {
                     Button::new(tr(lang, Tr::Reset))
                         .on_press(|s: &mut State| {
                             s.panels.columns = SortableState::default();
-                            s.app.settings.view.columns.reset();
-                            s.app.settings.view.column_order = None;
-                            s.app.persist_settings();
+                            super::grid::header::reset(s);
                         })
                         .build(k),
                 )

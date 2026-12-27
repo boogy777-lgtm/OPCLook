@@ -1,9 +1,56 @@
 use crate::i18n::{Lang, Tr};
 use chrono::{DateTime, Local};
+use opclook_control::Source;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::Path;
+use std::rc::Rc;
+
+/// Request and terminal entry share one immutable GUI-local identity. Loaded
+/// text is never interpreted as trusted CLI/MCP metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlRequest {
+    pub id: u64,
+    pub source: Source,
+    pub client: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LogSource {
+    #[default]
+    All,
+    Control,
+    Cli,
+    Mcp,
+}
+
+#[derive(Default, Debug)]
+struct Filter {
+    source: LogSource,
+    client: String,
+    id: Option<u64>,
+}
+
+impl Filter {
+    fn active(&self) -> bool {
+        self.source != LogSource::All || !self.client.is_empty() || self.id.is_some()
+    }
+
+    fn accepts(&self, message: &JournalMessage) -> bool {
+        let JournalMessage::Control { request, .. } = message else {
+            return false;
+        };
+        let source = match self.source {
+            LogSource::All | LogSource::Control => true,
+            LogSource::Cli => request.source == Source::Cli,
+            LogSource::Mcp => request.source == Source::Mcp,
+        };
+        source
+            && self.id.is_none_or(|id| request.id == id)
+            && (self.client.is_empty() || request.client.as_deref() == Some(self.client.as_str()))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Level {
@@ -12,11 +59,25 @@ pub enum Level {
     Error,
 }
 
-/// A journal message is either literal text or a localization key with arguments.
+/// Localized messages retain their arguments. Control events retain typed request metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JournalMessage {
     Plain(String),
-    Localized { key: Tr, args: Vec<String> },
+    Control {
+        request: Rc<ControlRequest>,
+        event: ControlEvent,
+    },
+    Localized {
+        key: Tr,
+        args: Vec<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ControlEvent {
+    Started(String),
+    Done,
+    Rejected(&'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -30,6 +91,10 @@ pub struct Entry {
 pub struct Journal {
     entries: VecDeque<Entry>,
     max_entries: usize,
+    filter: Filter,
+    // Absolute wrapping indexes avoid shifting all positions on eviction.
+    front: usize,
+    matched: VecDeque<usize>,
 }
 
 impl Default for Journal {
@@ -37,37 +102,89 @@ impl Default for Journal {
         Self {
             entries: VecDeque::new(),
             max_entries: 5000,
+            filter: Filter::default(),
+            front: 0,
+            matched: VecDeque::new(),
         }
     }
 }
 
 impl Journal {
-    pub fn add(&mut self, level: Level, text: impl Into<String>) {
+    fn append(&mut self, level: Level, message: JournalMessage) {
+        if self.filter.active() && self.filter.accepts(&message) {
+            self.matched
+                .push_back(self.front.wrapping_add(self.entries.len()));
+        }
         self.entries.push_back(Entry {
             time: Local::now(),
             level,
-            message: JournalMessage::Plain(text.into()),
+            message,
         });
         if self.entries.len() > self.max_entries {
-            let excess = self.entries.len() - self.max_entries;
-            self.entries.drain(..excess);
+            self.entries.pop_front();
+            if self.matched.front() == Some(&self.front) {
+                self.matched.pop_front();
+            }
+            self.front = self.front.wrapping_add(1);
         }
     }
 
-    /// Store the key and arguments for rendering in the current language.
+    pub fn add(&mut self, level: Level, text: impl Into<String>) {
+        self.append(level, JournalMessage::Plain(text.into()));
+    }
+
     pub fn add_l(&mut self, level: Level, key: Tr, args: &[&dyn std::fmt::Display]) {
-        self.entries.push_back(Entry {
-            time: Local::now(),
+        self.append(
             level,
-            message: JournalMessage::Localized {
+            JournalMessage::Localized {
                 key,
                 args: args.iter().map(|a| a.to_string()).collect(),
             },
-        });
-        if self.entries.len() > self.max_entries {
-            let excess = self.entries.len() - self.max_entries;
-            self.entries.drain(..excess);
+        );
+    }
+
+    pub(crate) fn control(&mut self, request: Rc<ControlRequest>, event: ControlEvent) {
+        let level = match event {
+            ControlEvent::Rejected(_) => Level::Warning,
+            _ => Level::Info,
+        };
+        self.append(level, JournalMessage::Control { request, event });
+    }
+
+    /// The table projection is independent of saving, clearing or dispatching.
+    /// Only changes to the query walk the bounded log. Appends update it in O(1).
+    pub(crate) fn filter(&mut self, source: LogSource, client: &str, request: &str) {
+        self.filter.source = source;
+        self.filter.client.clear();
+        self.filter.client.push_str(client.trim());
+        let request = request.trim();
+        // Request IDs start at 1. Invalid input must not widen the filter.
+        self.filter.id = (!request.is_empty()).then(|| request.parse().unwrap_or(0));
+        self.matched.clear();
+        if self.filter.active() {
+            for (index, entry) in self.entries.iter().enumerate() {
+                if self.filter.accepts(&entry.message) {
+                    self.matched.push_back(self.front.wrapping_add(index));
+                }
+            }
         }
+    }
+
+    pub(crate) fn visible_len(&self) -> usize {
+        if self.filter.active() {
+            self.matched.len()
+        } else {
+            self.entries.len()
+        }
+    }
+
+    pub(crate) fn visible(&self, index: usize) -> Option<&Entry> {
+        let position = if self.filter.active() {
+            self.matched.get(index)?.wrapping_sub(self.front)
+        } else {
+            index
+        };
+        self.entries.get(position)
     }
 
     pub fn info_l(&mut self, key: Tr, args: &[&dyn std::fmt::Display]) {
@@ -100,6 +217,8 @@ impl Journal {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.front = 0;
+        self.matched.clear();
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -123,22 +242,15 @@ impl Journal {
 
     pub fn load(&mut self, path: &Path) -> std::io::Result<usize> {
         let text = std::fs::read_to_string(path)?;
-        self.entries.clear();
+        self.clear();
         let mut count = 0;
         for line in text.lines() {
             let text = line.trim_end();
             if text.is_empty() {
                 continue;
             }
-            self.entries.push_back(Entry {
-                time: Local::now(),
-                level: Level::Info,
-                message: JournalMessage::Plain(text.to_string()),
-            });
+            self.info(text);
             count += 1;
-            if self.entries.len() > self.max_entries {
-                self.entries.pop_front();
-            }
         }
         Ok(count)
     }
@@ -155,6 +267,27 @@ impl Entry {
                 crate::i18n::fmt(lang, *key, &disp)
             }
             JournalMessage::Plain(text) => text.clone(),
+            JournalMessage::Control { request, event } => {
+                let id = request.id;
+                match event {
+                    ControlEvent::Started(operation) => {
+                        let source = match request.source {
+                            Source::Cli => "CLI",
+                            Source::Mcp => "MCP",
+                        };
+                        let client = request.client.as_deref().unwrap_or("-");
+                        crate::i18n::fmt(
+                            lang,
+                            Tr::ControlRequest,
+                            &[&id, &source, &client, operation],
+                        )
+                    }
+                    ControlEvent::Done => crate::i18n::fmt(lang, Tr::ControlDone, &[&id]),
+                    ControlEvent::Rejected(reason) => {
+                        crate::i18n::fmt(lang, Tr::ControlRejected, &[&id, reason])
+                    }
+                }
+            }
         }
     }
 }
@@ -170,6 +303,29 @@ fn level_name(level: Level) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtered_projection_survives_wraparound_eviction_and_clear() {
+        let mut log = Journal {
+            max_entries: 2,
+            front: usize::MAX,
+            ..Default::default()
+        };
+        let request = Rc::new(ControlRequest {
+            id: 42,
+            source: Source::Cli,
+            client: None,
+        });
+        log.filter(LogSource::Cli, "", "");
+        log.control(request.clone(), ControlEvent::Started("inspect".into()));
+        log.info("CLI");
+        log.control(request, ControlEvent::Rejected("timeout"));
+        assert_eq!(log.visible_len(), 1);
+        assert_eq!(log.visible(0).unwrap().level, Level::Warning);
+        log.clear();
+        assert!(log.visible(0).is_none());
+        assert_eq!(log.visible_len(), 0);
+    }
 
     #[test]
     fn add_records_level_and_text_in_order() {

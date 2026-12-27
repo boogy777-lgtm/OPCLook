@@ -102,8 +102,21 @@ translation_keys! {
     // P2 bounded action payload integration.
     ActionPayloadInvalid,
     ReadBusy,
+    ColumnsPinName,
+    ColumnsShowAll,
+    ColumnsConfigureOrder,
     AcquisitionTitle,
     AcquisitionExplicit,
+    CsvCheck,
+    CsvImportAll,
+    CsvCheckHint,
+    CsvCheckLimit,
+    CsvValidationProgress,
+    CsvUnresolved,
+    CsvDaOnly,
+    CsvValidationStale,
+    CsvInvalidReply,
+    CsvValidationFacts,
     AcquisitionMode,
     AcquisitionSubscription,
     AcquisitionPoll,
@@ -115,6 +128,54 @@ translation_keys! {
     AcquisitionSource,
     AcquisitionUnsupported,
     AcquisitionInvalid,
+    InspectTag,
+    InspectSession,
+    InspectSelect,
+    InspectId,
+    InspectVt,
+    InspectAccess,
+    InspectNoAccess,
+    InspectRead,
+    InspectWrite,
+    InspectCode,
+    InspectLimit,
+    InspectLimitNone,
+    InspectLimitLow,
+    InspectLimitHigh,
+    InspectLimitConstant,
+    InspectVendorByte,
+    InspectLastRead,
+    InspectEventAge,
+    InspectScheduler,
+    InspectRequest,
+    InspectRevised,
+    InspectServerState,
+    InspectVendor,
+    InspectVersion,
+    InspectGroups,
+    InspectStarted,
+    InspectCaptured,
+    InspectService,
+    InspectRoute,
+    InspectProperties,
+    InspectPropsTab,
+    InspectLoad,
+    InspectRelated,
+    InspectCopy,
+    InspectServerLimits,
+    InspectMissing,
+    InspectUnits,
+    InspectLowEu,
+    InspectHighEu,
+    InspectLowIr,
+    InspectHighIr,
+    InspectClosed,
+    InspectOpen,
+    InspectScan,
+    InspectHiHi,
+    InspectHi,
+    InspectLo,
+    InspectLoLo,
     AcquisitionLegacy,
     AcquisitionCacheGap,
     AcquisitionEdit,
@@ -122,10 +183,25 @@ translation_keys! {
     AcquisitionApplyReconnect,
     AcquisitionPending,
     AcquisitionEpochChanged,
+    FilterAll,
+    FilterIssues,
+    FilterWaiting,
+    FilterBad,
+    FilterUncertain,
+    FilterLocalError,
+    FilterEmpty,
+    FilterControl,
+    FilterCli,
+    FilterMcp,
+    FilterClient,
+    FilterRequest,
     AcquisitionCollision,
     AcquisitionActive,
     AcquisitionDraft,
 
+    AddWatchCtx,
+    CopyIdCtx,
+    CopyRowsCtx,
     ReadEmpty,
     ItemKeyReused,
     ItemKeyLimit,
@@ -696,6 +772,8 @@ translation_keys! {
     NoData,
     WaitingValue,
     SignalAdded,
+    RegistrationSent,
+    RegistrationResults,
     AddedSignals,
     AddFailedEmpty,
     RemovedSignals,
@@ -709,6 +787,20 @@ translation_keys! {
     OpRemove,
     OpRead,
     OpWrite,
+    OpDaProperties,
+    PropertyPending,
+    DaRemoving,
+    DaUncertain,
+    DaChangeFailed,
+    OpDaValidate,
+    OpDaActive,
+    DaPause,
+    DaResume,
+    DaPaused,
+    DaChanging,
+    InspectDaSdk,
+    InspectDaLegacy,
+    InspectDaMissing,
     OpTest,
     OpDiscover,
     OpSearchServers,
@@ -981,18 +1073,97 @@ fn ru(key: Tr) -> &'static str {
             "Параметры действия превышают ограничения размера, глубины или числа элементов. Уменьшите объём данных"
         }
         ReadBusy => "Чтение этой сессии уже выполняется",
+        ColumnsPinName => "Закрепить имя",
+        ColumnsShowAll => "Показать все",
+        ColumnsConfigureOrder => "Настроить порядок…",
         AcquisitionTitle => "Получение данных",
         AcquisitionEdit => "Настроить профиль соединения",
         AcquisitionApplyNext => "Сохранить для следующего ручного подключения",
         AcquisitionApplyReconnect => "Сохранить и переподключить",
         AcquisitionPending => "Сохранён профиль для следующего ручного подключения",
         AcquisitionEpochChanged => "Соединение изменилось или закрыто; откройте настройки снова",
+        FilterAll => "Все",
+        FilterIssues => "Проблемы",
+        FilterWaiting => "Ожидание",
+        FilterBad => "Bad",
+        FilterUncertain => "Uncertain",
+        FilterLocalError => "Ошибка клиента",
+        FilterEmpty => "Нет сигналов с выбранным качеством",
+        FilterControl => "CLI / MCP",
+        FilterCli => "CLI",
+        FilterMcp => "MCP",
+        FilterClient => "ID клиента OpenCode",
+        FilterRequest => "№ запроса",
         AcquisitionCollision => "Соединение с таким профилем уже существует",
         AcquisitionActive => "Активный профиль",
         AcquisitionDraft => "Черновик",
         AcquisitionExplicit => "Использовать профиль соединения",
+        InspectTag => "Сведения о теге",
+        InspectSession => "Сеанс",
+        InspectSelect => "Выберите тег в таблице",
+        InspectId => "ItemID / NodeId",
+        InspectVt => "Канонический VT",
+        InspectAccess => "Права DA",
+        InspectNoAccess => "Нет доступа",
+        InspectRead => "Чтение",
+        InspectWrite => "Запись",
+        InspectCode => "Код качества",
+        InspectLimit => "Ограничение",
+        InspectLimitNone => "Нет",
+        InspectLimitLow => "Нижний предел",
+        InspectLimitHigh => "Верхний предел",
+        InspectLimitConstant => "Постоянное",
+        InspectVendorByte => "Байт поставщика",
+        InspectLastRead => "Последнее чтение",
+        InspectEventAge => "С получения, с",
+        InspectScheduler => "Планировщик, мс",
+        InspectRequest => "Группа · запрос, мс",
+        InspectRevised => "Группа · ответ, мс",
+        InspectServerState => "Состояние DA",
+        InspectVendor => "Поставщик",
+        InspectVersion => "Версия сервера",
+        InspectGroups => "Групп на сервере",
+        InspectStarted => "Запуск сервера",
+        InspectCaptured => "Снимок DA",
+        InspectService => "Служба маршрутов",
+        InspectRoute => "Маршрут сеанса запрошен или активен",
+        InspectProperties => "Свойства сервера",
+        InspectPropsTab => "Свойства",
+        InspectLoad => "Запросить свойства",
+        InspectRelated => "Связанный ItemID",
+        InspectCopy => "Копировать ItemID",
+        InspectServerLimits => {
+            "Пределы публикует сервер OPC. Уставки защит ПЛК проверяйте отдельно."
+        }
+        InspectMissing => "Сервер не сообщил",
+        InspectUnits => "Единицы",
+        InspectLowEu => "Нижняя граница шкалы",
+        InspectHighEu => "Верхняя граница шкалы",
+        InspectLowIr => "Нижняя граница прибора",
+        InspectHighIr => "Верхняя граница прибора",
+        InspectClosed => "Подпись «Закрыто»",
+        InspectOpen => "Подпись «Открыто»",
+        InspectScan => "Период опроса, мс",
+        InspectHiHi => "Предел HH",
+        InspectHi => "Предел H",
+        InspectLo => "Предел L",
+        InspectLoLo => "Предел LL",
         AcquisitionLegacy => "Прежние общие настройки и резервный опрос",
         AcquisitionCacheGap => "Режим кэша UA ещё не реализован в OPCLook",
+        CsvCheck => "Проверить",
+        CsvImportAll => "Импортировать все строки",
+        CsvCheckHint => {
+            "Строк в файле — {0}. Проверка обращается к подключённым серверам DA и не изменяет Watch."
+        }
+        CsvCheckLimit => {
+            "Проверка доступна для файлов до {0} строк. Разделите файл или импортируйте все строки без проверки."
+        }
+        CsvValidationProgress => "Обработано {0} из {1} · Принято сервером при проверке {2}",
+        CsvUnresolved => "Не удалось однозначно определить сервер",
+        CsvDaOnly => "Проверка доступна только при подключении к DA",
+        CsvValidationStale => "Сеанс изменился или запрос отменён",
+        CsvInvalidReply => "Ответ отсутствует или повторяется",
+        CsvValidationFacts => "{0} ({1}) · Права {2}",
         AcquisitionMode => "Режим обновления",
         AcquisitionSubscription => "Подписка",
         AcquisitionPoll => "Опрос",
@@ -1004,6 +1175,9 @@ fn ru(key: Tr) -> &'static str {
         AcquisitionSource => "Запросить источник",
         AcquisitionUnsupported => "Недоступно в текущем адаптере",
         AcquisitionInvalid => "Неверные или неподдерживаемые настройки получения данных",
+        AddWatchCtx => "Добавить в Watch",
+        CopyIdCtx => "Копировать ItemID",
+        CopyRowsCtx => "Копировать строки",
         ReadEmpty => "Нет элементов для чтения",
         ItemKeyReused => "Идентификатор элемента уже использован в этом соединении",
         ItemKeyLimit => "Достигнут предел идентификаторов элементов для соединения",
@@ -1605,6 +1779,10 @@ fn ru(key: Tr) -> &'static str {
         NoData => "нет данных",
         WaitingValue => "ожидание значения",
         SignalAdded => "Сигнал добавлен в таблицу",
+        RegistrationSent => "Найдено {0}, уже в Watch {1}, отправлено на регистрацию {2}",
+        RegistrationResults => {
+            "Регистрация сигналов. Принято {0}, отклонено {1}, исход неизвестен {2}"
+        }
         AddedSignals => "Добавлено сигналов: {0}",
         AddFailedEmpty => "Сигналы не добавлены: пустой список или дубликаты",
         RemovedSignals => "Удалено сигналов: {0}",
@@ -1618,6 +1796,24 @@ fn ru(key: Tr) -> &'static str {
         OpRemove => "Удаление сигналов",
         OpRead => "Чтение",
         OpWrite => "Запись",
+        OpDaProperties => "Свойства тега DA",
+        PropertyPending => "Запрос свойств отправлен",
+        DaRemoving => "Удаление…",
+        DaUncertain => "Исход неизвестен. Переподключитесь",
+        DaChangeFailed => "{0} · {1}",
+        OpDaValidate => "Проверка строк CSV",
+        OpDaActive => "Наблюдение за тегами",
+        DaPause => "Приостановить",
+        DaResume => "Возобновить",
+        DaPaused => "Пауза",
+        DaChanging => "Смена режима…",
+        InspectDaSdk => "Интерфейсы клиента",
+        InspectDaLegacy => {
+            "Чтение Cache/Device, подписка OnDataChange, свойства IOPCItemProperties. Поддержка зависит от сервера."
+        }
+        InspectDaMissing => {
+            "В SDK нет безопасного API для ReadMaxAge, KeepAlive, настройки выборки и буфера тега, IOPCBrowse, AsyncIO, ItemIO, WriteVQT, массивов и BYREF."
+        }
         OpTest => "Проверка связи",
         OpDiscover => "Поиск серверов",
         OpSearchServers => "поиск серверов",
@@ -1797,18 +1993,97 @@ fn en(key: Tr) -> &'static str {
             "Action parameters exceed the size, depth or item limits. Reduce the amount of data"
         }
         ReadBusy => "A read is already in progress for this session",
+        ColumnsPinName => "Pin full name",
+        ColumnsShowAll => "Show all",
+        ColumnsConfigureOrder => "Configure order…",
         AcquisitionTitle => "Data acquisition",
         AcquisitionEdit => "Edit connection profile",
         AcquisitionApplyNext => "Save for next manual connection",
         AcquisitionApplyReconnect => "Save and reconnect",
         AcquisitionPending => "Profile saved for the next manual connection",
         AcquisitionEpochChanged => "Connection changed or closed; reopen the editor",
+        FilterAll => "All",
+        FilterIssues => "Issues",
+        FilterWaiting => "Waiting",
+        FilterBad => "Bad",
+        FilterUncertain => "Uncertain",
+        FilterLocalError => "Client error",
+        FilterEmpty => "No signals match this quality filter",
+        FilterControl => "CLI / MCP",
+        FilterCli => "CLI",
+        FilterMcp => "MCP",
+        FilterClient => "OpenCode client ID",
+        FilterRequest => "Request ID",
         AcquisitionCollision => "A connection with this profile already exists",
         AcquisitionActive => "Active profile",
         AcquisitionDraft => "Draft",
         AcquisitionExplicit => "Use this connection profile",
+        InspectTag => "Tag details",
+        InspectSession => "Session",
+        InspectSelect => "Select a tag in Watch",
+        InspectId => "ItemID / NodeId",
+        InspectVt => "Canonical VT",
+        InspectAccess => "DA rights",
+        InspectNoAccess => "No access",
+        InspectRead => "Read",
+        InspectWrite => "Write",
+        InspectCode => "Quality code",
+        InspectLimit => "Limit",
+        InspectLimitNone => "None",
+        InspectLimitLow => "Low",
+        InspectLimitHigh => "High",
+        InspectLimitConstant => "Constant",
+        InspectVendorByte => "Vendor byte",
+        InspectLastRead => "Last read",
+        InspectEventAge => "Since receipt, s",
+        InspectScheduler => "Scheduler, ms",
+        InspectRequest => "Group request, ms",
+        InspectRevised => "Revised rate, ms",
+        InspectServerState => "DA state",
+        InspectVendor => "Vendor",
+        InspectVersion => "Server version",
+        InspectGroups => "Server groups",
+        InspectStarted => "Server started",
+        InspectCaptured => "DA snapshot",
+        InspectService => "Routing service",
+        InspectRoute => "Session route requested or held",
+        InspectProperties => "Server properties",
+        InspectPropsTab => "Properties",
+        InspectLoad => "Load properties",
+        InspectRelated => "Related ItemID",
+        InspectCopy => "Copy ItemID",
+        InspectServerLimits => {
+            "These are OPC server limits. Check PLC protection settings separately."
+        }
+        InspectMissing => "Not reported by the server",
+        InspectUnits => "Units",
+        InspectLowEu => "Low EU",
+        InspectHighEu => "High EU",
+        InspectLowIr => "Instrument low",
+        InspectHighIr => "Instrument high",
+        InspectClosed => "Closed label",
+        InspectOpen => "Open label",
+        InspectScan => "Scan rate, ms",
+        InspectHiHi => "HH limit",
+        InspectHi => "H limit",
+        InspectLo => "L limit",
+        InspectLoLo => "LL limit",
         AcquisitionLegacy => "Legacy global settings and polling fallback",
         AcquisitionCacheGap => "UA cache mode is not yet implemented in OPCLook",
+        CsvCheck => "Validate",
+        CsvImportAll => "Import all rows",
+        CsvCheckHint => {
+            "File rows: {0}. Validation queries connected DA servers and leaves Watch unchanged."
+        }
+        CsvCheckLimit => {
+            "Validation supports up to {0} rows. Split the file or import all rows without validation."
+        }
+        CsvValidationProgress => "Processed {0} of {1} · Validated by server: {2}",
+        CsvUnresolved => "Server missing or ambiguous",
+        CsvDaOnly => "Validation requires a connected DA session",
+        CsvValidationStale => "Session changed or request cancelled",
+        CsvInvalidReply => "Missing or duplicate result",
+        CsvValidationFacts => "{0} ({1}) · Access {2}",
         AcquisitionMode => "Update mode",
         AcquisitionSubscription => "Subscription",
         AcquisitionPoll => "Poll",
@@ -1820,6 +2095,9 @@ fn en(key: Tr) -> &'static str {
         AcquisitionSource => "Request source",
         AcquisitionUnsupported => "Unavailable in the current adapter",
         AcquisitionInvalid => "Invalid or unsupported acquisition settings",
+        AddWatchCtx => "Add to Watch",
+        CopyIdCtx => "Copy ItemID",
+        CopyRowsCtx => "Copy rows",
         ReadEmpty => "There are no items to read",
         ItemKeyReused => "Item identifier was already used in this connection",
         ItemKeyLimit => "The item identifier limit for this connection was reached",
@@ -2401,6 +2679,8 @@ fn en(key: Tr) -> &'static str {
         NoData => "no data",
         WaitingValue => "waiting for value",
         SignalAdded => "Signal added to the table",
+        RegistrationSent => "Found {0}, already in Watch {1}, submitted {2}",
+        RegistrationResults => "Registration. Accepted {0}, rejected {1}, unknown {2}",
         AddedSignals => "Signals added: {0}",
         AddFailedEmpty => "No signals added: empty list or duplicates",
         RemovedSignals => "Signals removed: {0}",
@@ -2414,6 +2694,24 @@ fn en(key: Tr) -> &'static str {
         OpRemove => "Removing signals",
         OpRead => "Read",
         OpWrite => "Write",
+        OpDaProperties => "DA item properties",
+        PropertyPending => "Waiting for properties",
+        DaRemoving => "Removing…",
+        DaUncertain => "Outcome unknown. Reconnect",
+        DaChangeFailed => "{0} · {1}",
+        OpDaValidate => "Validate CSV rows",
+        OpDaActive => "Item monitoring",
+        DaPause => "Pause",
+        DaResume => "Resume",
+        DaPaused => "Paused",
+        DaChanging => "Changing state…",
+        InspectDaSdk => "Client interfaces",
+        InspectDaLegacy => {
+            "Cache/Device reads, OnDataChange subscription and IOPCItemProperties depend on the server."
+        }
+        InspectDaMissing => {
+            "The SDK has no safe API for ReadMaxAge, KeepAlive, per-item sampling or buffering, IOPCBrowse, AsyncIO, ItemIO, WriteVQT, arrays or BYREF."
+        }
         OpTest => "Link check",
         OpDiscover => "Server search",
         OpSearchServers => "server search",
@@ -2589,18 +2887,91 @@ fn zh(key: Tr) -> &'static str {
         RequestIdsExhausted => "请求标识符已耗尽",
         ActionPayloadInvalid => "操作参数超出大小、深度或元素数量限制。请减少数据量",
         ReadBusy => "此会话已有读取正在进行",
+        ColumnsPinName => "固定全名",
+        ColumnsShowAll => "显示全部",
+        ColumnsConfigureOrder => "调整顺序…",
         AcquisitionTitle => "数据采集",
         AcquisitionEdit => "编辑连接配置",
         AcquisitionApplyNext => "保存供下次手动连接使用",
         AcquisitionApplyReconnect => "保存并重新连接",
         AcquisitionPending => "配置已保存，将在下次手动连接时使用",
         AcquisitionEpochChanged => "连接已更改或关闭；请重新打开编辑器",
+        FilterAll => "全部",
+        FilterIssues => "异常",
+        FilterWaiting => "等待中",
+        FilterBad => "坏 (Bad)",
+        FilterUncertain => "不确定 (Uncertain)",
+        FilterLocalError => "客户端错误",
+        FilterEmpty => "没有符合此质量筛选条件的信号",
+        FilterControl => "CLI / MCP",
+        FilterCli => "CLI",
+        FilterMcp => "MCP",
+        FilterClient => "OpenCode 客户端 ID",
+        FilterRequest => "请求 ID",
         AcquisitionCollision => "具有此配置的连接已存在",
         AcquisitionActive => "当前配置",
         AcquisitionDraft => "草稿",
         AcquisitionExplicit => "使用此连接配置",
+        InspectTag => "标签详情",
+        InspectSession => "会话",
+        InspectSelect => "请在监视表中选择标签",
+        InspectId => "ItemID / NodeId",
+        InspectVt => "标准 VT",
+        InspectAccess => "DA 权限",
+        InspectNoAccess => "无权限",
+        InspectRead => "读取",
+        InspectWrite => "写入",
+        InspectCode => "质量代码",
+        InspectLimit => "限值",
+        InspectLimitNone => "无",
+        InspectLimitLow => "下限",
+        InspectLimitHigh => "上限",
+        InspectLimitConstant => "恒定",
+        InspectVendorByte => "供应商字节",
+        InspectLastRead => "上次读取",
+        InspectEventAge => "接收后时间（秒）",
+        InspectScheduler => "调度周期（毫秒）",
+        InspectRequest => "组请求周期（毫秒）",
+        InspectRevised => "组实际周期（毫秒）",
+        InspectServerState => "DA 状态",
+        InspectVendor => "供应商",
+        InspectVersion => "服务器版本",
+        InspectGroups => "服务器组数",
+        InspectStarted => "服务器启动时间",
+        InspectCaptured => "DA 快照时间",
+        InspectService => "路由服务",
+        InspectRoute => "会话路由已申请或生效",
+        InspectProperties => "服务器属性",
+        InspectPropsTab => "属性",
+        InspectLoad => "读取属性",
+        InspectRelated => "关联 ItemID",
+        InspectCopy => "复制 ItemID",
+        InspectServerLimits => "这些限值由 OPC 服务器提供。请另行核对 PLC 保护设定值。",
+        InspectMissing => "服务器未提供",
+        InspectUnits => "工程单位",
+        InspectLowEu => "工程量下限",
+        InspectHighEu => "工程量上限",
+        InspectLowIr => "仪表下限",
+        InspectHighIr => "仪表上限",
+        InspectClosed => "关闭标签",
+        InspectOpen => "打开标签",
+        InspectScan => "扫描周期（毫秒）",
+        InspectHiHi => "高高限",
+        InspectHi => "高限",
+        InspectLo => "低限",
+        InspectLoLo => "低低限",
         AcquisitionLegacy => "旧版全局设置和轮询回退",
         AcquisitionCacheGap => "OPCLook 尚未实现 UA 缓存模式",
+        CsvCheck => "验证",
+        CsvImportAll => "导入所有行",
+        CsvCheckHint => "文件行数为 {0}。验证仅查询已连接的 DA 服务器，不更改 Watch。",
+        CsvCheckLimit => "验证最多支持 {0} 行。请拆分文件或直接导入所有行。",
+        CsvValidationProgress => "已处理 {0}/{1} · 通过服务器验证 {2}",
+        CsvUnresolved => "找不到服务器或存在多个匹配项",
+        CsvDaOnly => "验证需要已连接的 DA 会话",
+        CsvValidationStale => "会话已更改或请求已取消",
+        CsvInvalidReply => "缺少或重复返回结果",
+        CsvValidationFacts => "{0} ({1}) · 权限 {2}",
         AcquisitionMode => "更新模式",
         AcquisitionSubscription => "订阅",
         AcquisitionPoll => "轮询",
@@ -2612,6 +2983,9 @@ fn zh(key: Tr) -> &'static str {
         AcquisitionSource => "请求源",
         AcquisitionUnsupported => "当前适配器不支持",
         AcquisitionInvalid => "采集设置无效或不受支持",
+        AddWatchCtx => "添加到 Watch",
+        CopyIdCtx => "复制 ItemID",
+        CopyRowsCtx => "复制行",
         ReadEmpty => "没有要读取的项目",
         ItemKeyReused => "此连接中已使用该项目标识符",
         ItemKeyLimit => "已达到此连接的项目标识符数量上限",
@@ -3161,6 +3535,8 @@ fn zh(key: Tr) -> &'static str {
         NoData => "无数据",
         WaitingValue => "等待值",
         SignalAdded => "信号已添加到表格",
+        RegistrationSent => "找到 {0}，已在监视表 {1}，已提交 {2}",
+        RegistrationResults => "注册结果。接受 {0}，拒绝 {1}，未知 {2}",
         AddedSignals => "已添加信号: {0}",
         AddFailedEmpty => "未添加信号: 列表为空或有重复",
         RemovedSignals => "已删除信号: {0}",
@@ -3174,6 +3550,24 @@ fn zh(key: Tr) -> &'static str {
         OpRemove => "删除信号",
         OpRead => "读取",
         OpWrite => "写入",
+        OpDaProperties => "DA 项属性",
+        PropertyPending => "正在请求属性",
+        DaRemoving => "正在移除…",
+        DaUncertain => "结果未知。请重新连接",
+        DaChangeFailed => "{0} · {1}",
+        OpDaValidate => "验证 CSV 行",
+        OpDaActive => "监视标签",
+        DaPause => "暂停",
+        DaResume => "恢复",
+        DaPaused => "已暂停",
+        DaChanging => "正在更改状态…",
+        InspectDaSdk => "客户端接口",
+        InspectDaLegacy => {
+            "Cache/Device 读取、OnDataChange 订阅和 IOPCItemProperties 属性取决于服务器支持。"
+        }
+        InspectDaMissing => {
+            "SDK 未提供用于 ReadMaxAge、KeepAlive、逐项采样与缓冲、IOPCBrowse、AsyncIO、ItemIO、WriteVQT、数组和 BYREF 的安全接口。"
+        }
         OpTest => "链路检查",
         OpDiscover => "服务器搜索",
         OpSearchServers => "服务器搜索",
@@ -3397,6 +3791,91 @@ pub fn send_error_text(lang: Lang, error: opclook_contract::model::SendError) ->
     )
 }
 
+// Match the native signed status before interpolation. Never infer a
+// diagnosis from vendor text, which may contain a different code.
+fn da_hint(lang: Lang, code: i32) -> String {
+    match code as u32 {
+        0xC0040001 => l!(
+            lang,
+            "OPC_E_INVALIDHANDLE. Переподключите сеанс для новой регистрации тега.",
+            "OPC_E_INVALIDHANDLE. Reconnect the session to register the item again.",
+            "OPC_E_INVALIDHANDLE。请重新连接会话以重新注册标签。"
+        ),
+        0xC0040004 | 0x80020005 => l!(
+            lang,
+            "Тип не совпадает. Сверьте тип значения с каноническим VT тега.",
+            "Type mismatch. Check the value against the item's canonical VT.",
+            "类型不匹配。请核对标签的标准 VT 类型。"
+        ),
+        0xC0040006 => l!(
+            lang,
+            "OPC_E_BADRIGHTS. Сверьте операцию с правами тега на сервере.",
+            "OPC_E_BADRIGHTS. Check the item's server access rights for this operation.",
+            "OPC_E_BADRIGHTS。请核对此操作所需的服务器标签权限。"
+        ),
+        0xC0040007 => l!(
+            lang,
+            "OPC_E_UNKNOWNITEMID. Обновите ветвь и сверьте полный ItemID.",
+            "OPC_E_UNKNOWNITEMID. Refresh the branch and check the full ItemID.",
+            "OPC_E_UNKNOWNITEMID。请刷新分支并核对完整的 ItemID。"
+        ),
+        0xC0040008 => l!(
+            lang,
+            "OPC_E_INVALIDITEMID. Скопируйте точный ItemID из дерева сервера.",
+            "OPC_E_INVALIDITEMID. Copy the exact ItemID from the server tree.",
+            "OPC_E_INVALIDITEMID。请从服务器树中复制准确的 ItemID。"
+        ),
+        0xC004000B => l!(
+            lang,
+            "OPC_E_RANGE. Сверьте значение с допустимым диапазоном на сервере.",
+            "OPC_E_RANGE. Compare the value with the server's allowed range.",
+            "OPC_E_RANGE。请检查数值是否在服务器允许的范围内。"
+        ),
+        0xC0040203 => l!(
+            lang,
+            "OPC_E_INVALID_PID. Проверьте, поддерживает ли тег это свойство.",
+            "OPC_E_INVALID_PID. Check whether this item supports the property.",
+            "OPC_E_INVALID_PID。请检查此标签是否支持该属性。"
+        ),
+        0x80040154 => l!(
+            lang,
+            "Класс не зарегистрирован. Проверьте регистрацию COM-сервера на целевом компьютере.",
+            "Class not registered. Check COM server registration on the target computer.",
+            "类未注册。请检查目标计算机上的 COM 服务器注册。"
+        ),
+        0x80070005 => l!(
+            lang,
+            "Доступ запрещён. Проверьте права учётной записи в OPC и DCOM.",
+            "Access denied. Check the account's OPC and DCOM permissions.",
+            "访问被拒绝。请检查账户的 OPC 和 DCOM 权限。"
+        ),
+        0x800706BA => l!(
+            lang,
+            "Сервер RPC недоступен. Проверьте доступность службы RPC на узле сервера.",
+            "RPC server unavailable. Check RPC service availability on the server host.",
+            "RPC 服务器不可用。请检查服务器主机上的 RPC 服务。"
+        ),
+        0x80004002 | 0x80004001 => l!(
+            lang,
+            "Нет поддержки операции. Сверьте интерфейсы установленной версии OPC-сервера.",
+            "Operation unsupported. Check the interfaces exposed by this OPC server version.",
+            "不支持此操作。请核对此版本的 OPC 服务器提供的接口。"
+        ),
+        0x80070057 => l!(
+            lang,
+            "Недопустимый аргумент. Сверьте ItemID и параметры запроса.",
+            "Invalid argument. Check the ItemID and request parameters.",
+            "参数无效。请核对 ItemID 和请求参数。"
+        ),
+        _ => l!(
+            lang,
+            "Сверьте код с журналом OPC-сервера.",
+            "Check this code against the OPC server log.",
+            "请在 OPC 服务器日志中核对此代码。"
+        ),
+    }
+}
+
 /// Render every backend message in the interface language.
 pub fn write_outcome_text(lang: Lang, outcome: &opclook_contract::model::WriteOutcome) -> String {
     use opclook_contract::model::{NativeWriteStatus, WriteDisposition};
@@ -3416,6 +3895,12 @@ pub fn write_outcome_text(lang: Lang, outcome: &opclook_contract::model::WriteOu
             NativeWriteStatus::DaService(code) => ("DA service", code as u32),
         };
         result.push_str(&format!(" ({protocol} 0x{code:08X})"));
+        if let NativeWriteStatus::Da(code) | NativeWriteStatus::DaService(code) = raw
+            && code < 0
+        {
+            result.push(' ');
+            result.push_str(&da_hint(lang, code));
+        }
     }
     if let Some(reason) = &outcome.reason {
         result.push_str(": ");
@@ -3547,6 +4032,47 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             "the server returned no value",
             "服务器未返回值"
         ),
+        M::DaHresult {
+            code,
+            detail,
+            server,
+        } => {
+            let mut text = format!("HRESULT 0x{code:08X}. {}", da_hint(lang, *code));
+            if !detail.is_empty() {
+                text.push(' ');
+                text.push_str(detail);
+            }
+            if let Some(server) = server {
+                text.push_str(&l!(
+                    lang,
+                    " Сервер — {server}",
+                    " Server — {server}",
+                    " 服务器 — {server}"
+                ));
+            }
+            text
+        }
+        M::DaPropertyType { vt } => l!(
+            lang,
+            "Свойство имеет неподдерживаемый тип VT 0x{vt:04X}",
+            "Unsupported property type VT 0x{vt:04X}",
+            "不支持的属性类型 VT 0x{vt:04X}"
+        ),
+        M::DaPropertyLimit => l!(
+            lang,
+            "Ответ по свойствам превышает лимит клиента",
+            "The property reply exceeds the client limit",
+            "属性响应超出客户端限制"
+        ),
+        M::DaOutcomeUnknown { cause } => {
+            let action = l!(
+                lang,
+                "Исход неизвестен. Переподключитесь для сверки группы",
+                "Outcome unknown. Reconnect to reconcile the group",
+                "结果未知。请重新连接以核对组状态"
+            );
+            format!("{action} ({})", backend_text(lang, cause))
+        }
         M::ItemNoResult => l!(
             lang,
             "сервер не вернул результат для элемента",
@@ -3652,18 +4178,24 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             "the server ProgID is not specified",
             "未指定服务器 ProgID"
         ),
-        M::DaNoOpcServer { detail } => l!(
-            lang,
-            "сервер не поддерживает IOPCServer: {detail}",
-            "the server does not support IOPCServer: {detail}",
-            "服务器不支持 IOPCServer：{detail}"
-        ),
-        M::DaGroupCreateFailed { detail } => l!(
-            lang,
-            "ошибка создания группы на сервере: {detail}",
-            "could not create a group on the server: {detail}",
-            "在服务器上创建组失败：{detail}"
-        ),
+        M::DaNoOpcServer { code, detail } => {
+            let hint = da_hint(lang, *code);
+            l!(
+                lang,
+                "не удалось подключиться к IOPCServer: {detail}. {hint}",
+                "could not connect to IOPCServer: {detail}. {hint}",
+                "无法连接到 IOPCServer：{detail}. {hint}"
+            )
+        }
+        M::DaGroupCreateFailed { code, detail } => {
+            let hint = da_hint(lang, *code);
+            l!(
+                lang,
+                "ошибка создания группы на сервере: {detail}. {hint}",
+                "could not create a group on the server: {detail}. {hint}",
+                "在服务器上创建组失败：{detail}. {hint}"
+            )
+        }
         M::DaGroupEmpty => l!(
             lang,
             "сервер вернул пустую группу",
@@ -3712,12 +4244,15 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             "could not determine the namespace organization: {detail}",
             "无法确定命名空间组织方式：{detail}"
         ),
-        M::DaLinkLost { detail } => l!(
-            lang,
-            "нет связи с сервером: {detail}",
-            "no connection to the server: {detail}",
-            "与服务器失去联系：{detail}"
-        ),
+        M::DaLinkLost { code, detail } => {
+            let hint = da_hint(lang, *code);
+            l!(
+                lang,
+                "нет связи с сервером: {detail}. {hint}",
+                "no connection to the server: {detail}. {hint}",
+                "与服务器失去联系：{detail}. {hint}"
+            )
+        }
         M::DaNoState => l!(
             lang,
             "сервер не вернул состояние",
@@ -3754,12 +4289,19 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
                 "服务器{suffix} 返回了空接口"
             )
         }
-        M::DaProgIdLookupFailed { prog_id, detail } => l!(
-            lang,
-            "не удалось получить идентификатор сервера \"{prog_id}\": {detail}",
-            "could not get the identifier of the server \"{prog_id}\": {detail}",
-            "无法获取服务器“{prog_id}”的标识符：{detail}"
-        ),
+        M::DaProgIdLookupFailed {
+            code,
+            prog_id,
+            detail,
+        } => {
+            let hint = da_hint(lang, *code);
+            l!(
+                lang,
+                "не удалось получить идентификатор сервера \"{prog_id}\": {detail}. {hint}",
+                "could not get the identifier of the server \"{prog_id}\": {detail}. {hint}",
+                "无法获取服务器“{prog_id}”的标识符：{detail}. {hint}"
+            )
+        }
         M::DaOpcEnumUnavailable { host, cause } => {
             let detail = backend_text(lang, cause);
             let suffix = server_host_suffix(lang, host);
@@ -3770,13 +4312,14 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
                 "OPCEnum{suffix} 不可用：{detail}"
             )
         }
-        M::DaServerListHostUnavailable { host, detail } => {
+        M::DaServerListHostUnavailable { code, host, detail } => {
+            let hint = da_hint(lang, *code);
             let suffix = server_host_suffix(lang, host);
             l!(
                 lang,
-                "Список серверов OPC DA{suffix} недоступен: {detail}",
-                "The OPC DA server list{suffix} is unavailable: {detail}",
-                "OPC DA 服务器列表{suffix} 不可用：{detail}"
+                "Список серверов OPC DA{suffix} недоступен: {detail}. {hint}",
+                "The OPC DA server list{suffix} is unavailable: {detail}. {hint}",
+                "OPC DA 服务器列表{suffix} 不可用：{detail}. {hint}"
             )
         }
         M::DaServerListClassNotRegistered { host, hresult } => {
@@ -3885,6 +4428,14 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             if let Some(cause) = cause {
                 detail.push_str(": ");
                 detail.push_str(&backend_text(lang, cause));
+            }
+            if let Some(code) = [*item, *service, *adapter]
+                .into_iter()
+                .flatten()
+                .find(|code| *code < 0)
+            {
+                detail.push(' ');
+                detail.push_str(&da_hint(lang, code));
             }
             detail
         }
@@ -4679,6 +5230,22 @@ mod tests {
             (BackendMsg::NodeNotSubscribed, vec![]),
             (BackendMsg::ServerReturnedNoValue, vec![]),
             (BackendMsg::ItemNoResult, vec![]),
+            (
+                BackendMsg::DaHresult {
+                    code: 0xC0040007u32 as i32,
+                    detail: "§detail§".into(),
+                    server: Some("§server§".into()),
+                },
+                vec!["0xC0040007", "§detail§", "§server§"],
+            ),
+            (BackendMsg::DaPropertyType { vt: 0x2003 }, vec!["0x2003"]),
+            (BackendMsg::DaPropertyLimit, vec![]),
+            (
+                BackendMsg::DaOutcomeUnknown {
+                    cause: Box::new(BackendMsg::raw("lost")),
+                },
+                vec!["lost"],
+            ),
             (BackendMsg::DaOnlyOnWindows, vec![]),
             (BackendMsg::DaNoUaServerSearch, vec![]),
             (BackendMsg::DaNoUaNetworkSearch, vec![]),
@@ -4718,12 +5285,14 @@ mod tests {
             (BackendMsg::DaProgIdMissing, vec![]),
             (
                 BackendMsg::DaNoOpcServer {
+                    code: 0x80070005u32 as i32,
                     detail: "§detail§".to_string(),
                 },
                 vec!["§detail§"],
             ),
             (
                 BackendMsg::DaGroupCreateFailed {
+                    code: 0x80070005u32 as i32,
                     detail: "§detail§".to_string(),
                 },
                 vec!["§detail§"],
@@ -4764,6 +5333,7 @@ mod tests {
             ),
             (
                 BackendMsg::DaLinkLost {
+                    code: 0x80070005u32 as i32,
                     detail: "§detail§".to_string(),
                 },
                 vec!["§detail§"],
@@ -4790,6 +5360,7 @@ mod tests {
             ),
             (
                 BackendMsg::DaProgIdLookupFailed {
+                    code: 0x80070005u32 as i32,
                     prog_id: "§prog_id§".to_string(),
                     detail: "§detail§".to_string(),
                 },
@@ -4804,6 +5375,7 @@ mod tests {
             ),
             (
                 BackendMsg::DaServerListHostUnavailable {
+                    code: 0x80070005u32 as i32,
                     host: "§host§".to_string(),
                     detail: "§detail§".to_string(),
                 },
@@ -5399,6 +5971,7 @@ mod tests {
             for host in ["", "  "] {
                 for message in [
                     BackendMsg::DaServerListHostUnavailable {
+                        code: 0x80070005u32 as i32,
                         host: host.into(),
                         detail: "detail".into(),
                     },
@@ -5452,6 +6025,43 @@ mod tests {
             );
             assert_ne!(ru, en);
             assert_ne!(zh, en);
+        }
+    }
+
+    #[test]
+    fn native_hresult_wins_over_vendor_text_and_advice_is_da_only() {
+        use opclook_contract::model::WriteOutcome;
+        let code = 0xC0040006u32 as i32;
+        for lang in Lang::ALL {
+            let text = backend_text(
+                lang,
+                &BackendMsg::DaHresult {
+                    code,
+                    detail: String::new(),
+                    server: Some("0xC0040007".into()),
+                },
+            );
+            assert!(text.contains("0xC0040006"));
+            assert!(text.contains("0xC0040007"));
+            assert!(text.contains("OPC_E_BADRIGHTS"));
+            assert!(!text.contains("OPC_E_UNKNOWNITEMID"));
+            assert!(
+                write_outcome_text(lang, &WriteOutcome::from_da(code, ""))
+                    .contains("OPC_E_BADRIGHTS")
+            );
+            assert!(
+                !write_outcome_text(lang, &WriteOutcome::from_ua(code as u32, ""))
+                    .contains("OPC_E_BADRIGHTS")
+            );
+            let fallback = backend_text(
+                lang,
+                &BackendMsg::DaHresult {
+                    code: 0x8123ABCDu32 as i32,
+                    detail: String::new(),
+                    server: None,
+                },
+            );
+            assert!(fallback.contains("0x8123ABCD") && fallback.contains("OPC"));
         }
     }
 

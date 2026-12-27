@@ -20,6 +20,12 @@ impl Quality {
             super::Protocol::OpcDa => da_status(self.code as u16) == 0x0020,
         }
     }
+    /// DA status, two limit bits, and the vendor-specific high byte.
+    pub fn da_parts(&self) -> (u8, u8, u8) {
+        let code = self.code as u16;
+        (da_status(code) as u8, (code & 3) as u8, (code >> 8) as u8)
+    }
+
     pub fn from_da(code: u16) -> Self {
         let code32 = u32::from(code);
         let kind = match code & 0xC0 {
@@ -59,6 +65,8 @@ mod tests {
         assert!(Quality::from_ua(0x8032_0480, "waiting").waiting_for_initial_data(Protocol::OpcUa));
         assert!(!Quality::from_ua(0x8033_0480, "other").waiting_for_initial_data(Protocol::OpcUa));
         assert!(Quality::from_da(0xab23).waiting_for_initial_data(Protocol::OpcDa));
+        assert_eq!(Quality::from_da(0xab23).da_parts(), (0x20, 3, 0xab));
+        assert_eq!(Quality::from_da(0x00c1).da_parts(), (0xc0, 1, 0));
         assert_eq!(
             Quality::from_da(0xab23).text,
             "BAD - WAITING_FOR_INITIAL_DATA"

@@ -1345,6 +1345,7 @@ fn rejected_items_come_back_as_errors_in_request_order() {
         },
     ];
     let info = |writable| ItemInfo {
+        da_access_rights: None,
         ua_binding: None,
         data_type: None,
         type_id: None,

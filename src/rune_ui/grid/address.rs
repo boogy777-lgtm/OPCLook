@@ -244,7 +244,7 @@ fn tree_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if !tx.key_repeat() && event.mods.is_empty() && !s.modal() {
         let key = key.to_owned();
-        activate(s, &key);
+        add_targets(s, &key);
     }
     true
 }
@@ -284,28 +284,46 @@ fn expandable_row(mut row: El, id: &str) -> El {
     })
 }
 
-fn drag(s: &State, key: &str) -> Option<DragPayload> {
-    if !s.active()?.tree_available() {
+// Keep the focus on the invoking row. Rune's selected() also includes
+// descendants of collapsed branches, which are not part of this action.
+fn targets(s: &State, key: &str) -> Option<DragNodes> {
+    let view = s.active()?;
+    let tree = &s.grid.tree;
+    if Some(view.id) != s.grid.session
+        || view.context_generation != s.grid.generation
+        || !view.tree_available()
+        || view.state != SessionState::Connected
+        || tree.visible_row(key).is_none()
+    {
         return None;
     }
-    let tree = &s.grid.tree;
     let source = tree.get(key).filter(|node| node.kind.subscribable())?;
     let ids = if tree.is_selected(key) {
-        tree.selected()
-            .filter_map(|key| {
-                tree.get(key)
-                    .filter(|node| node.kind.subscribable())
-                    .map(|node| node.id)
-            })
+        (0..tree.visible_len())
+            .filter_map(|row| tree.visible_id(row))
+            .filter(|id| tree.is_selected(id))
+            .filter_map(|id| tree.get(id).filter(|n| n.kind.subscribable()).map(|n| n.id))
             .collect()
     } else {
         vec![source.id]
     };
-    Some(DragPayload::new(DragNodes {
-        session: s.grid.session?,
-        generation: s.grid.generation,
+    Some(DragNodes {
+        session: view.id,
+        generation: view.context_generation,
         ids,
-    }))
+    })
+}
+
+pub(in crate::rune_ui) fn add_targets(s: &mut State, key: &str) {
+    if let Some(targets) = targets(s, key)
+        && select(s, key).is_some()
+    {
+        s.app.add_dropped_tree(targets.session, targets.ids);
+    }
+}
+
+fn drag(s: &State, key: &str) -> Option<DragPayload> {
+    targets(s, key).map(DragPayload::new)
 }
 
 pub(super) fn drop_nodes(s: &mut State, drag: &DragNodes) {
@@ -458,6 +476,26 @@ fn outline(s: &State, kit: &Kit) -> El {
             el
         }
     })
+    .on_menu(|s, key, point, tx| {
+        if s.modal()
+            || s.grid.tree.visible_row(key).is_none()
+            || !s
+                .grid
+                .tree
+                .get(key)
+                .is_some_and(|node| node.kind.subscribable())
+        {
+            return;
+        }
+        let Some((_, id)) = select(s, key) else {
+            return;
+        };
+        if !s.grid.tree.is_selected(key) {
+            s.grid.tree.select(key);
+        }
+        tx.focus(TREE, false);
+        super::context::tree(s, id, key.to_owned(), point);
+    })
     .on_select(|s, key, _| {
         select(s, key);
     })
@@ -490,6 +528,23 @@ fn outline(s: &State, kit: &Kit) -> El {
     .grow(1.0)
     .min_h(0.0)
     .min_w(0.0)
+}
+
+pub(super) fn context_ids(s: &State) -> impl Iterator<Item = u64> + '_ {
+    let tree = &s.grid.tree;
+    tree.selected().filter_map(|key| {
+        tree.visible_row(key)?;
+        tree.get(key)
+            .filter(|node| node.kind.subscribable())
+            .map(|node| node.id)
+    })
+}
+
+pub(super) fn context_toggle(s: &mut State, key: &str, open: bool) {
+    if s.grid.tree.is_branch(key) && s.grid.tree.is_expanded(key) != open {
+        s.grid.tree.set_expanded(key, open);
+        toggle(s, key, open);
+    }
 }
 
 #[cfg(test)]

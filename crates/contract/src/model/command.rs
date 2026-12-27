@@ -189,6 +189,18 @@ pub enum CommandKind {
     AddItems {
         items: Vec<ItemSpec>,
     },
+    DaProperties {
+        key: ItemKey,
+        item_id: String,
+        locale: u32,
+    },
+    DaValidate {
+        items: Vec<(usize, String)>,
+    },
+    DaActive {
+        keys: Vec<ItemKey>,
+        active: bool,
+    },
     RemoveItems {
         keys: Vec<ItemKey>,
     },
@@ -235,6 +247,9 @@ impl CommandKind {
             CommandKind::BrowseViews => Operation::BrowseViews,
             CommandKind::ResolveBrowsePath { .. } => Operation::ResolveBrowsePath,
             CommandKind::AddItems { .. } => Operation::AddItems,
+            CommandKind::DaProperties { .. } => Operation::DaProperties,
+            CommandKind::DaValidate { .. } => Operation::DaValidate,
+            CommandKind::DaActive { .. } => Operation::DaActive,
             CommandKind::RemoveItems { .. } => Operation::RemoveItems,
             CommandKind::Read { .. }
             | CommandKind::ReadFresh { .. }
