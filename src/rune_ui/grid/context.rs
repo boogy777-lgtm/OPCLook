@@ -450,6 +450,9 @@ mod tests {
         app.rows_mut_for_test()[0].da_access_rights = Some(2);
         app.record_dispatches_for_test();
         let mut rt = start(app);
+        // Runtime::new does not inherit the desktop AppSpec key handler.
+        // F5 is a global shortcut, unlike the table's own key previews.
+        rt.on_key = Some(crate::rune_ui::actions::on_key);
         rt.click(&key.to_string());
         rt.key(KeyEvent::from(Key::Function(5)));
         settle(&mut rt);
