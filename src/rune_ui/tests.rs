@@ -302,6 +302,9 @@ fn initial_ua_tab_does_not_dispatch_da_until_the_user_opens_da() {
     );
 }
 
+#[path = "watch_tests.rs"]
+mod watch_tests;
+
 /// Export the actual Rune views against an isolated, in-memory test session.
 /// The .invalid endpoint is only a display label. No network request is made.
 #[test]
@@ -319,7 +322,9 @@ fn render_desktop_gallery() {
     let (width, height) = (1440u32, 900u32);
     let render = |app: App, file: &str| {
         let mut rt = desktop(app, (width as f32, height as f32));
-        if file == "OPCLook-Discovery.png" {
+        if file.starts_with("OPCLook-Diagnostics-") {
+            watch_tests::diagnostic_scene(&mut rt, file.ends_with("Properties.png"));
+        } else if file == "OPCLook-Discovery.png" {
             rt.click("ua-found-trigger");
         } else if file == "OPCLook-Watch-Columns.png" {
             let (x, y) = rt.find("FullName").unwrap();
@@ -360,6 +365,15 @@ fn render_desktop_gallery() {
         )
         .unwrap();
     };
+
+    render(
+        watch_tests::station(Lang::En, Theme::Light),
+        "OPCLook-Diagnostics-Session.png",
+    );
+    render(
+        watch_tests::station(Lang::Zh, Theme::Dark),
+        "OPCLook-Diagnostics-Properties.png",
+    );
 
     let url = "opc.tcp://demo.invalid:4840";
     let demo = |theme: Theme| {
