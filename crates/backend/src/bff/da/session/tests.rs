@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct State {
     add_sizes: Vec<usize>,
+    validations: Vec<(usize, bool)>,
     remove_sizes: Vec<usize>,
     reject_remove: Option<u32>,
     fail_remove: bool,
@@ -62,6 +63,32 @@ impl DaGroupService for TestServer {
                     server_handle: ServerItemHandle::from_raw(handle),
                     canonical_data_type: ValueType::I32,
                     access_rights: opc_da_abi::OPC_READABLE | OPC_WRITEABLE,
+                    blob: Vec::new(),
+                })
+            })
+            .collect())
+    }
+
+    fn validate_items(
+        &self,
+        items: &[NativeItem],
+        update_blob: bool,
+    ) -> NativeResult<Vec<Reply<ServerAddedItem>>> {
+        self.0
+            .lock()
+            .unwrap()
+            .validations
+            .push((items.len(), update_blob));
+        Ok(items
+            .iter()
+            .map(|item| {
+                if item.item_id == "bad" {
+                    return Reply::failure(ErrorCode::INVALID_ARGUMENT);
+                }
+                Reply::success(ServerAddedItem {
+                    server_handle: ServerItemHandle::from_raw(0),
+                    canonical_data_type: ValueType::I32,
+                    access_rights: opc_da_abi::OPC_READABLE,
                     blob: Vec::new(),
                 })
             })
@@ -347,3 +374,31 @@ fn remove_only_retires_confirmed_handles_and_skips_local_rows() {
     assert_eq!(service.0.lock().unwrap().remove_sizes, [3, 1]);
     session.close().unwrap();
 }
+
+#[test]
+fn validate_preserves_csv_rows_and_does_not_mutate_the_group() {
+    let apartment = ComApartment::mta().unwrap();
+    let service = Arc::new(TestServer::default());
+    let session = test_session(&apartment, &service);
+    let mut items: Vec<_> = (1..=257).map(|row| (3 * row, "same".to_string())).collect();
+    items[1].1 = "bad".into();
+    items[2].1 = "bad\0id".into();
+    let results = session.validate(&items);
+    assert_eq!(results.len(), items.len());
+    for ((line, result), (expected, id)) in results.into_iter().zip(&items) {
+        assert_eq!(line, *expected);
+        if id == "same" {
+            assert_eq!(result, Ok((ValueType::I32.raw(), opc_da_abi::OPC_READABLE)));
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    assert!(session.items.is_empty() && session.server_handles.is_empty());
+    assert_eq!(session.last_client_handle, 0);
+    session.close().unwrap();
+    let state = service.0.lock().unwrap();
+    assert!(state.add_sizes.is_empty());
+    assert_eq!(state.validations, [(255, false), (1, false)]);
+}
+
+mod bench;

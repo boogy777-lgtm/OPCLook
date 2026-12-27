@@ -18,6 +18,7 @@ pub enum Operation {
     Write,
     AddItems,
     DaProperties,
+    DaValidate,
     RemoveItems,
     Test,
     Discover,
@@ -31,7 +32,7 @@ pub enum Operation {
 
 impl Operation {
     /// Every variant, in declaration order (guard tests walk this list).
-    pub const ALL: [Operation; 18] = [
+    pub const ALL: [Operation; 19] = [
         Operation::Connect,
         Operation::Disconnect,
         Operation::Browse,
@@ -41,6 +42,7 @@ impl Operation {
         Operation::Write,
         Operation::AddItems,
         Operation::DaProperties,
+        Operation::DaValidate,
         Operation::RemoveItems,
         Operation::Test,
         Operation::Discover,
@@ -64,6 +66,7 @@ impl Operation {
             Operation::Write => "write",
             Operation::AddItems => "add_items",
             Operation::DaProperties => "da_properties",
+            Operation::DaValidate => "da_validate",
             Operation::RemoveItems => "remove_items",
             Operation::Test => "test",
             Operation::Discover => "discover",

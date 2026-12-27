@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 pub mod actions;
 mod automation;
+pub(crate) mod csv;
 mod da_changes;
 mod dialogs;
 mod events;
@@ -185,6 +186,7 @@ pub(super) enum PendingCtx {
     /// as failed for this row so the batch counters can complete (K1).
     WriteKey(ItemKey),
     DaRemove(Vec<ItemKey>),
+    DaValidate,
     Properties(ItemKey),
     /// `AddItems` of these rows: if the whole command fails or never answers
     /// the rows must leave the "waiting" state (K1).

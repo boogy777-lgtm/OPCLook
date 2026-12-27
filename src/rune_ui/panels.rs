@@ -274,13 +274,16 @@ fn dismiss_import(s: &mut State) {
         job.state = CsvImportState::Cancelled;
         job.remaining = Vec::new();
     } else {
-        s.app.csv_import = None;
+        s.app.cancel_csv_preview();
     }
 }
 
 fn import_dialog(app: &App, job: &CsvImportJob, k: &Kit) -> Dialog {
     let lang = app.lang();
     let (message, action) = match job.state {
+        CsvImportState::Preview | CsvImportState::Validating | CsvImportState::Reviewed => {
+            return csv::validation_dialog(app, job, k);
+        }
         CsvImportState::Running => (
             fmt(lang, Tr::ImportProgress, &[&job.processed, &job.total]),
             Tr::Cancel,

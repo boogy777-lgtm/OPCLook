@@ -16,6 +16,7 @@ mod properties;
 // Keep native item definitions and SDK result arrays bounded, independently
 // of the size of one logical AddItems command (CSV, restore, tree, etc.).
 const ITEM_BATCH: usize = 256;
+type ValidationResults = Vec<(usize, Result<(u16, u32), BackendMsg>)>;
 type ItemResults = Vec<(ItemKey, Result<(), BackendMsg>)>;
 type AddResults = Vec<(ItemKey, Result<ItemInfo, BackendMsg>)>;
 
@@ -260,6 +261,9 @@ impl<'a> Session<'a> {
                 }
                 return;
             }
+            CommandKind::DaValidate { items } => Ok(EventKind::DaValidated {
+                results: self.validate(items),
+            }),
             CommandKind::RemoveItems { keys } => Ok(EventKind::DaRemoved {
                 results: self.remove(keys),
             }),
@@ -388,6 +392,54 @@ impl<'a> Session<'a> {
             data_type: Some(vt_name(canonical).into()),
             writable,
         }
+    }
+
+    // Validation neither allocates client handles nor touches callback slots.
+    // CSV line numbers are opaque, including gaps and repeated ItemIDs.
+    fn validate(&self, items: &[(usize, String)]) -> ValidationResults {
+        let size = items.len().min(ITEM_BATCH);
+        let mut specs = Vec::with_capacity(size);
+        let mut positions = Vec::with_capacity(size);
+        let mut results = Vec::with_capacity(items.len());
+        for packet in items.chunks(ITEM_BATCH) {
+            for (row, id) in packet {
+                if id.is_empty() || id.contains('\0') {
+                    results.push((
+                        *row,
+                        Err(diagnostic(opc_classic_types::ErrorCode::INVALID_ARGUMENT)),
+                    ));
+                    continue;
+                }
+                positions.push(results.len());
+                results.push((*row, Err(BackendMsg::ItemNoResult)));
+                let mut spec = NativeItem::new(id, 0);
+                spec.active = false;
+                specs.push(spec);
+            }
+            if specs.is_empty() {
+                continue;
+            }
+            let reply = self
+                .group
+                .validate_items(&specs, false)
+                .map_err(sdk_failure);
+            for (index, position) in positions.drain(..).enumerate() {
+                let Some((_, result)) = results.get_mut(position) else {
+                    continue;
+                };
+                *result = match &reply {
+                    Err(e) => Err(e.clone()),
+                    Ok(rows) if rows.len() == specs.len() => match rows.get(index) {
+                        Some(Ok(item)) => Ok((item.canonical_data_type.raw(), item.access_rights)),
+                        Some(Err(error)) => Err(item_error(*error)),
+                        None => Err(BackendMsg::ItemNoResult),
+                    },
+                    Ok(_) => Err(BackendMsg::ItemNoResult),
+                };
+            }
+            specs.clear();
+        }
+        results
     }
 
     fn remove(&mut self, keys: &[ItemKey]) -> ItemResults {

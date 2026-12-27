@@ -35,6 +35,7 @@ windows = { version = "0.61.3", features = [
 windows-core = "0.61"
 
 [dev-dependencies]
+stats_alloc = "0.1.10"
 opclook-locale = { path = "../locale" }
 async-opcua = { version = "0.19", features = ["client", "server"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }

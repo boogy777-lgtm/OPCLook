@@ -30,6 +30,9 @@ pub struct CsvImportRow {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CsvImportState {
+    Preview,
+    Validating,
+    Reviewed,
     Running,
     Cancelled,
     Completed,
@@ -44,6 +47,7 @@ pub struct CsvImportJob {
     pub loaded: usize,
     /// Rows not yet dispatched to the gateway.
     pub remaining: Vec<CsvImportRow>,
+    pub(crate) validation: super::csv::Validation,
 }
 
 /// Stable row keys for one tracked addition, including pre-existing rows.

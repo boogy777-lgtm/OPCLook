@@ -1,4 +1,7 @@
-use crate::app::{App, CsvImportJob, CsvImportRow, CsvImportState};
+use crate::app::{
+    App, CsvImportJob, CsvImportRow, CsvImportState,
+    csv::{CsvServer, resolve_csv_session},
+};
 use crate::i18n::{Tr, fmt, tr};
 
 /// UTF-8 byte order mark. Written first by the export (Excel only recognises a
@@ -239,7 +242,12 @@ pub fn start_csv_import(app: &mut App, text: String) {
     let mut rows = rows;
     rows.reverse();
     app.csv_import = Some(CsvImportJob {
-        state: CsvImportState::Running,
+        state: if app.can_validate_csv() {
+            CsvImportState::Preview
+        } else {
+            CsvImportState::Running
+        },
+        validation: Default::default(),
         total,
         processed: 0,
         loaded: 0,
@@ -253,6 +261,9 @@ pub(super) fn advance_import(app: &mut App) -> bool {
     let Some(job) = app.csv_import.as_mut() else {
         return false;
     };
+    if job.state == CsvImportState::Validating {
+        return app.advance_csv_validation();
+    }
     if job.state != CsvImportState::Running {
         return false;
     }
@@ -308,65 +319,6 @@ fn append_rows(app: &mut App, rows: impl IntoIterator<Item = CsvImportRow>) -> u
     app.rows().len().saturating_sub(before)
 }
 
-/// How a CSV row's `server` column matched the open sessions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CsvServer {
-    Session(crate::bff::model::SessionId),
-    /// The column is empty: the row cannot be assigned to any server.
-    Empty,
-    /// Nothing matches.
-    NotFound,
-    /// Only a substring matches, and it matches several sessions.
-    Ambiguous,
-}
-
-/// Match a CSV `server` value to a session (A5): an EXACT match of the display
-/// name / address wins (case-sensitive first, then case-insensitive); only
-/// when there is none, a substring is accepted, and only if it is unambiguous.
-/// An empty value never matches (`"".contains("")` used to send such rows to
-/// the first session).
-pub(super) fn resolve_csv_session(app: &App, server: &str) -> CsvServer {
-    let server = server.trim();
-    if server.is_empty() {
-        return CsvServer::Empty;
-    }
-    let names = |s: &crate::app::SessionView| {
-        [
-            s.endpoint().display_name(),
-            s.endpoint().address.clone(),
-            s.display_name.clone(),
-        ]
-    };
-    let exact = |case_insensitive: bool| {
-        app.sessions.iter().find_map(|s| {
-            names(s)
-                .iter()
-                .any(|name| {
-                    if case_insensitive {
-                        name.eq_ignore_ascii_case(server)
-                    } else {
-                        name == server
-                    }
-                })
-                .then_some(s.id)
-        })
-    };
-    if let Some(id) = exact(false).or_else(|| exact(true)) {
-        return CsvServer::Session(id);
-    }
-    let needle = server.to_lowercase();
-    let mut partial = app.sessions.iter().filter(|s| {
-        names(s)
-            .iter()
-            .any(|name| name.to_lowercase().contains(&needle))
-    });
-    match (partial.next(), partial.next()) {
-        (Some(only), None) => CsvServer::Session(only.id),
-        (Some(_), Some(_)) => CsvServer::Ambiguous,
-        (None, _) => CsvServer::NotFound,
-    }
-}
-
 /// Journal why a CSV row was skipped.
 pub(super) fn report_csv_server_problem(app: &mut App, row: &CsvImportRow, problem: CsvServer) {
     let lang = app.lang();
@@ -396,6 +348,166 @@ pub(super) fn csv_escape(text: &str) -> String {
     }
 }
 
+pub(super) fn validation_dialog(
+    app: &App,
+    job: &CsvImportJob,
+    kit: &rune_kit_core::Kit,
+) -> rune_kit_core::Dialog {
+    use super::{State, dismiss_import};
+    use crate::app::csv::Check;
+    use crate::bff::model::{MAX_ITEM_KEYS_PER_CONNECTION, VarType};
+    use crate::constants::{ITEM_SPACING, TABLE_ROW_HEIGHT};
+    use rune::{GrowthSpec, col, el, row, text};
+    use rune_kit_core::{Button, ButtonVariant, Dialog};
+
+    let lang = app.lang();
+    let validating = job.state == CsvImportState::Validating;
+    let over_limit = job.total > MAX_ITEM_KEYS_PER_CONNECTION;
+    let hint = if over_limit {
+        fmt(lang, Tr::CsvCheckLimit, &[&MAX_ITEM_KEYS_PER_CONNECTION])
+    } else {
+        fmt(lang, Tr::CsvCheckHint, &[&job.total])
+    };
+    let mut dialog = Dialog::new("import", tr(lang, Tr::LoadTreeDialog))
+        .width(760.)
+        .click_outside(false)
+        .on_close(dismiss_import)
+        .child(
+            text(hint)
+                .font(kit.ty.ui)
+                .color(kit.c.text_base)
+                .wrap_anywhere(),
+        );
+    if job.state != CsvImportState::Preview {
+        let mono = kit.ty.mono;
+        let c = kit.c;
+        dialog = dialog
+            .child(
+                text(fmt(
+                    lang,
+                    Tr::CsvValidationProgress,
+                    &[&job.processed, &job.total, &job.validation.valid],
+                ))
+                .font(kit.ty.ui_medium)
+                .color(c.text_base),
+            )
+            .child(
+                col()
+                    .key("csv-rows")
+                    .w_full()
+                    .h((job.total as f32 * TABLE_ROW_HEIGHT).min(260.))
+                    .growth(GrowthSpec::default())
+                    .virtual_rows::<State>(
+                        job.total,
+                        TABLE_ROW_HEIGHT,
+                        |_, i| i.to_string().into(),
+                        move |s, i| {
+                            let Some(job) = &s.app.csv_import else {
+                                return el();
+                            };
+                            let Some(offset) = job.remaining.len().checked_sub(i.saturating_add(1))
+                            else {
+                                return el();
+                            };
+                            let Some((source, check)) = job
+                                .remaining
+                                .get(offset)
+                                .zip(job.validation.results.get(offset))
+                            else {
+                                return el();
+                            };
+                            let lang = s.app.lang();
+                            let (summary, color) = match check {
+                                Check::Valid { vt, rights } => {
+                                    let ty = crate::bff::da_variant::vt_name(VarType(*vt));
+                                    (
+                                        fmt(
+                                            lang,
+                                            Tr::CsvValidationFacts,
+                                            &[
+                                                &ty,
+                                                &format!("0x{vt:04X}"),
+                                                &format!("0x{rights:08X}"),
+                                            ],
+                                        ),
+                                        c.success.fg,
+                                    )
+                                }
+                                Check::Waiting => {
+                                    (tr(lang, Tr::FilterWaiting).to_owned(), c.text_muted)
+                                }
+                                Check::Rejected(error) => (error.to_string(), c.danger.fg),
+                                Check::Unavailable(reason) => {
+                                    (tr(lang, *reason).to_owned(), c.warning.fg)
+                                }
+                            };
+                            fn short(text: &str) -> &str {
+                                text.get(..text.floor_char_boundary(512))
+                                    .unwrap_or_default()
+                            }
+                            let server = short(&source.server);
+                            let item = short(&source.item_id);
+                            let detail = format!("{} · {server} · {item} · {summary}", source.line);
+                            row()
+                                .w_full()
+                                .h(TABLE_ROW_HEIGHT)
+                                .center_y()
+                                .gap(ITEM_SPACING.0)
+                                .child(
+                                    text(source.line.to_string())
+                                        .w(54.)
+                                        .font(mono)
+                                        .color(c.text_muted),
+                                )
+                                .child(
+                                    text(server)
+                                        .w(125.)
+                                        .truncate()
+                                        .font(mono)
+                                        .color(c.text_muted),
+                                )
+                                .child(text(item).w(180.).truncate().font(mono).color(c.text_base))
+                                .child(
+                                    text(summary)
+                                        .grow(1.)
+                                        .shrink()
+                                        .truncate()
+                                        .font(mono)
+                                        .color(color),
+                                )
+                                .help(detail)
+                        },
+                    ),
+            );
+    }
+    let footer = row()
+        .w_full()
+        .center_y()
+        .gap(ITEM_SPACING.0)
+        .child(
+            Button::new(tr(lang, Tr::CsvCheck))
+                .disabled(validating || over_limit)
+                .on_press(|s: &mut State| s.app.start_csv_validation())
+                .build(kit)
+                .key("csv-check"),
+        )
+        .child(el().grow(1.))
+        .child(
+            Button::new(tr(lang, Tr::Cancel))
+                .on_press(dismiss_import)
+                .build(kit),
+        )
+        .child(
+            Button::new(tr(lang, Tr::CsvImportAll))
+                .variant(ButtonVariant::Contrast)
+                .disabled(validating)
+                .on_press(|s: &mut State| s.app.begin_csv_import())
+                .build(kit)
+                .key("csv-import"),
+        );
+    dialog.footer(footer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,9 +525,139 @@ mod tests {
     }
 
     #[test]
+    fn validation_reports_physical_lines_by_session_without_touching_watch() {
+        use crate::app::csv::Check;
+        use crate::bff::model::{BackendMsg, CommandKind, EventKind, SessionId};
+        let mut app = app_with(&["A.OPC", "B.OPC"]);
+        app.record_dispatches_for_test();
+        start_csv_import(
+            &mut app,
+            "server;item_id;name\nA.OPC;x;\"A\nx\"\nB.OPC;y;y\nA.OPC;z;z\nmissing;tag;tag".into(),
+        );
+        assert!(!advance_import(&mut app));
+        assert!(app.dispatched_for_test().is_empty());
+        app.start_csv_validation();
+        let sent = app.dispatched_for_test();
+        assert_eq!(sent.len(), 2);
+        assert!(matches!(&sent[0].kind, CommandKind::DaValidate { items }
+            if items == &vec![(2, "x".to_owned()), (5, "z".to_owned())]));
+        assert!(matches!(&sent[1].kind, CommandKind::DaValidate { items }
+            if items == &vec![(4, "y".to_owned())]));
+        let first = SessionId::FIRST;
+        let second = SessionId::new(2).unwrap();
+        app.on_event_for_test_with_request(
+            second,
+            sent[1].request_id.unwrap(),
+            EventKind::DaValidated {
+                results: vec![(4, Ok((5, 3)))],
+            },
+        );
+        app.on_event_for_test_with_request(
+            first,
+            sent[0].request_id.unwrap(),
+            EventKind::DaValidated {
+                results: vec![(5, Err(BackendMsg::raw("unknown tag"))), (2, Ok((3, 1)))],
+            },
+        );
+        assert!(advance_import(&mut app));
+        let job = app.csv_import.as_ref().unwrap();
+        assert_eq!(job.state, CsvImportState::Reviewed);
+        assert_eq!((job.processed, job.validation.valid), (4, 2));
+        assert!(matches!(&job.validation.results[..], [
+            Check::Unavailable(Tr::CsvUnresolved), Check::Rejected(message),
+            Check::Valid {vt: 5, rights: 3}, Check::Valid {vt: 3, rights: 1}
+        ] if message.as_ref() == "unknown tag"));
+        assert!(app.rows().is_empty());
+        app.begin_csv_import();
+        assert!(advance_import(&mut app));
+        assert_eq!(
+            app.rows()
+                .iter()
+                .map(|row| row.item_id.as_str())
+                .collect::<Vec<_>>(),
+            ["x", "y", "z"]
+        );
+    }
+
+    #[test]
+    fn validation_batches_reject_duplicate_missing_and_late_results() {
+        use crate::app::csv::Check;
+        use crate::bff::model::{CommandKind, EventKind, SessionId};
+        let mut app = app_with(&["A.OPC"]);
+        app.record_dispatches_for_test();
+        start_csv_import(&mut app, "A.OPC;x;x\n".repeat(257));
+        app.start_csv_validation();
+        assert!(!advance_import(&mut app));
+        let sent = app.dispatched_for_test();
+        assert_eq!(sent.len(), 1);
+        assert!(matches!(&sent[0].kind, CommandKind::DaValidate { items } if items.len() == 256));
+        let session = SessionId::FIRST;
+        app.on_event_for_test_with_request(
+            session,
+            sent[0].request_id.unwrap(),
+            EventKind::DaValidated {
+                results: vec![(1, Ok((2, 1))), (1, Ok((2, 1))), (257, Ok((5, 3)))],
+            },
+        );
+        assert!(advance_import(&mut app));
+        let job = app.csv_import.as_ref().unwrap();
+        assert_eq!((job.processed, job.validation.valid), (256, 0));
+        assert!(matches!(job.validation.results[0], Check::Waiting));
+        assert!(
+            job.validation.results[1..]
+                .iter()
+                .all(|c| matches!(c, Check::Unavailable(Tr::CsvInvalidReply)))
+        );
+        let next = app.dispatched_for_test();
+        assert_eq!(next.len(), 2);
+        assert!(
+            matches!(&next[1].kind, CommandKind::DaValidate { items } if items.len() == 1 && items[0].0 == 257)
+        );
+        app.cancel_csv_preview();
+        assert!(app.pending_request_ids_for_test(session).is_empty());
+        app.on_event_for_test_with_request(
+            session,
+            next[1].request_id.unwrap(),
+            EventKind::DaValidated {
+                results: vec![(257, Ok((5, 3)))],
+            },
+        );
+        assert!(app.csv_import.is_none());
+        assert!(app.rows().is_empty());
+    }
+
+    #[test]
+    fn validation_stops_when_session_changes_and_rejects_ambiguous_names() {
+        use crate::app::csv::Check;
+        use crate::bff::model::SessionId;
+        let mut app = app_with(&["A.OPC", "B.OPC", "B.OPC"]);
+        app.record_dispatches_for_test();
+        start_csv_import(&mut app, "A.OPC;x;x\nB.OPC;y;y".into());
+        app.start_csv_validation();
+        assert_eq!(app.dispatched_for_test().len(), 1);
+        app.sessions[0].context_generation = Some(2);
+        assert!(advance_import(&mut app));
+        let job = app.csv_import.as_ref().unwrap();
+        assert_eq!(job.state, CsvImportState::Reviewed);
+        assert!(matches!(
+            &job.validation.results[..],
+            [
+                Check::Unavailable(Tr::CsvUnresolved),
+                Check::Unavailable(Tr::CsvValidationStale)
+            ]
+        ));
+        assert!(
+            app.pending_request_ids_for_test(SessionId::FIRST)
+                .is_empty()
+        );
+        assert!(app.rows().is_empty());
+    }
+
+    #[test]
     fn import_keeps_file_order_and_counts_only_inserted_rows() {
         let mut app = app_with(&["A.OPC", "B.OPC"]);
         start_csv_import(&mut app, "server;item_id;name\nA.OPC;first;one\nB.OPC;second;two\nA.OPC;third;three\nA.OPC;first;duplicate\n".into());
+        app.begin_csv_import();
         assert!(advance_import(&mut app));
         assert!(!advance_import(&mut app));
         let job = app.csv_import.as_ref().unwrap();
@@ -439,6 +681,7 @@ mod tests {
             file.push_str(&format!("A.OPC;tag{i};name{i}\n"));
         }
         start_csv_import(&mut app, file);
+        app.begin_csv_import();
         assert!(advance_import(&mut app));
         let job = app.csv_import.as_mut().unwrap();
         assert_eq!(job.state, CsvImportState::Running);

@@ -1491,6 +1491,7 @@ dependencies = [
  "opclook-locale",
  "serde",
  "serde_json",
+ "stats_alloc",
  "thiserror",
  "tokio",
  "tokio-util",

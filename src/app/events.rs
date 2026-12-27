@@ -529,6 +529,11 @@ impl App {
     ) {
         let lang = self.lang();
         match kind {
+            EventKind::DaValidated { results } => {
+                if matches!(ctx, PendingCtx::DaValidate) {
+                    self.on_da_validated(session, request_id, results);
+                }
+            }
             EventKind::DaProperties { key, properties } => {
                 if matches!(ctx, PendingCtx::Properties(expected) if expected == key) {
                     self.complete_properties(session, key, request_id, Ok(properties));
@@ -1118,6 +1123,11 @@ impl App {
                 {
                     self.dialogs.add_signal.resolving = None;
                     self.dialogs.add_signal.error = Some(message);
+                }
+            }
+            Operation::DaValidate => {
+                if matches!(ctx, PendingCtx::DaValidate) {
+                    self.da_validation_failed(session, request_id, message);
                 }
             }
             Operation::DaProperties => {

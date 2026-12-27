@@ -276,6 +276,9 @@ pub enum EventKind {
     DaRemoved {
         results: Vec<(ItemKey, Result<(), BackendMsg>)>,
     },
+    DaValidated {
+        results: Vec<(usize, Result<(u16, u32), BackendMsg>)>,
+    },
     Removed {
         keys: Vec<ItemKey>,
     },
