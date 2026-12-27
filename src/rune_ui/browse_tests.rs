@@ -174,3 +174,52 @@ fn chevron_is_a_separate_target_and_disconnected_tree_cannot_add() {
     assert!(rt.state.app.rows().is_empty());
     assert!(rt.state.app.add_children.is_empty());
 }
+
+#[test]
+fn tree_enter_snapshots_visible_range_and_keeps_cursor_on_repeat() {
+    let mut rt = browser();
+    press(&mut rt, Key::Down);
+    for _ in 0..2 {
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: rune::Mods {
+                shift: true,
+                ..rune::Mods::NONE
+            },
+        });
+        rt.frame(0.);
+    }
+    assert_eq!(selected(&rt), "Pressure");
+    for _ in 0..2 {
+        press(&mut rt, Key::Enter);
+        assert!(rt.state.app.add_children.contains_key(&SID));
+        assert_eq!(
+            rt.state
+                .app
+                .rows()
+                .iter()
+                .map(|r| r.display_name.as_str())
+                .collect::<Vec<_>>(),
+            ["Speed", "Pressure"]
+        );
+        assert_eq!(rt.presented_focus_key(), Some("address-space"));
+    }
+    let commands = rt.state.app.dispatched_for_test();
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|cmd| matches!(cmd.kind, CommandKind::AddItems { .. }))
+            .count(),
+        1
+    );
+    reply(
+        &mut rt,
+        "Plant",
+        vec![
+            node("Pressure", NodeKind::Item, false),
+            node("Run", NodeKind::Item, false),
+        ],
+    );
+    assert_eq!(rt.state.app.rows().len(), 3);
+    assert_eq!(selected(&rt), "Pressure");
+}

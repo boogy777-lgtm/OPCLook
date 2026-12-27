@@ -353,16 +353,30 @@ impl App {
         };
         let mut items = Vec::new();
         let mut folders = Vec::new();
-        for id in node_ids {
-            let Some(item) = view.tree.iter().find(|t| t.id == id) else {
+        // The projection is in display order. Scan it once for a range
+        // instead of searching the whole tree once for each selected row.
+        let wanted = match node_ids.as_slice() {
+            [] => return,
+            [_] => None,
+            _ => Some(node_ids.iter().copied().collect::<HashSet<_>>()),
+        };
+        for item in &view.tree {
+            let id = item.id;
+            if !wanted
+                .as_ref()
+                .map_or_else(|| node_ids.first() == Some(&id), |set| set.contains(&id))
+            {
                 continue;
-            };
+            }
             match item.node.kind {
                 NodeKind::Item => items.push((item.node.node_id.clone(), item.node.name.clone())),
                 NodeKind::Branch if item.node.has_children && !item.node.is_views_root() => {
                     folders.push((item.node.node_id.clone(), Some(id)));
                 }
                 NodeKind::Branch => {}
+            }
+            if wanted.is_none() {
+                break;
             }
         }
         if !items.is_empty() {

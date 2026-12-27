@@ -244,7 +244,7 @@ fn tree_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if !tx.key_repeat() && event.mods.is_empty() && !s.modal() {
         let key = key.to_owned();
-        activate(s, &key);
+        add_targets(s, &key);
     }
     true
 }
@@ -284,28 +284,46 @@ fn expandable_row(mut row: El, id: &str) -> El {
     })
 }
 
-fn drag(s: &State, key: &str) -> Option<DragPayload> {
-    if !s.active()?.tree_available() {
+// Keep the focus on the invoking row. Rune's selected() also includes
+// descendants of collapsed branches, which are not part of this action.
+fn targets(s: &State, key: &str) -> Option<DragNodes> {
+    let view = s.active()?;
+    let tree = &s.grid.tree;
+    if Some(view.id) != s.grid.session
+        || view.context_generation != s.grid.generation
+        || !view.tree_available()
+        || view.state != SessionState::Connected
+        || tree.visible_row(key).is_none()
+    {
         return None;
     }
-    let tree = &s.grid.tree;
     let source = tree.get(key).filter(|node| node.kind.subscribable())?;
     let ids = if tree.is_selected(key) {
-        tree.selected()
-            .filter_map(|key| {
-                tree.get(key)
-                    .filter(|node| node.kind.subscribable())
-                    .map(|node| node.id)
-            })
+        (0..tree.visible_len())
+            .filter_map(|row| tree.visible_id(row))
+            .filter(|id| tree.is_selected(id))
+            .filter_map(|id| tree.get(id).filter(|n| n.kind.subscribable()).map(|n| n.id))
             .collect()
     } else {
         vec![source.id]
     };
-    Some(DragPayload::new(DragNodes {
-        session: s.grid.session?,
-        generation: s.grid.generation,
+    Some(DragNodes {
+        session: view.id,
+        generation: view.context_generation,
         ids,
-    }))
+    })
+}
+
+pub(in crate::rune_ui) fn add_targets(s: &mut State, key: &str) {
+    if let Some(targets) = targets(s, key)
+        && select(s, key).is_some()
+    {
+        s.app.add_dropped_tree(targets.session, targets.ids);
+    }
+}
+
+fn drag(s: &State, key: &str) -> Option<DragPayload> {
+    targets(s, key).map(DragPayload::new)
 }
 
 pub(super) fn drop_nodes(s: &mut State, drag: &DragNodes) {
