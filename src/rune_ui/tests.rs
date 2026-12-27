@@ -5,6 +5,8 @@ use rune::{Env, Key, KeyEvent, Runtime};
 
 #[path = "browse_tests.rs"]
 mod browse_tests;
+#[path = "watch_gallery.rs"]
+mod watch_gallery;
 #[path = "write_tests.rs"]
 mod write_tests;
 
@@ -332,6 +334,8 @@ fn render_desktop_gallery() {
             rt.invalidate();
         } else if file == "OPCLook-MCP.png" {
             rt.click("tab-Journal");
+        } else if file.starts_with("OPCLook-Filters-") {
+            watch_gallery::filter_controls(&mut rt);
         }
         for _ in 0..30 {
             rt.frame(1. / 60.);
@@ -606,6 +610,7 @@ fn render_desktop_gallery() {
     settings.open_options_dialog();
     render(settings, "OPCLook-Settings.png");
     render(demo(Theme::Light), "OPCLook-Light.png");
+    watch_gallery::scenes(render);
 }
 
 #[test]
