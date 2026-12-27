@@ -1028,9 +1028,14 @@ mod write_preflight_tests {
         assert!(due(&mut app).is_empty());
         app.select_only(0);
         app.refresh_selected_values();
-        assert!(
-            matches!(due(&mut app).as_slice(), [opclook_engine::Due::Read { keys, .. }] if keys == &[first])
-        );
+        if cfg!(windows) {
+            assert!(
+                matches!(due(&mut app).as_slice(), [opclook_engine::Due::Read { keys, .. }] if keys == &[first])
+            );
+        } else {
+            assert_eq!(app.status, tr(app.lang(), Tr::AcquisitionUnsupported));
+            assert!(due(&mut app).is_empty());
+        }
         assert!(app.rows[0].paused);
     }
 

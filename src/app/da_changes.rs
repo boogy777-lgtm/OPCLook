@@ -297,7 +297,15 @@ mod tests {
         app.set_selected_da_active(false);
         let now = Instant::now() + Duration::from_secs(60);
         assert!(app.engine.due(now, Duration::from_secs(1), None).is_empty());
-        app.engine.request_refresh(session, keys[1]).unwrap();
+        let refresh = app.engine.request_refresh(session, keys[1]);
+        if !cfg!(windows) {
+            assert_eq!(
+                refresh,
+                Err(opclook_engine::DemandError::UnsupportedFreshness)
+            );
+            return;
+        }
+        refresh.unwrap();
         let due = app.engine.due(now, Duration::from_secs(1), None);
         assert!(
             matches!(due.as_slice(), [opclook_engine::Due::Read { keys: read, .. }] if read == &[keys[1]])

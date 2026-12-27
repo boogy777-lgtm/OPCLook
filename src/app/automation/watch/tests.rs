@@ -261,23 +261,29 @@ fn ipc_never_reuses_a_pre_pause_sample_and_accepts_explicit_refresh_while_paused
     app.on_synced_event_for_test_at(SID, values(6, ValueOrigin::Subscription));
     assert_retained(&app);
     assert!(matches!(app.rows()[0].value, Value::I64(5)));
-    app.refresh_selected_values();
-    let due = app
-        .engine
-        .due(Instant::now(), Duration::from_secs(60), None);
-    let [opclook_engine::Due::Read { keys, permit, .. }] = due.as_slice() else {
-        panic!("expected a manual read")
+    let request = if cfg!(windows) {
+        app.refresh_selected_values();
+        let due = app
+            .engine
+            .due(Instant::now(), Duration::from_secs(60), None);
+        let [opclook_engine::Due::Read { keys, permit, .. }] = due.as_slice() else {
+            panic!("expected a manual read")
+        };
+        app.engine
+            .send_due_read(
+                SID,
+                Protocol::OpcDa,
+                keys.clone(),
+                *permit,
+                PendingCtx::None,
+            )
+            .unwrap()
+    } else {
+        // Linux has no COM adapter. Exercise the same projection with an
+        // injected read reply, with the native F5 path covered on Windows.
+        app.send(SID, Protocol::OpcDa, CommandKind::Read { keys: vec![key] })
+            .unwrap()
     };
-    let request = app
-        .engine
-        .send_due_read(
-            SID,
-            Protocol::OpcDa,
-            keys.clone(),
-            *permit,
-            PendingCtx::None,
-        )
-        .unwrap();
     app.on_event(Event {
         owner: SID.into(),
         origin: Origin::Reply(request),
