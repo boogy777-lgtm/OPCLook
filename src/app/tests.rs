@@ -528,6 +528,7 @@ fn add_items_reply_reads_confirmed_keys_once() {
                 (
                     keys[0],
                     Ok(crate::bff::model::ItemInfo {
+                        da_access_rights: None,
                         ua_binding: None,
                         data_type: None,
                         type_id: None,
@@ -3706,6 +3707,7 @@ fn profile_reconnect_rejects_old_read_write_and_push_and_reregisters_rows() {
                 results: vec![(
                     key,
                     Ok(ItemInfo {
+                        da_access_rights: None,
                         ua_binding: None,
                         data_type: None,
                         type_id: None,
@@ -4312,6 +4314,7 @@ fn early_push_is_applied_only_after_successful_registration() {
         assert!(row.pending_push.is_some());
         let result = if accepted {
             Ok(ItemInfo {
+                da_access_rights: None,
                 ua_binding: None,
                 data_type: None,
                 type_id: None,

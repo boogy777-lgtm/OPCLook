@@ -289,6 +289,8 @@ impl DataValue {
 
 #[derive(Clone, Debug)]
 pub struct ItemInfo {
+    /// Complete access mask returned by DA registration.
+    pub da_access_rights: Option<u32>,
     pub ua_binding: Option<std::sync::Arc<super::UaBinding>>,
     pub data_type: Option<String>,
     /// OPC DA canonical VT_* code (None for OPC UA).

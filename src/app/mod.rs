@@ -1140,6 +1140,8 @@ impl App {
             server_label,
             data_type: None,
             canonical_vt: None,
+            da_access_rights: None,
+            da_unknown: false,
             write_type: None,
             writable: false,
             ua_access_known: true,

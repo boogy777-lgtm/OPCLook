@@ -202,12 +202,18 @@ mod com {
             self.route.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
-        pub(crate) fn register(&self, client_handle: u32, key: ItemKey) {
-            self.lock().register(client_handle, key);
+        pub(crate) fn register(&self, packet: impl Iterator<Item = (u32, ItemKey)>) {
+            let mut route = self.lock();
+            for (client, key) in packet {
+                route.register(client, key);
+            }
         }
 
-        pub(crate) fn activate(&self, client_handle: u32) {
-            self.lock().activate(client_handle);
+        pub(crate) fn activate(&self, packet: &[u32]) {
+            let mut route = self.lock();
+            for &client in packet {
+                route.activate(client);
+            }
         }
 
         pub(crate) fn retire(&self, client_handle: u32) {
@@ -614,6 +620,25 @@ mod tests {
         assert_eq!(route.buffered, 0);
         assert_eq!(observe(&rx), [(ItemKey::FIRST, Value::I64(0))]);
         assert_eq!(observe(&rx), [(ItemKey::FIRST, Value::I64(1))]);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn mixed_early_callback_releases_only_confirmed_registrations() {
+        let (mut route, rx) = route();
+        for n in 1..=4 {
+            route.register(n, ItemKey::new(n + 50).unwrap());
+        }
+        route.deliver(&[3, 2, 1, 4], |index| sample(index as i64));
+        route.retire(2); // item rejected
+        route.retire(4); // call outcome unknown
+        assert!(rx.try_recv().is_err());
+        route.activate(1);
+        route.activate(3);
+        assert_eq!(observe(&rx), [(ItemKey::new(51).unwrap(), Value::I64(2))]);
+        assert_eq!(observe(&rx), [(ItemKey::new(53).unwrap(), Value::I64(0))]);
+        assert_eq!(route.buffered, 0);
+        route.deliver(&[2, 4], |_| panic!("retired handles must not be decoded"));
         assert!(rx.try_recv().is_err());
     }
 

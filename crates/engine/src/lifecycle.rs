@@ -350,6 +350,7 @@ mod tests {
             ..Default::default()
         };
         let info = ItemInfo {
+            da_access_rights: None,
             data_type: None,
             type_id: None,
             writable: true,

@@ -178,6 +178,9 @@ pub enum BackendMsg {
     NodeNotSubscribed,
     ServerReturnedNoValue,
     ItemNoResult,
+    DaOutcomeUnknown {
+        cause: Box<BackendMsg>,
+    },
     // ---- unsupported / routing ----
     DaOnlyOnWindows,
     DaNoUaServerSearch,

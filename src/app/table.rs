@@ -38,6 +38,7 @@ impl App {
         let server_label = view.endpoint().display_name();
         let mut specs = Vec::new();
         let mut added = 0usize;
+        let mut existing = 0usize;
         let mut exhausted = false;
         for (item_id, display_name) in items {
             if item_id.trim().is_empty() {
@@ -46,6 +47,7 @@ impl App {
             // Index lookup (A4): a CSV import or an add-children job calls this
             // once per item, so a scan of all rows would be O(N^2).
             if self.has_row_for_item(session, &item_id) {
+                existing = existing.saturating_add(1);
                 continue;
             }
             let Some(key) = self.next_key else {
@@ -69,6 +71,8 @@ impl App {
                 server_label: server_label.clone(),
                 data_type: None,
                 canonical_vt: None,
+                da_access_rights: None,
+                da_unknown: false,
                 write_type: None,
                 writable: false,
                 ua_access_known: true,
@@ -96,7 +100,10 @@ impl App {
             added += 1;
         }
         if specs.is_empty() {
-            if !exhausted {
+            if existing != 0 {
+                self.journal
+                    .info_l(Tr::RegistrationSent, &[&existing, &existing, &0]);
+            } else if !exhausted {
                 self.journal.info_l(Tr::AddFailedEmpty, &[]);
             }
             return false;
@@ -111,7 +118,10 @@ impl App {
             )
             .is_some()
         {
-            self.journal.info_l(Tr::AddedSignals, &[&added.to_string()]);
+            self.journal.info_l(
+                Tr::RegistrationSent,
+                &[&added.saturating_add(existing), &existing, &added],
+            );
             true
         } else {
             self.remove_rows(&keys.into_iter().collect());
@@ -133,6 +143,12 @@ impl App {
         let initial = specs.is_empty();
         for row in self.rows.iter_mut().filter(|r| r.session == session) {
             row.pending = true;
+            row.da_unknown = false;
+            row.da_access_rights = None;
+            if protocol == Protocol::OpcDa {
+                row.writable = false;
+                row.canonical_vt = None;
+            }
             if protocol == Protocol::OpcUa {
                 row.writable = false;
                 row.ua_access_known = false;

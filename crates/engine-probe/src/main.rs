@@ -1941,6 +1941,7 @@ mod tests {
                     results: vec![(
                         ItemKey::FIRST,
                         Ok(ItemInfo {
+                            da_access_rights: None,
                             ua_binding: None,
                             data_type: None,
                             type_id: None,

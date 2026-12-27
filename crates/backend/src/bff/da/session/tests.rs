@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct State {
+    add_sizes: Vec<usize>,
     reads: Vec<DataSource>,
     removed: Vec<u32>,
     closed: Vec<u32>,
@@ -42,12 +43,20 @@ impl DaService for TestServer {
 
 impl DaGroupService for TestServer {
     fn add_items(&self, items: &[NativeItem]) -> NativeResult<Vec<Reply<ServerAddedItem>>> {
+        self.0.lock().unwrap().add_sizes.push(items.len());
+        if items.iter().any(|item| item.item_id == "call failure") {
+            return Err(Error::from_code(ErrorCode::UNEXPECTED));
+        }
         Ok(items
             .iter()
             .map(|item| {
+                let handle = match item.item_id.as_str() {
+                    "rejected" => return Reply::failure(ErrorCode::INVALID_ARGUMENT),
+                    "alias" => 77,
+                    _ => !item.client_handle.0,
+                };
                 Reply::success(ServerAddedItem {
-                    // Derive a distinct opaque server handle for each client handle.
-                    server_handle: ServerItemHandle::from_raw(!item.client_handle.0),
+                    server_handle: ServerItemHandle::from_raw(handle),
                     canonical_data_type: ValueType::I32,
                     access_rights: opc_da_abi::OPC_READABLE | OPC_WRITEABLE,
                     blob: Vec::new(),
@@ -116,32 +125,46 @@ impl DaGroupService for TestServer {
     }
 }
 
-#[test]
-fn in_process_da_roundtrip_preserves_handle_error_source_and_cleanup() {
-    let apartment = ComApartment::mta().unwrap();
-    let service = Arc::new(TestServer::default());
+fn test_session<'a>(apartment: &'a ComApartment, service: &Arc<TestServer>) -> Session<'a> {
     let server = DaServer::new(service.clone());
-    let client = DaClient::from_object(&apartment, &server.object()).unwrap();
+    let client = DaClient::from_object(apartment, &server.object()).unwrap();
     let group = client.add_group(GroupOptions::new("")).unwrap();
-    let handle = group.state().unwrap().server_handle;
-    let mut session = Session {
+    Session {
         subscription: None,
         group,
         client,
         items: HashMap::new(),
+        server_handles: HashSet::new(),
         last_client_handle: 0,
-    };
+    }
+}
+
+fn spec(key: ItemKey) -> ItemSpec {
+    ItemSpec {
+        ua_revision: 0,
+        ua_expected: None,
+        key,
+        item_id: key.to_string(),
+    }
+}
+
+#[test]
+fn in_process_da_roundtrip_preserves_handle_error_source_and_cleanup() {
+    let apartment = ComApartment::mta().unwrap();
+    let service = Arc::new(TestServer::default());
+    let mut session = test_session(&apartment, &service);
+    let handle = session.group.state().unwrap().server_handle;
     let keys = [ItemKey::new(37).unwrap(), ItemKey::new(92).unwrap()];
-    for key in keys {
-        let (_, info) = session
-            .add(&ItemSpec {
-                ua_revision: 0,
-                ua_expected: None,
-                key,
-                item_id: key.to_string(),
-            })
-            .unwrap();
+    let (results, _) = session.add(&keys.map(spec));
+    assert_eq!(results.len(), keys.len());
+    for ((key, result), expected) in results.into_iter().zip(keys) {
+        let info = result.unwrap();
+        assert_eq!(key, expected);
         assert_eq!(info.type_id, Some(VarType::I4.0));
+        assert_eq!(
+            info.da_access_rights,
+            Some(opc_da_abi::OPC_READABLE | OPC_WRITEABLE)
+        );
         assert!(info.writable);
     }
     let write = |key| {
@@ -179,7 +202,48 @@ fn in_process_da_roundtrip_preserves_handle_error_source_and_cleanup() {
     session.remove(&keys).unwrap();
     session.close().unwrap();
     let state = service.0.lock().unwrap();
+    assert_eq!(state.add_sizes, [2]);
     assert_eq!(state.reads, [DataSource::Device, DataSource::Cache]);
     assert_eq!(state.removed, [!1u32, !2u32]);
     assert_eq!(state.closed, [handle]);
+}
+
+#[test]
+fn packet_failures_keep_positions_retire_aliases_and_never_retry() {
+    let apartment = ComApartment::mta().unwrap();
+    let service = Arc::new(TestServer::default());
+    let mut session = test_session(&apartment, &service);
+    let mut input: Vec<_> = (1..=513).map(|n| spec(ItemKey::new(n).unwrap())).collect();
+    input[1].item_id = "rejected".into();
+    input[2].item_id = "bad\0id".into();
+    input[3].item_id = "alias".into();
+    input[7].item_id = "alias".into();
+    input[256].item_id = "call failure".into();
+    let (results, _) = session.add(&input);
+    assert_eq!(service.0.lock().unwrap().add_sizes, [255, 256, 1]);
+    assert_eq!(results.len(), input.len());
+    for (i, ((key, result), expected)) in results.iter().zip(&input).enumerate() {
+        assert_eq!(*key, expected.key);
+        match i {
+            1 | 2 => assert!(matches!(result, Err(BackendMsg::Raw(_)))),
+            3 | 7 | 256..=511 => {
+                assert!(matches!(result, Err(BackendMsg::DaOutcomeUnknown { .. })))
+            }
+            _ => assert!(result.is_ok()),
+        }
+        assert_eq!(session.items.contains_key(key), result.is_ok());
+    }
+    assert_eq!(session.items[&input[512].key].target.client, 512);
+    assert_eq!(session.items[&input[512].key].target.server.raw(), !512u32);
+    session.close().unwrap();
+}
+
+#[test]
+fn malformed_reply_lengths_never_confirm_an_ambiguous_slot() {
+    for reply in [vec![Ok(())], vec![Ok(()); 3]] {
+        assert!(matches!(
+            checked_reply(2, Ok(reply)),
+            Err(BackendMsg::DaOutcomeUnknown { .. })
+        ));
+    }
 }

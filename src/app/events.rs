@@ -624,6 +624,14 @@ impl App {
                 }
             }
             EventKind::AddItems { results } => {
+                use crate::bff::model::BackendMsg;
+                let mut expected = match ctx {
+                    PendingCtx::AddKeys(keys) => Some(keys.into_iter().collect::<HashSet<_>>()),
+                    _ => None,
+                };
+                let mut accepted = 0usize;
+                let mut rejected = 0usize;
+                let mut unknown = 0usize;
                 let mut seen = HashSet::new();
                 let mut duplicates = HashSet::new();
                 for (key, _) in &results {
@@ -631,8 +639,19 @@ impl App {
                         duplicates.insert(*key);
                     }
                 }
-                for key in &duplicates {
-                    let message = tr(lang, Tr::AddDuplicateResult).to_string();
+                for key in duplicates
+                    .iter()
+                    .chain(expected.iter().flat_map(|keys| keys.difference(&seen)))
+                {
+                    if expected.as_ref().is_some_and(|keys| !keys.contains(key)) {
+                        continue;
+                    }
+                    unknown = unknown.saturating_add(1);
+                    let message = if duplicates.contains(key) {
+                        tr(lang, Tr::AddDuplicateResult).to_string()
+                    } else {
+                        backend_text(lang, &BackendMsg::ItemNoResult)
+                    };
                     if let Some(row) = self
                         .row_position(*key)
                         .and_then(|i| self.rows.get_mut(i))
@@ -640,16 +659,24 @@ impl App {
                     {
                         row.pending = false;
                         row.pending_push = None;
+                        row.da_unknown = true;
                         row.quality = RowQuality::Error(message.clone());
                         self.journal.error(message);
                     }
                 }
                 for (key, result) in results {
-                    if duplicates.contains(&key) {
+                    if duplicates.contains(&key)
+                        || expected.as_mut().is_some_and(|keys| !keys.remove(&key))
+                        || !self
+                            .row_position(key)
+                            .and_then(|i| self.rows.get(i))
+                            .is_some_and(|r| r.session == session)
+                    {
                         continue;
                     }
                     match result {
                         Ok(info) => {
+                            accepted = accepted.saturating_add(1);
                             let early = self
                                 .row_position(key)
                                 .and_then(|i| self.rows.get_mut(i))
@@ -668,12 +695,19 @@ impl App {
                             }
                         }
                         Err(message) => {
+                            let uncertain = matches!(&message, BackendMsg::DaOutcomeUnknown { .. });
+                            if uncertain {
+                                unknown = unknown.saturating_add(1);
+                            } else {
+                                rejected = rejected.saturating_add(1);
+                            }
                             let message = self.session_backend_text(session, &message);
                             if let Some(row) =
                                 self.row_position(key).and_then(|p| self.rows.get_mut(p))
                             {
                                 row.pending = false;
                                 row.pending_push = None;
+                                row.da_unknown = uncertain;
                                 row.quality = RowQuality::Error(message.clone());
                                 let name = row.display_name.clone();
                                 self.journal.error_l(Tr::AddFailedName, &[&name, &message]);
@@ -681,6 +715,8 @@ impl App {
                         }
                     }
                 }
+                self.journal
+                    .info_l(Tr::RegistrationResults, &[&accepted, &rejected, &unknown]);
             }
             EventKind::Removed { keys } => {
                 self.remove_rows(&keys.into_iter().collect());
@@ -1024,12 +1060,15 @@ impl App {
                 // The whole command failed (or never got an answer):
                 // its rows must not wait for values forever.
                 if let PendingCtx::AddKeys(keys) = &ctx {
+                    self.journal
+                        .warn_l(Tr::RegistrationResults, &[&0, &0, &keys.len()]);
                     for key in keys {
                         if let Some(row) =
                             self.row_position(*key).and_then(|p| self.rows.get_mut(p))
                         {
                             row.pending = false;
                             row.pending_push = None;
+                            row.da_unknown = true;
                             row.quality = RowQuality::Error(message.clone());
                         }
                     }
@@ -1285,6 +1324,8 @@ impl App {
                 .map(|s| s.protocol() == Protocol::OpcUa)
                 .unwrap_or(false);
             if !is_ua {
+                row.da_access_rights = info.da_access_rights;
+                row.da_unknown = false;
                 row.canonical_vt = info.type_id.map(crate::bff::model::VarType);
             } else {
                 row.ua_type_id = info.type_id;

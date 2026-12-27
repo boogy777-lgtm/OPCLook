@@ -5,11 +5,35 @@ use crate::bff::{da_convert, da_status, da_subscription::Subscription, model::*,
 use opc_classic_utils::ComApartment;
 use opc_da_abi::OPC_WRITEABLE;
 use opc_da_bindings::client::{
-    DaClient, DaGroup, DataSource, GroupOptions, ItemSpec as NativeItem, ServerItemHandle,
-    WriteValue,
+    AddedItem, DaClient, DaGroup, DataSource, GroupOptions, ItemError, ItemSpec as NativeItem,
+    ServerItemHandle, WriteValue,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
+
+// Keep native item definitions and SDK result arrays bounded, independently
+// of the size of one logical AddItems command (CSV, restore, tree, etc.).
+const ITEM_BATCH: usize = 256;
+type AddResults = Vec<(ItemKey, Result<ItemInfo, BackendMsg>)>;
+
+fn unknown(cause: BackendMsg) -> BackendMsg {
+    BackendMsg::DaOutcomeUnknown {
+        cause: Box::new(cause),
+    }
+}
+
+// Ronbb returns positional results. Without one slot per request there is
+// no way to tell which slot is missing; never shift or retry a mutation.
+fn checked_reply<T>(
+    expected: usize,
+    reply: opc_classic_types::Result<Vec<Result<T, ItemError>>>,
+) -> Result<Vec<Result<T, ItemError>>, BackendMsg> {
+    let reply = reply.map_err(|e| unknown(diagnostic(e)))?;
+    if reply.len() != expected {
+        return Err(unknown(BackendMsg::ItemNoResult));
+    }
+    Ok(reply)
+}
 
 struct Registration {
     target: Target<ServerItemHandle>,
@@ -22,6 +46,7 @@ pub(super) struct Session<'a> {
     group: DaGroup<'a>,
     client: DaClient<'a>,
     items: HashMap<ItemKey, Registration>,
+    server_handles: HashSet<ServerItemHandle>,
     last_client_handle: u32,
 }
 
@@ -92,6 +117,7 @@ impl<'a> Session<'a> {
                 group,
                 client,
                 items: HashMap::new(),
+                server_handles: HashSet::new(),
                 last_client_handle: 0,
             },
             info,
@@ -132,21 +158,11 @@ impl<'a> Session<'a> {
                 .and_then(|status| da_status::check_server_state(status.state.raw()))
                 .map(|message| EventKind::Log { message }),
             CommandKind::AddItems { items } => {
-                let mut accepted = Vec::new();
-                let results = items
-                    .iter()
-                    .map(|item| {
-                        let result = self.add(item).map(|(client, info)| {
-                            accepted.push(client);
-                            info
-                        });
-                        (item.key, result)
-                    })
-                    .collect();
+                let (results, accepted) = self.add(items);
                 reply(events, command, Ok(EventKind::AddItems { results }));
                 if let Some((_, subscription)) = &self.subscription {
-                    for client in accepted {
-                        subscription.activate(client);
+                    for packet in accepted.chunks(ITEM_BATCH) {
+                        subscription.activate(packet);
                     }
                 }
                 return;
@@ -167,42 +183,102 @@ impl<'a> Session<'a> {
         reply(events, command, result);
     }
 
-    fn add(&mut self, item: &ItemSpec) -> Result<(u32, ItemInfo), BackendMsg> {
-        if self.items.contains_key(&item.key) {
-            return Err(BackendMsg::InvalidItemHandle);
-        }
-        // Never reuse a client handle within an epoch, even after a failed add.
-        let client = self
-            .last_client_handle
-            .checked_add(1)
-            .ok_or(BackendMsg::InvalidItemHandle)?;
-        self.last_client_handle = client;
-        if let Some((_, sub)) = &self.subscription {
-            sub.register(client, item.key);
-        }
-        let result = self
-            .group
-            .add_items(&[NativeItem::new(&item.item_id, client)])
-            .map_err(diagnostic)
-            .and_then(|mut items| {
-                items
-                    .pop()
-                    .ok_or(BackendMsg::ItemNoResult)?
-                    .map_err(diagnostic)
-            });
-        let added = match result {
-            Ok(added) => added,
-            Err(error) => {
-                if let Some((_, sub)) = &self.subscription {
-                    sub.retire(client);
+    fn add(&mut self, items: &[ItemSpec]) -> (AddResults, Vec<u32>) {
+        // Engine has already enforced the per-connection budget and unique
+        // ItemKeys. Store only native client handles, never cloned ItemSpecs,
+        // beyond a packet when the subscription needs deferred activation.
+        let mut results = Vec::with_capacity(items.len());
+        let mut accepted = Vec::with_capacity(if self.subscription.is_some() {
+            items.len()
+        } else {
+            0
+        });
+        let size = ITEM_BATCH.min(items.len());
+        let mut specs = Vec::with_capacity(size);
+        let mut slots = Vec::with_capacity(size);
+        let mut repeated = HashSet::new();
+        for packet in items.chunks(ITEM_BATCH) {
+            for item in packet {
+                let position = results.len();
+                results.push((item.key, Err(BackendMsg::InvalidItemHandle)));
+                if self.items.contains_key(&item.key) {
+                    continue;
                 }
-                return Err(error);
+                // A NUL would make the SDK reject the entire packet before COM.
+                if item.item_id.contains('\0') {
+                    if let Some((_, result)) = results.last_mut() {
+                        *result = Err(diagnostic(opc_classic_types::ErrorCode::INVALID_ARGUMENT));
+                    }
+                    continue;
+                }
+                let Some(client) = self.last_client_handle.checked_add(1) else {
+                    continue;
+                };
+                self.last_client_handle = client;
+                slots.push((position, item.key));
+                specs.push(NativeItem::new(&item.item_id, client));
             }
-        };
+            if specs.is_empty() {
+                continue;
+            }
+
+            if let Some((_, sub)) = &self.subscription {
+                sub.register(
+                    specs
+                        .iter()
+                        .zip(&slots)
+                        .map(|(spec, (_, key))| (spec.client_handle.0, *key)),
+                );
+            }
+            // Do not hold the callback lock while entering COM. A reentrant
+            // OnDataChange can already reach any slot in this packet.
+            let reply = checked_reply(specs.len(), self.group.add_items(&specs));
+            repeated.clear();
+            if let Ok(rows) = &reply {
+                for added in rows.iter().flatten() {
+                    // Both aliases in the same response are ambiguous. Leave
+                    // the handle quarantined until this group is destroyed.
+                    if !self.server_handles.insert(added.server_handle) {
+                        repeated.insert(added.server_handle);
+                    }
+                }
+            }
+            for (index, ((position, _), spec)) in slots.drain(..).zip(specs.drain(..)).enumerate() {
+                let client = spec.client_handle.0;
+                let Some((key, result)) = results.get_mut(position) else {
+                    if let Some((_, sub)) = &self.subscription {
+                        sub.retire(client);
+                    }
+                    continue;
+                };
+                *result = match &reply {
+                    Err(e) => Err(e.clone()),
+                    Ok(rows) => match rows.get(index) {
+                        None => Err(unknown(BackendMsg::ItemNoResult)),
+                        Some(Err(e)) => Err(diagnostic(e)),
+                        Some(Ok(added)) if repeated.contains(&added.server_handle) => {
+                            Err(unknown(BackendMsg::InvalidItemHandle))
+                        }
+                        Some(Ok(added)) => Ok(self.register(*key, client, added)),
+                    },
+                };
+                if let Some((_, sub)) = &self.subscription {
+                    if result.is_ok() {
+                        accepted.push(client);
+                    } else {
+                        sub.retire(client);
+                    }
+                }
+            }
+        }
+        (results, accepted)
+    }
+
+    fn register(&mut self, key: ItemKey, client: u32, added: &AddedItem) -> ItemInfo {
         let canonical = VarType(added.canonical_data_type.raw());
         let writable = added.access_rights & OPC_WRITEABLE != 0;
         self.items.insert(
-            item.key,
+            key,
             Registration {
                 target: Target {
                     client,
@@ -212,15 +288,13 @@ impl<'a> Session<'a> {
                 writable,
             },
         );
-        Ok((
-            client,
-            ItemInfo {
-                ua_binding: None,
-                type_id: Some(canonical.0),
-                data_type: Some(vt_name(canonical).into()),
-                writable,
-            },
-        ))
+        ItemInfo {
+            ua_binding: None,
+            da_access_rights: Some(added.access_rights),
+            type_id: Some(canonical.0),
+            data_type: Some(vt_name(canonical).into()),
+            writable,
+        }
     }
 
     fn remove(&mut self, keys: &[ItemKey]) -> Result<(), BackendMsg> {
@@ -244,6 +318,7 @@ impl<'a> Session<'a> {
                     if let Some((_, sub)) = &self.subscription {
                         sub.retire(registration.target.client);
                     }
+                    self.server_handles.remove(&registration.target.server);
                     self.items.remove(key);
                 }
                 Err(error) => errors.push(error),

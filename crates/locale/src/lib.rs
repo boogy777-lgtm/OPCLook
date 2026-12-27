@@ -696,6 +696,8 @@ translation_keys! {
     NoData,
     WaitingValue,
     SignalAdded,
+    RegistrationSent,
+    RegistrationResults,
     AddedSignals,
     AddFailedEmpty,
     RemovedSignals,
@@ -1605,6 +1607,10 @@ fn ru(key: Tr) -> &'static str {
         NoData => "нет данных",
         WaitingValue => "ожидание значения",
         SignalAdded => "Сигнал добавлен в таблицу",
+        RegistrationSent => "Найдено {0}, уже в Watch {1}, отправлено на регистрацию {2}",
+        RegistrationResults => {
+            "Регистрация сигналов. Принято {0}, отклонено {1}, исход неизвестен {2}"
+        }
         AddedSignals => "Добавлено сигналов: {0}",
         AddFailedEmpty => "Сигналы не добавлены: пустой список или дубликаты",
         RemovedSignals => "Удалено сигналов: {0}",
@@ -2401,6 +2407,8 @@ fn en(key: Tr) -> &'static str {
         NoData => "no data",
         WaitingValue => "waiting for value",
         SignalAdded => "Signal added to the table",
+        RegistrationSent => "Found {0}, already in Watch {1}, submitted {2}",
+        RegistrationResults => "Registration. Accepted {0}, rejected {1}, unknown {2}",
         AddedSignals => "Signals added: {0}",
         AddFailedEmpty => "No signals added: empty list or duplicates",
         RemovedSignals => "Signals removed: {0}",
@@ -3161,6 +3169,8 @@ fn zh(key: Tr) -> &'static str {
         NoData => "无数据",
         WaitingValue => "等待值",
         SignalAdded => "信号已添加到表格",
+        RegistrationSent => "找到 {0}，已在监视表 {1}，已提交 {2}",
+        RegistrationResults => "注册结果。接受 {0}，拒绝 {1}，未知 {2}",
         AddedSignals => "已添加信号: {0}",
         AddFailedEmpty => "未添加信号: 列表为空或有重复",
         RemovedSignals => "已删除信号: {0}",
@@ -3547,6 +3557,15 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             "the server returned no value",
             "服务器未返回值"
         ),
+        M::DaOutcomeUnknown { cause } => {
+            let action = l!(
+                lang,
+                "Исход неизвестен. Переподключитесь для сверки группы",
+                "Outcome unknown. Reconnect to reconcile the group",
+                "结果未知。请重新连接以核对组状态"
+            );
+            format!("{action} ({})", backend_text(lang, cause))
+        }
         M::ItemNoResult => l!(
             lang,
             "сервер не вернул результат для элемента",
@@ -4679,6 +4698,12 @@ mod tests {
             (BackendMsg::NodeNotSubscribed, vec![]),
             (BackendMsg::ServerReturnedNoValue, vec![]),
             (BackendMsg::ItemNoResult, vec![]),
+            (
+                BackendMsg::DaOutcomeUnknown {
+                    cause: Box::new(BackendMsg::raw("lost")),
+                },
+                vec!["lost"],
+            ),
             (BackendMsg::DaOnlyOnWindows, vec![]),
             (BackendMsg::DaNoUaServerSearch, vec![]),
             (BackendMsg::DaNoUaNetworkSearch, vec![]),

@@ -4183,6 +4183,7 @@ mod tests {
                 results: vec![(
                     item,
                     Ok(ItemInfo {
+                        da_access_rights: None,
                         ua_binding: None,
                         data_type: None,
                         type_id: None,
@@ -5041,6 +5042,7 @@ mod tests {
             assert!(observed.lock().unwrap().is_empty());
             let result = if accepted {
                 Ok(ItemInfo {
+                    da_access_rights: None,
                     ua_binding: None,
                     data_type: None,
                     type_id: None,
@@ -5180,6 +5182,7 @@ mod tests {
                         results: vec![(
                             key(1),
                             Ok(ItemInfo {
+                                da_access_rights: None,
                                 ua_binding: None,
                                 data_type: None,
                                 type_id: None,
@@ -5273,6 +5276,7 @@ mod tests {
                             (
                                 key(1),
                                 Ok(ItemInfo {
+                                    da_access_rights: None,
                                     ua_binding: None,
                                     data_type: None,
                                     type_id: None,
@@ -6138,6 +6142,7 @@ mod tests {
                             results: vec![(
                                 key(1),
                                 Ok(ItemInfo {
+                                    da_access_rights: None,
                                     ua_binding: None,
                                     data_type: None,
                                     type_id: None,
@@ -6810,6 +6815,7 @@ mod tests {
             )
             .unwrap();
         let info = ItemInfo {
+            da_access_rights: None,
             ua_binding: None,
             data_type: None,
             type_id: None,
@@ -6910,6 +6916,7 @@ mod tests {
                         results: vec![(
                             key(2),
                             Ok(ItemInfo {
+                                da_access_rights: None,
                                 ua_binding: None,
                                 data_type: None,
                                 type_id: None,
@@ -7039,6 +7046,7 @@ mod tests {
                     results: vec![(
                         key(1),
                         Ok(ItemInfo {
+                            da_access_rights: None,
                             ua_binding: None,
                             data_type: None,
                             type_id: None,
@@ -7175,6 +7183,7 @@ mod tests {
                     results: vec![(
                         key(2),
                         Ok(ItemInfo {
+                            da_access_rights: None,
                             ua_binding: None,
                             data_type: None,
                             type_id: None,
@@ -7235,6 +7244,7 @@ mod tests {
                             results: vec![(
                                 key(n),
                                 Ok(ItemInfo {
+                                    da_access_rights: None,
                                     ua_binding: None,
                                     data_type: None,
                                     type_id: None,
@@ -7280,6 +7290,7 @@ mod tests {
             })
             .unwrap();
         let info = opclook_contract::model::ItemInfo {
+            da_access_rights: None,
             ua_binding: None,
             data_type: None,
             type_id: None,
@@ -7321,6 +7332,7 @@ mod tests {
             )
             .unwrap();
         let info = opclook_contract::model::ItemInfo {
+            da_access_rights: None,
             ua_binding: None,
             data_type: None,
             type_id: None,

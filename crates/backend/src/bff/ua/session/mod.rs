@@ -251,6 +251,7 @@ pub(super) fn merge_add_results(
                 return (item.key, Err(reason.clone()));
             }
             let info = infos.remove(&item.key).unwrap_or(ItemInfo {
+                da_access_rights: None,
                 data_type: None,
                 type_id: None,
                 writable: false,
