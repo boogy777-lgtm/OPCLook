@@ -20,6 +20,7 @@ struct State {
     remove_sizes: Vec<usize>,
     reject_remove: Option<u32>,
     fail_remove: bool,
+    activity: Vec<(bool, usize)>,
     reads: Vec<DataSource>,
     removed: Vec<u32>,
     closed: Vec<u32>,
@@ -113,8 +114,26 @@ impl DaGroupService for TestServer {
             .collect())
     }
 
-    fn set_active(&self, _: &[ServerItemHandle], _: bool) -> NativeResult<Vec<Reply<()>>> {
-        Err(Error::from_code(ErrorCode::NOT_IMPLEMENTED))
+    fn set_active(
+        &self,
+        handles: &[ServerItemHandle],
+        active: bool,
+    ) -> NativeResult<Vec<Reply<()>>> {
+        self.0
+            .lock()
+            .unwrap()
+            .activity
+            .push((active, handles.len()));
+        Ok(handles
+            .iter()
+            .map(|h| {
+                if !h.raw() == 2 {
+                    Reply::failure(ErrorCode::INVALID_ARGUMENT)
+                } else {
+                    Reply::success(())
+                }
+            })
+            .collect())
     }
     fn set_client_handles(
         &self,
@@ -402,3 +421,33 @@ fn validate_preserves_csv_rows_and_does_not_mutate_the_group() {
 }
 
 mod bench;
+
+#[test]
+fn active_state_keeps_registrations_and_returns_partial_status_per_key() {
+    let apartment = ComApartment::mta().unwrap();
+    let service = Arc::new(TestServer::default());
+    let mut session = test_session(&apartment, &service);
+    let keys = [1, 2, 3, 4].map(|n| ItemKey::new(n).unwrap());
+    assert!(
+        session
+            .add(&keys.map(spec)[..3])
+            .0
+            .iter()
+            .all(|(_, r)| r.is_ok())
+    );
+    let (results, _) = session.set_active(&keys, false);
+    assert_eq!(results.len(), keys.len());
+    assert!(results[0].1.is_ok() && results[2].1.is_ok());
+    assert!(matches!(results[1].1, Err(BackendMsg::DaHresult { .. })));
+    assert_eq!(results[3], (keys[3], Err(BackendMsg::SignalNotSubscribed)));
+    assert_eq!(session.items.len(), 3);
+    let _ = session.read(&keys[..1], DataSource::Device);
+    assert!(session.remove(&keys[2..3])[0].1.is_ok());
+    assert!(session.set_active(&keys[..1], true).0[0].1.is_ok());
+    assert_eq!(session.items.len(), 2);
+    session.close().unwrap();
+    let state = service.0.lock().unwrap();
+    assert_eq!(state.activity, [(false, 3), (true, 1)]);
+    assert_eq!(state.reads, [DataSource::Device]);
+    assert_eq!(state.removed, [!3u32]);
+}

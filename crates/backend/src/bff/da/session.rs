@@ -261,6 +261,23 @@ impl<'a> Session<'a> {
                 }
                 return;
             }
+            CommandKind::DaActive { keys, active } => {
+                let (results, resume) = self.set_active(keys, *active);
+                reply(
+                    events,
+                    command,
+                    Ok(EventKind::DaActive {
+                        active: *active,
+                        results,
+                    }),
+                );
+                if let Some(subscription) = &self.subscription {
+                    for packet in resume.chunks(ITEM_BATCH) {
+                        subscription.resume(packet);
+                    }
+                }
+                return;
+            }
             CommandKind::DaValidate { items } => Ok(EventKind::DaValidated {
                 results: self.validate(items),
             }),
@@ -442,6 +459,27 @@ impl<'a> Session<'a> {
         results
     }
 
+    fn set_active(&mut self, keys: &[ItemKey], active: bool) -> (ItemResults, Vec<u32>) {
+        let mut resume = Vec::new();
+        let results = self.mutate_registered(
+            keys,
+            Err(BackendMsg::SignalNotSubscribed),
+            |group, handles| group.set_items_active(handles, active),
+            |session, key| {
+                if let (Some(sub), Some(item)) = (&session.subscription, session.items.get(&key)) {
+                    // Hold callbacks until the acknowledgement is queued.
+                    // The client explicitly refreshes resumed items once.
+                    if active {
+                        resume.push(item.target.client);
+                    } else {
+                        sub.pause(item.target.client);
+                    }
+                }
+            },
+        );
+        (results, resume)
+    }
+
     fn remove(&mut self, keys: &[ItemKey]) -> ItemResults {
         // A rejected registration has nothing to remove. A queued removal
         // behind AddItems sees the actual result in this session's own map.
@@ -549,6 +587,16 @@ impl<'a> Session<'a> {
                 })
                 .collect())
         });
+        if let Some(sub) = &self.subscription {
+            for packet in values.chunks(ITEM_BATCH) {
+                sub.observe_reads(packet.iter().filter_map(|(key, value)| {
+                    Some((
+                        self.items.get(key)?.target.client,
+                        value.times.da_timestamp?,
+                    ))
+                }));
+            }
+        }
         EventKind::Values { values }
     }
 

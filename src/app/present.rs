@@ -106,6 +106,7 @@ pub(super) fn operation_label(lang: Lang, operation: Operation) -> String {
         Operation::Write => OpWrite,
         Operation::DaProperties => OpDaProperties,
         Operation::DaValidate => OpDaValidate,
+        Operation::DaActive => OpDaActive,
         Operation::Test => OpTest,
         Operation::Discover => OpDiscover,
         Operation::SearchServers => OpSearchServers,

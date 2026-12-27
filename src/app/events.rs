@@ -769,6 +769,24 @@ impl App {
                 self.journal
                     .info_l(Tr::RegistrationResults, &[&accepted, &rejected, &unknown]);
             }
+            EventKind::DaActive { active, results } => {
+                if let PendingCtx::DaActive {
+                    keys,
+                    active: expected,
+                } = ctx
+                {
+                    self.complete_da_active(
+                        session,
+                        keys,
+                        expected,
+                        if active == expected {
+                            results
+                        } else {
+                            Vec::new()
+                        },
+                    );
+                }
+            }
             EventKind::DaRemoved { results } => {
                 if let PendingCtx::DaRemove(keys) = ctx {
                     self.complete_da_remove(session, keys, results);
@@ -941,6 +959,9 @@ impl App {
                     }
                     if let Some(row) = self.row_position(key).and_then(|p| self.rows.get_mut(p)) {
                         if row.session != session {
+                            continue;
+                        }
+                        if row.paused && request_id.is_none() {
                             continue;
                         }
                         if row.pending {
@@ -1123,6 +1144,11 @@ impl App {
                 {
                     self.dialogs.add_signal.resolving = None;
                     self.dialogs.add_signal.error = Some(message);
+                }
+            }
+            Operation::DaActive => {
+                if let PendingCtx::DaActive { keys, active } = ctx {
+                    self.complete_da_active(session, keys, active, Vec::new());
                 }
             }
             Operation::DaValidate => {

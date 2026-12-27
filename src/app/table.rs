@@ -74,6 +74,8 @@ impl App {
                 da_access_rights: None,
                 da_unknown: false,
                 removing: false,
+                paused: false,
+                pause_pending: false,
                 write_type: None,
                 writable: false,
                 ua_access_known: true,
@@ -147,6 +149,7 @@ impl App {
             row.pending = true;
             row.da_unknown = false;
             row.removing = false;
+            row.pause_pending = false;
             row.da_access_rights = None;
             if protocol == Protocol::OpcDa {
                 row.writable = false;

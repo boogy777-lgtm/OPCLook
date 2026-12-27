@@ -279,6 +279,10 @@ pub enum EventKind {
     DaValidated {
         results: Vec<(usize, Result<(u16, u32), BackendMsg>)>,
     },
+    DaActive {
+        active: bool,
+        results: Vec<(ItemKey, Result<(), BackendMsg>)>,
+    },
     Removed {
         keys: Vec<ItemKey>,
     },

@@ -159,4 +159,188 @@ mod tests {
         assert!(!items.contains_key(&keys[0]));
         assert!(items.contains_key(&keys[1]));
     }
+    #[test]
+    fn pause_is_per_key_and_resume_requests_one_fresh_value() {
+        let (mut app, session, keys) = registered();
+        app.selected_rows.extend([keys[0], keys[1]]);
+        app.set_selected_da_active(false);
+        app.set_selected_da_active(false);
+        let id = |app: &App, active: bool| {
+            app.dispatched_for_test()
+                .into_iter()
+                .find_map(|cmd| match cmd.kind {
+                    CommandKind::DaActive { active: state, .. } if active == state => {
+                        cmd.request_id
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        app.on_event(Event {
+            owner: session.into(),
+            origin: Origin::Reply(id(&app, false)),
+            kind: EventKind::DaActive {
+                active: false,
+                results: vec![
+                    (keys[0], Ok(())),
+                    (keys[1], Err(BackendMsg::InvalidItemHandle)),
+                ],
+            },
+        });
+        assert!(app.rows[0].paused);
+        assert!(!app.rows[1].paused);
+        let now = Instant::now() + Duration::from_secs(60);
+        let due = app.engine.due(now, Duration::from_secs(1), None);
+        let opclook_engine::Due::Read {
+            keys: due_keys,
+            permit,
+            ..
+        } = &due[0]
+        else {
+            panic!("expected poll")
+        };
+        assert!(!due_keys.contains(&keys[0]));
+        assert!(due_keys.contains(&keys[1]));
+        let request = app
+            .engine
+            .send_due_read(
+                session,
+                Protocol::OpcDa,
+                due_keys.clone(),
+                *permit,
+                PendingCtx::None,
+            )
+            .unwrap();
+        app.on_event(Event {
+            owner: session.into(),
+            origin: Origin::Reply(request),
+            kind: EventKind::Values { values: vec![] },
+        });
+        app.on_event(Event {
+            owner: session.into(),
+            origin: Origin::Session(app.engine.connection_id(session).unwrap()),
+            kind: EventKind::Values {
+                values: vec![(
+                    keys[0],
+                    crate::bff::model::DataValue::bad(BackendMsg::NoConnection),
+                )],
+            },
+        });
+        assert!(matches!(app.rows[0].value, Value::I64(1)));
+        app.set_selected_da_active(true);
+        app.on_event(Event {
+            owner: session.into(),
+            origin: Origin::Reply(id(&app, true)),
+            kind: EventKind::DaActive {
+                active: true,
+                results: vec![(keys[0], Ok(()))],
+            },
+        });
+        assert!(!app.rows[0].paused);
+        let due = app
+            .engine
+            .due(Instant::now(), Duration::from_secs(60), None);
+        assert!(
+            matches!(due.as_slice(), [opclook_engine::Due::Read{ keys: read, .. }] if read==&[keys[0]])
+        );
+        assert!(
+            app.dispatched_for_test()
+                .iter()
+                .all(|cmd| !matches!(cmd.kind, CommandKind::Write { .. }))
+        );
+    }
+}
+
+impl Row {
+    pub(crate) fn can_set_active(&self, active: bool) -> bool {
+        self.paused == active
+            && self.da_access_rights.is_some()
+            && !self.pending
+            && !self.removing
+            && !self.pause_pending
+            && !self.da_unknown
+    }
+}
+
+impl App {
+    pub(crate) fn set_selected_da_active(&mut self, active: bool) {
+        let Some(session) = self.active_session.filter(|&s| {
+            self.session(s).is_some_and(|v| {
+                v.protocol() == Protocol::OpcDa && v.state == SessionState::Connected
+            })
+        }) else {
+            return;
+        };
+        let keys = self
+            .visible_row_positions()
+            .iter()
+            .filter_map(|&i| self.rows.get(i))
+            .filter(|r| {
+                r.session == session
+                    && self.selected_rows.contains(&r.key)
+                    && r.can_set_active(active)
+            })
+            .map(|r| r.key)
+            .collect();
+        self.send_active(session, keys, active);
+    }
+
+    pub(super) fn send_active(&mut self, session: SessionId, keys: Vec<ItemKey>, active: bool) {
+        if keys.is_empty() {
+            return;
+        }
+        let sent = self
+            .send_with(
+                session,
+                Protocol::OpcDa,
+                CommandKind::DaActive {
+                    keys: keys.clone(),
+                    active,
+                },
+                PendingCtx::DaActive {
+                    keys: keys.clone(),
+                    active,
+                },
+            )
+            .is_some();
+        for key in keys {
+            if let Some(row) = self.row_position(key).and_then(|i| self.rows.get_mut(i)) {
+                row.pause_pending = sent;
+            }
+        }
+    }
+
+    pub(super) fn complete_da_active(
+        &mut self,
+        session: SessionId,
+        keys: Vec<ItemKey>,
+        active: bool,
+        results: Vec<(ItemKey, Result<(), BackendMsg>)>,
+    ) {
+        let mut outcomes = outcomes(results);
+        for key in keys {
+            let Some(row) = self
+                .row_position(key)
+                .and_then(|i| self.rows.get_mut(i))
+                .filter(|r| r.session == session && r.pause_pending)
+            else {
+                continue;
+            };
+            row.pause_pending = false;
+            match outcomes.remove(&key) {
+                Some(Ok(())) => row.paused = !active,
+                error => {
+                    let reason = error.and_then(Result::err).unwrap_or_else(|| {
+                        BackendMsg::DaOutcomeUnknown {
+                            cause: Box::new(BackendMsg::ItemNoResult),
+                        }
+                    });
+                    row.da_unknown |= matches!(reason, BackendMsg::DaOutcomeUnknown { .. });
+                    let name = row.display_name.clone();
+                    let text = self.session_backend_text(session, &reason);
+                    self.journal.error_l(Tr::DaChangeFailed, &[&name, &text]);
+                }
+            }
+        }
+    }
 }

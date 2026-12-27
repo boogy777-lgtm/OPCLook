@@ -185,6 +185,10 @@ pub(super) enum PendingCtx {
     /// One `Write` of a batch: if no reply ever comes, the write is reported
     /// as failed for this row so the batch counters can complete (K1).
     WriteKey(ItemKey),
+    DaActive {
+        keys: Vec<ItemKey>,
+        active: bool,
+    },
     DaRemove(Vec<ItemKey>),
     DaValidate,
     Properties(ItemKey),
@@ -1158,6 +1162,8 @@ impl App {
             da_access_rights: None,
             da_unknown: false,
             removing: false,
+            paused: false,
+            pause_pending: false,
             write_type: None,
             writable: false,
             ua_access_known: true,

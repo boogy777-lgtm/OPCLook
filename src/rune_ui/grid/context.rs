@@ -32,6 +32,7 @@ enum Entry {
     Shared(Action),
     Add,
     Toggle(bool),
+    Active(bool),
     Properties,
     Details,
     SessionInfo,
@@ -152,9 +153,19 @@ impl Context {
             Entry::Shared(action) => {
                 action.enabled(s)
                     && (action != Action::Write
-                        || self
-                            .single(s)
-                            .is_some_and(|r| r.writable && r.ua_access_known && !r.pending))
+                        || self.single(s).is_some_and(|r| {
+                            r.writable
+                                && r.ua_access_known
+                                && !r.pending
+                                && !r.da_unknown
+                                && !r.removing
+                        }))
+            }
+            Entry::Active(active) => {
+                s.active().is_some_and(|v| {
+                    v.state == SessionState::Connected
+                        && v.protocol() == crate::bff::model::Protocol::OpcDa
+                }) && matches!(&self.target, Target::Watch(rows) if rows.iter().any(|&(pos,key)|s.app.rows().get(pos).is_some_and(|r|r.key==key && r.can_set_active(active))))
             }
             Entry::Properties => {
                 s.active().is_some_and(|v| {
@@ -182,6 +193,10 @@ impl Context {
                 } else {
                     Tr::TreeCollapseLabel
                 },
+            ),
+            Entry::Active(active) => (
+                format!("ctx-active-{active}"),
+                if active { Tr::DaResume } else { Tr::DaPause },
             ),
             Entry::Properties => ("ctx-properties".into(), Tr::InspectProperties),
             Entry::Details => ("ctx-inspect".into(), Tr::InspectTag),
@@ -215,6 +230,7 @@ impl Context {
             Entry::Shared(action) => {
                 action.run(s);
             }
+            Entry::Active(active) => s.app.set_selected_da_active(active),
             Entry::Properties => {
                 if let Some(key) = self.single(s).map(|row| row.key) {
                     crate::rune_ui::inspector::show_properties(s, key);
@@ -325,6 +341,11 @@ pub(in crate::rune_ui) fn overlay(s: &State, k: &Kit, mut root: El) -> El {
                         rows.len()
                     ))
                     .item(item(CopyRows));
+            }
+            if s.active()
+                .is_some_and(|v| v.protocol() == crate::bff::model::Protocol::OpcDa)
+            {
+                menu = menu.item(item(Active(false))).item(item(Active(true)));
             }
             menu = menu
                 .item(shared(Action::Read))

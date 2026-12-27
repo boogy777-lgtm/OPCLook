@@ -196,6 +196,36 @@ fn signal(app: &App, row: &Row, id: ColumnId, kit: &Kit) -> Cell {
         )
         .label(label);
     }
+    if row.paused || row.pause_pending {
+        let marker = tr(
+            app.lang(),
+            if row.pause_pending {
+                Tr::DaChanging
+            } else {
+                Tr::DaPaused
+            },
+        );
+        match id {
+            ColumnId::Status => {
+                return Cell::el(
+                    icon(&glyphs::CLOCK, kit.ty.ui.size)
+                        .color(kit.c.text_muted)
+                        .help(marker),
+                )
+                .label(marker);
+            }
+            ColumnId::FullName => {
+                return Cell::el(
+                    text(format!("{} · {marker}", row.display_name))
+                        .font(kit.ty.text_small)
+                        .truncate()
+                        .help(&row.item_id),
+                )
+                .label(&row.item_id);
+            }
+            _ => {}
+        }
+    }
     let colors = app.settings.view.options.show_colors;
     match id {
         ColumnId::Status => {

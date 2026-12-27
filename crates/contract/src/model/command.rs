@@ -197,6 +197,10 @@ pub enum CommandKind {
     DaValidate {
         items: Vec<(usize, String)>,
     },
+    DaActive {
+        keys: Vec<ItemKey>,
+        active: bool,
+    },
     RemoveItems {
         keys: Vec<ItemKey>,
     },
@@ -245,6 +249,7 @@ impl CommandKind {
             CommandKind::AddItems { .. } => Operation::AddItems,
             CommandKind::DaProperties { .. } => Operation::DaProperties,
             CommandKind::DaValidate { .. } => Operation::DaValidate,
+            CommandKind::DaActive { .. } => Operation::DaActive,
             CommandKind::RemoveItems { .. } => Operation::RemoveItems,
             CommandKind::Read { .. }
             | CommandKind::ReadFresh { .. }

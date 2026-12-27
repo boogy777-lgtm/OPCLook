@@ -75,6 +75,7 @@ pub fn route_of(kind: &CommandKind) -> Route {
         | CommandKind::AddItems { .. }
         | CommandKind::DaProperties { .. }
         | CommandKind::DaValidate { .. }
+        | CommandKind::DaActive { .. }
         | CommandKind::RemoveItems { .. }
         | CommandKind::Read { .. }
         | CommandKind::ReadFresh { .. }

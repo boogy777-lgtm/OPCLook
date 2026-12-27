@@ -1376,6 +1376,14 @@ impl Actor {
                 );
                 Flow::Continue
             }
+            CommandKind::DaActive { .. } => {
+                self.send_error(
+                    request_id,
+                    Operation::DaActive,
+                    BackendMsg::InvalidItemHandle,
+                );
+                Flow::Continue
+            }
             // Never routed to a session; answered by the host.
             CommandKind::Connect { .. }
             | CommandKind::Discover { .. }

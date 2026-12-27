@@ -288,6 +288,7 @@ pub struct SessionRuntime {
     pub last_poll: Instant,
     pub last_test: Instant,
     pub items: HashMap<ItemKey, bool>,
+    da_paused: HashSet<ItemKey>,
     pending_initial: HashMap<ItemKey, Instant>,
     pending_demands: HashSet<ReadDemand>,
     reserved_demands: HashSet<ReadDemand>,
@@ -327,6 +328,7 @@ impl SessionRuntime {
             last_poll: now.checked_sub(Duration::from_secs(10)).unwrap_or(now),
             last_test: now,
             items: HashMap::new(),
+            da_paused: HashSet::new(),
             pending_initial: HashMap::new(),
             pending_demands: HashSet::new(),
             reserved_demands: HashSet::new(),
@@ -749,6 +751,7 @@ impl<C> Engine<C> {
             view.subscription = SubscriptionState::Inactive;
             view.ua_schedule.clear();
             view.items.clear();
+            view.da_paused.clear();
             view.pending_initial.clear();
             view.pending_demands.clear();
             view.reserved_demands.clear();
@@ -1577,7 +1580,9 @@ impl<C> Engine<C> {
                     read_demands: covered_demands,
                     read_terminals: Vec::new(),
                     requested_keys: match &kind {
-                        CommandKind::RemoveItems { keys } if protocol == Protocol::OpcDa => {
+                        CommandKind::RemoveItems { keys } | CommandKind::DaActive { keys, .. }
+                            if protocol == Protocol::OpcDa =>
+                        {
                             keys.iter().copied().collect()
                         }
                         _ => read_coverage.iter().map(|(key, _)| *key).collect(),
@@ -1604,6 +1609,7 @@ impl<C> Engine<C> {
             view.subscription = SubscriptionState::Inactive;
             view.ua_schedule.clear();
             view.items.clear();
+            view.da_paused.clear();
             view.pending_initial.clear();
             view.pending_demands.clear();
             view.reserved_demands.clear();
@@ -1677,6 +1683,7 @@ impl<C> Engine<C> {
             if let Some(view) = session.and_then(|id| self.sessions.get_mut(&id)) {
                 view.connection_id = None;
                 view.ua_schedule.clear();
+                view.da_paused.clear();
                 view.pending_initial.clear();
                 view.pending_demands.clear();
                 view.reserved_demands.clear();
@@ -1728,6 +1735,7 @@ impl<C> Engine<C> {
         }
         if let Some(view) = self.sessions.get_mut(&session) {
             for &key in keys {
+                view.da_paused.remove(&key);
                 view.ua_lifecycle.retire(key);
                 view.items.remove(&key);
                 view.pending_initial.remove(&key);
@@ -2200,6 +2208,30 @@ impl<C> Engine<C> {
                 }
             }
         }
+        if let EventKind::DaActive { active, results } = &event.kind {
+            let Some(request) = pending.as_ref().filter(|p| {
+                p.operation == Operation::DaActive && p.read_epoch == self.connection_id(session)
+            }) else {
+                return Err(());
+            };
+            let view = self.sessions.get_mut(&session).ok_or(())?;
+            for key in confirmed_da_keys(&request.requested_keys, results) {
+                if !view.items.contains_key(&key) {
+                    continue;
+                }
+                if *active {
+                    view.da_paused.remove(&key);
+                    // Coalesce with any explicit refresh already queued.
+                    view.pending_demands.insert(ReadDemand {
+                        key,
+                        kind: ReadDemandKind::ExplicitRefresh,
+                    });
+                } else {
+                    view.da_paused.insert(key);
+                    view.pending_initial.remove(&key);
+                }
+            }
+        }
         if let EventKind::DaRemoved { results } = &event.kind {
             let Some(request) = pending.as_ref().filter(|p| {
                 p.operation == Operation::RemoveItems && p.read_epoch == self.connection_id(session)
@@ -2352,6 +2384,7 @@ impl<C> Engine<C> {
                     view.read_in_flight = false;
                     view.subscription = SubscriptionState::Inactive;
                     view.ua_schedule.clear();
+                    view.da_paused.clear();
                     view.pending_initial.clear();
                     view.pending_demands.clear();
                     view.reserved_demands.clear();
@@ -2369,6 +2402,7 @@ impl<C> Engine<C> {
                     view.read_in_flight = false;
                     view.subscription = SubscriptionState::Inactive;
                     view.ua_schedule.clear();
+                    view.da_paused.clear();
                     view.pending_initial.clear();
                     view.pending_demands.clear();
                     view.reserved_demands.clear();
@@ -2391,6 +2425,7 @@ impl<C> Engine<C> {
                     view.read_in_flight = false;
                     view.subscription = SubscriptionState::Inactive;
                     view.ua_schedule.clear();
+                    view.da_paused.clear();
                     view.pending_initial.clear();
                     view.pending_demands.clear();
                     view.reserved_demands.clear();
@@ -2506,6 +2541,7 @@ impl<C> Engine<C> {
                                     });
                                 ((!push || (configured_poll.is_none() && poll_only))
                                     && !startup_wait
+                                    && !view.da_paused.contains(&key)
                                     && !view.recovery_blocked.contains(&key))
                                 .then_some(key)
                             }));
@@ -2843,6 +2879,7 @@ impl<C> Engine<C> {
             view.read_in_flight = false;
             view.subscription = SubscriptionState::Inactive;
             view.ua_schedule.clear();
+            view.da_paused.clear();
             view.pending_initial.clear();
             view.pending_demands.clear();
             view.reserved_demands.clear();
@@ -2974,6 +3011,7 @@ impl<C> Engine<C> {
             session.connection_id = old.connection_id;
             session.ua_schedule = old.ua_schedule.clone();
             session.ua_schedule.invalidate_deadline();
+            session.da_paused = old.da_paused.clone();
             session.pending_initial = old.pending_initial.clone();
             session.pending_demands = old.pending_demands.clone();
             session.reserved_demands = old.reserved_demands.clone();
