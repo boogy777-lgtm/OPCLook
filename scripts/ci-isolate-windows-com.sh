@@ -26,3 +26,9 @@ if ((failures != 0)); then
   printf '%s isolated test(s) failed\n' "$failures"
   exit 1
 fi
+
+# Register the OPC Foundation test server and proxies only in a disposable
+# Windows runner. The PowerShell entry point also checks the host and target.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  pwsh -NoLogo -NoProfile -NonInteractive -File scripts/ci-da-mocks.ps1
+fi
