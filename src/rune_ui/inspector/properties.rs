@@ -102,7 +102,11 @@ impl Facts<'_> {
                 Ok(value) => self.pair(label, value),
                 Err(message) => self.pair(label, &backend_text(self.lang, message)),
             };
-            body = body.child(field.help(format!("{} · {}", id, property.description)));
+            body = body.child(if property.description.trim().is_empty() {
+                field
+            } else {
+                field.help(format!("{} · {}", id, property.description))
+            });
             match &property.related {
                 Ok(item) if !item.trim().is_empty() => {
                     let copy = CopyButton::lazy(move |s: &mut State| {
