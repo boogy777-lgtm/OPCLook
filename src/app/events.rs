@@ -680,6 +680,7 @@ impl App {
                     PendingCtx::AddKeys(keys) => Some(keys.into_iter().collect::<HashSet<_>>()),
                     _ => None,
                 };
+                let mut restore_paused = Vec::new();
                 let mut accepted = 0usize;
                 let mut rejected = 0usize;
                 let mut unknown = 0usize;
@@ -732,7 +733,20 @@ impl App {
                                 .row_position(key)
                                 .and_then(|i| self.rows.get_mut(i))
                                 .filter(|row| row.session == session)
-                                .and_then(|row| row.pending_push.take());
+                                .and_then(|row| {
+                                    let early = row.pending_push.take();
+                                    // Re-registration starts active. Reapply the intent only to
+                                    // confirmed keys and discard samples from that interval.
+                                    if row.paused
+                                        && !row.removing
+                                        && info.da_access_rights.is_some()
+                                    {
+                                        restore_paused.push(key);
+                                        None
+                                    } else {
+                                        early
+                                    }
+                                });
                             self.apply_item_info(key, info);
                             if let Some(value) = early {
                                 self.on_data_event(
@@ -766,6 +780,7 @@ impl App {
                         }
                     }
                 }
+                self.send_active(session, restore_paused, false);
                 self.journal
                     .info_l(Tr::RegistrationResults, &[&accepted, &rejected, &unknown]);
             }

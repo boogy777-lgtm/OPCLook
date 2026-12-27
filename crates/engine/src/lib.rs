@@ -218,6 +218,7 @@ pub struct PendingRequest<C> {
     /// Per-key terminal results produced by accepting this Read's reply.
     pub read_terminals: Vec<opclook_contract::model::ReadTerminal>,
     // Read or DA mutation targets. Never trust a response key outside this request.
+    da_active: Option<bool>,
     requested_keys: HashSet<ItemKey>,
     read_coverage: Vec<(ItemKey, Vec<opclook_contract::model::ReadNeed>)>,
     read_epoch: Option<RequestId>,
@@ -231,6 +232,7 @@ impl<C> PendingRequest<C> {
             ctx,
             read_demands: Vec::new(),
             read_terminals: Vec::new(),
+            da_active: None,
             requested_keys: HashSet::new(),
             read_coverage: Vec::new(),
             read_epoch: None,
@@ -768,6 +770,7 @@ impl<C> Engine<C> {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
@@ -1579,6 +1582,10 @@ impl<C> Engine<C> {
                     sent: Instant::now(),
                     read_demands: covered_demands,
                     read_terminals: Vec::new(),
+                    da_active: match &kind {
+                        CommandKind::DaActive { active, .. } => Some(*active),
+                        _ => None,
+                    },
                     requested_keys: match &kind {
                         CommandKind::RemoveItems { keys } | CommandKind::DaActive { keys, .. }
                             if protocol == Protocol::OpcDa =>
@@ -2215,7 +2222,12 @@ impl<C> Engine<C> {
                 return Err(());
             };
             let view = self.sessions.get_mut(&session).ok_or(())?;
-            for key in confirmed_da_keys(&request.requested_keys, results) {
+            let matching = if request.da_active == Some(*active) {
+                results.as_slice()
+            } else {
+                &[]
+            };
+            for key in confirmed_da_keys(&request.requested_keys, matching) {
                 if !view.items.contains_key(&key) {
                     continue;
                 }
@@ -5696,6 +5708,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
@@ -5710,6 +5723,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
@@ -5747,6 +5761,7 @@ mod tests {
                 sent: Instant::now() - Duration::from_secs(100),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
@@ -5978,6 +5993,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
@@ -6027,6 +6043,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
@@ -6087,6 +6104,7 @@ mod tests {
                 sent: Instant::now() - Duration::from_secs(100),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
@@ -6137,6 +6155,7 @@ mod tests {
                 sent: Instant::now() - Duration::from_secs(100),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
@@ -7466,6 +7485,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
@@ -7576,6 +7596,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
@@ -7757,6 +7778,7 @@ mod tests {
                     sent: now,
                     read_demands: Vec::new(),
                     read_terminals: Vec::new(),
+                    da_active: None,
                     requested_keys: HashSet::new(),
                     read_coverage: Vec::new(),
                     read_epoch: None,
@@ -7819,6 +7841,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
@@ -7869,6 +7892,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,
@@ -7943,6 +7967,7 @@ mod tests {
                 sent: Instant::now(),
                 read_demands: Vec::new(),
                 read_terminals: Vec::new(),
+                da_active: None,
                 requested_keys: HashSet::new(),
                 read_coverage: Vec::new(),
                 read_epoch: None,

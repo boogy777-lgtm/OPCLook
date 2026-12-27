@@ -965,6 +965,12 @@ impl App {
         self.quality_changed(session);
         let text = tr(self.lang(), Tr::StaleData).to_string();
         for row in self.rows.iter_mut().filter(|r| r.session == session) {
+            if row.da_access_rights.take().is_some() {
+                row.writable = false;
+                row.canonical_vt = None;
+            }
+            row.removing = false;
+            row.pause_pending = false;
             row.quality = RowQuality::Error(text.clone());
             row.pending_push = None;
         }

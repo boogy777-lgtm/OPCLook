@@ -160,6 +160,91 @@ mod tests {
         assert!(items.contains_key(&keys[1]));
     }
     #[test]
+    fn reconnect_restores_only_previously_paused_registered_items() {
+        let (mut app, session, keys) = registered();
+        for row in &mut app.rows[..3] {
+            row.paused = true;
+        }
+        let endpoint = app.session(session).unwrap().endpoint().clone();
+        app.engine.manual_disconnect(session);
+        app.mark_link_lost(session, None);
+        // Dispatch after route preparation. This fixture has no host network service.
+        let req = app
+            .send(
+                session,
+                Protocol::OpcDa,
+                CommandKind::Connect {
+                    endpoint: endpoint.clone(),
+                },
+            )
+            .unwrap();
+        app.on_event(Event {
+            owner: session.into(),
+            origin: Origin::Reply(req),
+            kind: EventKind::Connected {
+                endpoint,
+                info: BackendMsg::raw("test"),
+            },
+        });
+        let add = app
+            .dispatched_for_test()
+            .into_iter()
+            .rev()
+            .find(|cmd| matches!(cmd.kind, CommandKind::AddItems { .. }))
+            .unwrap();
+        app.on_event(Event {
+            owner: session.into(),
+            origin: Origin::Reply(add.request_id.unwrap()),
+            kind: EventKind::AddItems {
+                results: keys
+                    .iter()
+                    .map(|&key| {
+                        (
+                            key,
+                            if key == keys[2] {
+                                Err(BackendMsg::InvalidItemHandle)
+                            } else {
+                                Ok(crate::bff::model::ItemInfo {
+                                    da_access_rights: Some(1),
+                                    ua_binding: None,
+                                    data_type: None,
+                                    type_id: None,
+                                    writable: false,
+                                })
+                            },
+                        )
+                    })
+                    .collect(),
+            },
+        });
+        let active = app
+            .dispatched_for_test()
+            .into_iter()
+            .rev()
+            .find(|cmd| matches!(cmd.kind, CommandKind::DaActive { .. }))
+            .unwrap();
+        assert!(
+            matches!(active.kind, CommandKind::DaActive{active:false,keys:ref sent} if sent == &keys[..2])
+        );
+        app.on_event(Event {
+            owner: session.into(),
+            origin: Origin::Reply(active.request_id.unwrap()),
+            kind: EventKind::DaActive {
+                active: false,
+                results: vec![
+                    (keys[0], Ok(())),
+                    (keys[1], Err(BackendMsg::InvalidItemHandle)),
+                ],
+            },
+        });
+        assert!(app.rows[0].paused);
+        assert!(!app.rows[1].paused);
+        assert!(app.rows[2].da_access_rights.is_none());
+        assert!(!app.rows[3].paused);
+        assert!(app.rows.iter().all(|row| !row.pause_pending));
+    }
+
+    #[test]
     fn pause_is_per_key_and_resume_requests_one_fresh_value() {
         let (mut app, session, keys) = registered();
         app.selected_rows.extend([keys[0], keys[1]]);
@@ -306,6 +391,9 @@ impl App {
         for key in keys {
             if let Some(row) = self.row_position(key).and_then(|i| self.rows.get_mut(i)) {
                 row.pause_pending = sent;
+                if !sent && !active {
+                    row.paused = false;
+                }
             }
         }
     }
@@ -336,6 +424,10 @@ impl App {
                         }
                     });
                     row.da_unknown |= matches!(reason, BackendMsg::DaOutcomeUnknown { .. });
+                    if !active && !row.da_unknown {
+                        // A failed restore leaves the new item active.
+                        row.paused = false;
+                    }
                     let name = row.display_name.clone();
                     let text = self.session_backend_text(session, &reason);
                     self.journal.error_l(Tr::DaChangeFailed, &[&name, &text]);
