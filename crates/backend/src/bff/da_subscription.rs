@@ -7,15 +7,26 @@ use super::model::{
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 // Limit retained payloads to the size of one full connection snapshot.
 // Applies separately to callback text and to notifications racing AddItems.
 const BUFFER_BYTES: usize = MAX_ITEM_KEYS_PER_CONNECTION.saturating_mul(size_of::<DataValue>());
 
+// SetActiveState reuses the handle. Suppress stale callbacks briefly, but
+// never freeze an item indefinitely if the server clock moves backwards.
+const RESUME_GRACE: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+enum Activity {
+    Active,
+    Paused,
+    Resumed(Instant),
+}
+
 struct Registration {
     key: ItemKey,
-    paused: bool,
-    resumed: bool,
+    activity: Activity,
     latest: Option<DateTime<Utc>>,
     // Some until AddItems succeeded and its reply was sent. The server may
     // invoke the sink synchronously within AddItems, including multiple times.
@@ -73,8 +84,7 @@ impl Route {
         // The group owner issues a fresh client handle for every attempt.
         self.registrations.entry(handle).or_insert(Registration {
             key,
-            paused: false,
-            resumed: false,
+            activity: Activity::Active,
             latest: None,
             pending: Some(Vec::new()),
         });
@@ -98,14 +108,13 @@ impl Route {
 
     fn pause(&mut self, handle: u32) {
         if let Some(slot) = self.registrations.get_mut(&handle) {
-            slot.paused = true;
+            slot.activity = Activity::Paused;
         }
     }
 
-    fn resume(&mut self, handle: u32) {
+    fn resume(&mut self, handle: u32, now: Instant) {
         if let Some(slot) = self.registrations.get_mut(&handle) {
-            slot.paused = false;
-            slot.resumed = true;
+            slot.activity = Activity::Resumed(now);
         }
     }
 
@@ -140,14 +149,23 @@ impl Route {
     // Decode lazily, after validating identity. Never inspect a value from a
     // retired registration. Keep the route lock through send so retirement and
     // activation are ordered with respect to callbacks from every RPC thread.
-    fn deliver(&mut self, handles: &[u32], mut decode: impl FnMut(usize) -> DataValue) {
+    fn deliver(&mut self, handles: &[u32], decode: impl FnMut(usize) -> DataValue) {
+        self.deliver_at(Instant::now(), handles, decode);
+    }
+
+    fn deliver_at(
+        &mut self,
+        now: Instant,
+        handles: &[u32],
+        mut decode: impl FnMut(usize) -> DataValue,
+    ) {
         let mut values = Vec::new();
         let mut overflow = false;
         for (index, handle) in handles.iter().enumerate() {
             let Some(slot) = self.registrations.get_mut(handle) else {
                 continue;
             };
-            if slot.paused {
+            if matches!(slot.activity, Activity::Paused) {
                 continue;
             }
             let value = decode(index);
@@ -155,10 +173,15 @@ impl Route {
             // this DA server only, never local time. A missing timestamp
             // gives no evidence that a post-resume callback is stale.
             if let Some(time) = value.times.da_timestamp {
-                if slot.resumed && slot.latest.is_some_and(|last| time < last) {
-                    continue;
+                if let Activity::Resumed(since) = slot.activity {
+                    if now.saturating_duration_since(since) >= RESUME_GRACE {
+                        slot.activity = Activity::Active;
+                        slot.latest = None;
+                    } else if slot.latest.is_some_and(|last| time < last) {
+                        continue;
+                    }
                 }
-                slot.latest = Some(time);
+                slot.latest = slot.latest.max(Some(time));
             }
             if let Some(pending) = &mut slot.pending {
                 let next = self.buffered.saturating_add(sample_bytes(&value));
@@ -260,8 +283,9 @@ mod com {
 
         pub(crate) fn resume(&self, packet: &[u32]) {
             let mut route = self.lock();
+            let now = Instant::now();
             for &handle in packet {
-                route.resume(handle);
+                route.resume(handle, now);
             }
         }
 
@@ -731,8 +755,9 @@ mod tests {
         let time = |n| DateTime::<Utc>::from_timestamp(n, 0).unwrap();
         route.observe_read(1, time(10));
         route.deliver(&[1], |_| panic!("explicit read did not resume"));
-        route.resume(1);
-        route.deliver(&[1, 1, 1], |index| {
+        let now = Instant::now();
+        route.resume(1, now);
+        route.deliver_at(now, &[1, 1, 1], |index| {
             let mut v = sample(index as i64);
             v.times.da_timestamp = Some(time([9, 12, 11][index]));
             v
@@ -740,8 +765,37 @@ mod tests {
         assert_eq!(observe(&rx), [(ItemKey::FIRST, Value::I64(1))]);
         route.pause(1);
         route.retire(1);
-        route.resume(1);
+        route.resume(1, now);
         route.deliver(&[1], |_| panic!("retired while paused"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_clock_rollback_after_resume_cannot_freeze_the_subscription() {
+        let (mut route, rx) = route();
+        route.register(1, ItemKey::FIRST);
+        route.activate(1);
+        let now = Instant::now();
+        let stamped = |n| {
+            let mut value = sample(n);
+            value.times.da_timestamp = DateTime::<Utc>::from_timestamp(n, 0);
+            value
+        };
+        route.deliver_at(now, &[1], |_| stamped(100));
+        assert_eq!(observe(&rx), [(ItemKey::FIRST, Value::I64(100))]);
+        route.pause(1);
+        route.resume(1, now);
+        route.deliver_at(now + RESUME_GRACE / 2, &[1], |_| stamped(99));
+        assert!(rx.try_recv().is_err());
+
+        let later = now + RESUME_GRACE;
+        route.deliver_at(later, &[1], |_| stamped(10));
+        assert_eq!(observe(&rx), [(ItemKey::FIRST, Value::I64(10))]);
+        // A later resume compares against the new clock, not the old peak.
+        route.pause(1);
+        route.resume(1, later);
+        route.deliver_at(later, &[1, 1], |i| stamped([9, 11][i]));
+        assert_eq!(observe(&rx), [(ItemKey::FIRST, Value::I64(11))]);
         assert!(rx.try_recv().is_err());
     }
 
