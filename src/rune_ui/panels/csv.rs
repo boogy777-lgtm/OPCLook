@@ -261,7 +261,10 @@ pub(super) fn advance_import(app: &mut App) -> bool {
     let Some(job) = app.csv_import.as_mut() else {
         return false;
     };
-    if job.state == CsvImportState::Validating {
+    if matches!(
+        job.state,
+        CsvImportState::Validating | CsvImportState::Reviewed
+    ) {
         return app.advance_csv_validation();
     }
     if job.state != CsvImportState::Running {
@@ -660,6 +663,48 @@ mod tests {
             app.pending_request_ids_for_test(SessionId::FIRST)
                 .is_empty()
         );
+        assert!(app.rows().is_empty());
+    }
+
+    #[test]
+    fn completed_csv_checks_expire_per_server_during_validation_and_review() {
+        use crate::app::csv::Check;
+        use crate::bff::model::{EventKind, SessionId};
+        let mut app = app_with(&["A.OPC", "B.OPC"]);
+        app.record_dispatches_for_test();
+        start_csv_import(&mut app, "A.OPC;x;x\nB.OPC;y;y".into());
+        app.start_csv_validation();
+        let reply = |app: &mut App, session: SessionId, line: usize| {
+            let id = app.pending_request_ids_for_test(session)[0];
+            app.on_event_for_test_with_request(
+                session,
+                id,
+                EventKind::DaValidated {
+                    results: vec![(line, Ok((3, 1)))],
+                },
+            );
+        };
+        reply(&mut app, SessionId::FIRST, 1);
+        assert!(advance_import(&mut app));
+        assert_eq!(app.csv_import.as_ref().unwrap().validation.valid, 1);
+        app.sessions[0].context_generation = Some(2);
+        assert!(advance_import(&mut app));
+        let job = app.csv_import.as_ref().unwrap();
+        assert_eq!(job.validation.valid, 0);
+        assert!(matches!(
+            &job.validation.results[..],
+            [Check::Waiting, Check::Unavailable(Tr::CsvValidationStale)]
+        ));
+        reply(&mut app, SessionId::new(2).unwrap(), 2);
+        assert!(advance_import(&mut app));
+        let job = app.csv_import.as_ref().unwrap();
+        assert_eq!(job.state, CsvImportState::Reviewed);
+        assert_eq!(job.validation.valid, 1);
+        app.sessions[1].context_generation = Some(2);
+        assert!(advance_import(&mut app));
+        assert_eq!(app.csv_import.as_ref().unwrap().validation.valid, 0);
+        assert!(!advance_import(&mut app));
+        assert_eq!(app.dispatched_for_test().len(), 2);
         assert!(app.rows().is_empty());
     }
 

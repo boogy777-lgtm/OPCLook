@@ -240,7 +240,10 @@ impl App {
         let Some(mut job) = self.csv_import.take() else {
             return false;
         };
-        if job.state != CsvImportState::Validating {
+        if !matches!(
+            job.state,
+            CsvImportState::Validating | CsvImportState::Reviewed
+        ) {
             self.csv_import = Some(job);
             return false;
         }
@@ -248,17 +251,32 @@ impl App {
         let mut changed = false;
         let report = &mut job.validation;
         for (&id, plan) in report.sessions.iter_mut() {
+            if !plan.current(self, id) {
+                if let Some(request) = plan.pending.take() {
+                    self.engine.discard_pending(id, request);
+                }
+                // A server can reconnect between packets or while the report
+                // is open. Retire completed checks from that epoch as well.
+                for &offset in &plan.offsets {
+                    let Some(slot) = report.results.get_mut(offset) else {
+                        continue;
+                    };
+                    if matches!(slot, Check::Valid { .. }) {
+                        report.valid = report.valid.saturating_sub(1);
+                    }
+                    *slot = Check::Unavailable(Tr::CsvValidationStale);
+                }
+                plan.offsets.clear();
+                changed = true;
+                continue;
+            }
             if plan.cursor == plan.offsets.len() {
                 continue;
             }
-            if !plan.current(self, id)
-                || plan
-                    .pending
-                    .is_some_and(|rid| !self.engine.has_pending(id, rid))
+            if plan
+                .pending
+                .is_some_and(|rid| !self.engine.has_pending(id, rid))
             {
-                if let Some(request) = plan.pending {
-                    self.engine.discard_pending(id, request);
-                }
                 plan.fail_remaining(
                     &mut report.results,
                     Check::Unavailable(Tr::CsvValidationStale),
@@ -288,10 +306,14 @@ impl App {
             }
             remaining = remaining.saturating_add(plan.offsets.len().saturating_sub(plan.cursor));
         }
-        job.processed = job.total.saturating_sub(remaining);
-        if remaining == 0 {
+        if changed {
+            report.sessions.retain(|_, plan| !plan.offsets.is_empty());
+        }
+        let processed = job.total.saturating_sub(remaining);
+        changed |= job.processed != processed;
+        job.processed = processed;
+        if remaining == 0 && job.state == CsvImportState::Validating {
             job.state = CsvImportState::Reviewed;
-            report.sessions.clear();
             changed = true;
         }
         self.csv_import = Some(job);
