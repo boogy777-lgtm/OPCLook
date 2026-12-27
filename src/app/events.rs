@@ -11,7 +11,7 @@ use chrono::Utc;
 use std::time::{Duration, Instant};
 
 impl App {
-    fn session_backend_text(
+    pub(super) fn session_backend_text(
         &self,
         session: SessionId,
         message: &crate::bff::model::BackendMsg,

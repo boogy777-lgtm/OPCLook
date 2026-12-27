@@ -32,6 +32,7 @@ enum Entry {
     Shared(Action),
     Add,
     Toggle(bool),
+    Properties,
     Details,
     SessionInfo,
     CopyId,
@@ -155,6 +156,14 @@ impl Context {
                             .single(s)
                             .is_some_and(|r| r.writable && r.ua_access_known && !r.pending))
             }
+            Entry::Properties => {
+                s.active().is_some_and(|v| {
+                    v.state == SessionState::Connected
+                        && v.protocol() == crate::bff::model::Protocol::OpcDa
+                }) && self
+                    .single(s)
+                    .is_some_and(|r| r.da_access_rights.is_some() && !r.pending && !r.da_unknown)
+            }
             Entry::Add | Entry::Toggle(_) => s
                 .active()
                 .is_some_and(|v| v.state == SessionState::Connected && v.tree_available()),
@@ -174,6 +183,7 @@ impl Context {
                     Tr::TreeCollapseLabel
                 },
             ),
+            Entry::Properties => ("ctx-properties".into(), Tr::InspectProperties),
             Entry::Details => ("ctx-inspect".into(), Tr::InspectTag),
             Entry::SessionInfo => ("ctx-server".into(), Tr::InspectSession),
             Entry::CopyId => ("ctx-id".into(), Tr::CopyIdCtx),
@@ -205,8 +215,13 @@ impl Context {
             Entry::Shared(action) => {
                 action.run(s);
             }
+            Entry::Properties => {
+                if let Some(key) = self.single(s).map(|row| row.key) {
+                    crate::rune_ui::inspector::show_properties(s, key);
+                }
+            }
             Entry::Details => {
-                if let Some(key) = self.single(s).map(|row|row.key) {
+                if let Some(key) = self.single(s).map(|row| row.key) {
                     crate::rune_ui::inspector::show_value(s, key);
                 }
             }
@@ -292,8 +307,13 @@ pub(in crate::rune_ui) fn overlay(s: &State, k: &Kit, mut root: El) -> El {
         Target::Watch(rows) => {
             menu = menu.focus_return("signals");
             if rows.len() == 1 {
+                menu = menu.item(item(Details));
+                if s.active()
+                    .is_some_and(|v| v.protocol() == crate::bff::model::Protocol::OpcDa)
+                {
+                    menu = menu.item(item(Properties));
+                }
                 menu = menu
-                    .item(item(Details))
                     .item(item(CopyId))
                     .item(item(CopyValue))
                     .item(shared(Action::Write));

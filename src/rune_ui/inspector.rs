@@ -1,5 +1,9 @@
 //! A view over the App's active session and the focused item's existing facts.
 //! Rendering never dispatches a read or a request for properties.
+mod properties;
+
+pub(super) use properties::show_properties;
+
 use super::{SessionState, State, ic, line};
 use crate::app::Row;
 use crate::app::RowQuality;
@@ -14,6 +18,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
     Value,
+    Properties,
     Session,
 }
 
@@ -319,8 +324,12 @@ pub(super) fn view(s: &State, kit: &Kit) -> Option<El> {
     let mut bar = row().w_full().center_y().gap(4.).flex_wrap();
     for (tab, label) in [
         (Tab::Value, Tr::ColValue),
+        (Tab::Properties, Tr::InspectPropsTab),
         (Tab::Session, Tr::InspectSession),
     ] {
+        if tab == Tab::Properties && !s.active().is_some_and(|v| v.protocol() == Protocol::OpcDa) {
+            continue;
+        }
         let active = tab == panel.tab;
         bar = bar.child(
             Button::new(facts.label(label))
@@ -356,6 +365,7 @@ pub(super) fn view(s: &State, kit: &Kit) -> Option<El> {
         });
     let body = match panel.tab {
         Tab::Value => facts.value(s, body),
+        Tab::Properties => facts.properties(s, body),
         Tab::Session => facts.session(s, body),
     };
     Some(
@@ -411,6 +421,8 @@ mod tests {
         }
         rt.click(&second.to_string());
         assert_eq!(focused(&rt.state).map(|item| item.key), Some(second));
+        rt.click("inspect-Properties");
+        assert!(rt.find("inspect-load").is_some());
         rt.click("inspect-Session");
         assert_eq!(rt.state.inspector.as_ref().unwrap().tab, Tab::Session);
         rt.click("inspect-close");
