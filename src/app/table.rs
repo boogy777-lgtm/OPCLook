@@ -18,6 +18,39 @@ fn write_input_fits(text_bytes: usize, request_count: usize) -> bool {
 }
 
 impl Row {
+    pub(crate) fn registration_guard(&self) -> Option<Tr> {
+        if self.da_unknown {
+            Some(Tr::DaUncertain)
+        } else if self.removing {
+            Some(Tr::DaRemoving)
+        } else if self.pending {
+            Some(Tr::WaitingValue)
+        } else {
+            None
+        }
+    }
+
+    /// Manual refresh is allowed during pause. DA bit 0 is OPC_READABLE.
+    pub(crate) fn refresh_guard(&self, protocol: Protocol) -> Option<Tr> {
+        self.registration_guard().or_else(|| {
+            (protocol == Protocol::OpcDa && self.da_access_rights.is_none_or(|mask| mask & 1 == 0))
+                .then_some(Tr::InspectNoAccess)
+        })
+    }
+
+    /// DA bit 1 is OPC_WRITEABLE. Keep the server mask and the model's
+    /// normalized permission in agreement before acting on a saved selection.
+    pub(crate) fn write_guard(&self) -> Option<Tr> {
+        if let Some(reason) = self.registration_guard() {
+            return Some(reason);
+        }
+        if !self.ua_access_known {
+            return Some(Tr::UaAccessUnknown);
+        }
+        (!self.writable || self.da_access_rights.is_some_and(|mask| mask & 2 == 0))
+            .then_some(Tr::ReadOnly)
+    }
+
     /// Two branches can expose the same short name, such as Pump1/Run
     /// and Pump2/Run. A keyboard user cannot rely on the hover tooltip.
     pub(crate) fn write_target(&self) -> std::borrow::Cow<'_, str> {
@@ -206,6 +239,37 @@ impl App {
         let Some(id) = self.active_session else {
             return;
         };
+        let Some(protocol) = self.session_protocol(id) else {
+            return;
+        };
+        self.sync_table_view();
+        if self.selected_rows.is_empty() {
+            return;
+        }
+        // Check the whole selection before enqueueing any demand. F5,
+        // the toolbar and the context menu all enter here.
+        let mut count = 0usize;
+        for &position in self.visible_row_positions().iter() {
+            let Some(row) = self
+                .rows
+                .get(position)
+                .filter(|r| self.selected_rows.contains(&r.key))
+            else {
+                continue;
+            };
+            if let Some(reason) = row.refresh_guard(protocol) {
+                self.journal.error_l(reason, &[]);
+                self.status = tr(self.lang(), reason).to_owned();
+                return;
+            }
+            count += 1;
+            if count == self.selected_rows.len() {
+                break;
+            }
+        }
+        if count != self.selected_rows.len() {
+            return;
+        }
         let mut failure = None;
         for key in &self.selected_rows {
             if let Err(reason) = self.engine.request_refresh(id, *key) {
@@ -223,6 +287,7 @@ impl App {
     }
 
     pub fn remove_selected_rows(&mut self) {
+        self.sync_table_view();
         if self.selected_rows.is_empty() {
             return;
         }
@@ -232,6 +297,9 @@ impl App {
             .iter()
             .filter(|r| self.selected_rows.contains(&r.key))
         {
+            if !self.row_shown(row) {
+                return;
+            }
             if let Some(view) = self.sessions.iter().find(|s| s.id == row.session) {
                 if let Some(entry) = by_session.iter_mut().find(|e| e.0 == row.session) {
                     entry.2.push(row.key);
@@ -272,6 +340,7 @@ impl App {
 impl App {
     pub fn open_write_dialog(&mut self, keys: Vec<ItemKey>) {
         let mut keys: Vec<ItemKey> = if keys.is_empty() {
+            self.sync_table_view();
             self.selected_rows.iter().copied().collect()
         } else {
             keys
@@ -411,11 +480,15 @@ impl App {
             if row.session != session {
                 return Err(tr(lang, Tr::SameServerMsg).to_owned());
             }
-            if !row.ua_access_known {
-                return Err(tr(lang, Tr::UaAccessUnknown).to_owned());
+            if !self.row_shown(row) {
+                return Err(tr(lang, Tr::PaletteWriteStale).to_owned());
             }
-            if !row.writable || row.removing || row.da_unknown {
-                return Err(fmt(lang, Tr::NotWritable, &[&row.display_name]));
+            if let Some(reason) = row.write_guard() {
+                return Err(if reason == Tr::ReadOnly {
+                    fmt(lang, Tr::NotWritable, &[&row.display_name])
+                } else {
+                    tr(lang, reason).to_owned()
+                });
             }
             if self
                 .engine
@@ -895,6 +968,68 @@ mod write_preflight_tests {
         app.open_write_dialog(vec![a, b]);
         app.dialogs.write.text = "5".into();
         (app, b)
+    }
+
+    #[test]
+    fn write_confirmation_rejects_stale_unregistered_and_hidden_group_members() {
+        for change in 0..5 {
+            let mut app = App::new_test();
+            app.record_dispatches_for_test();
+            let sid = SessionId::FIRST;
+            app.seed_session(sid, EndpointSpec::da("", "Write.Test"));
+            let first = app.seed_writable_row(sid, "A", "A", Value::I64(1));
+            let second = app.seed_writable_row(sid, "B", "B", Value::I64(2));
+            app.rows[0].da_access_rights = Some(3);
+            app.rows[1].da_access_rights = Some(3);
+            app.settings.view.options.confirm_write = true;
+            app.open_write_dialog(vec![first, second]);
+            app.dialogs.write.text = "5".into();
+            app.apply_write();
+            assert!(app.dialogs.confirm.is_some());
+            let row = app.rows.iter_mut().find(|row| row.key == second).unwrap();
+            match change {
+                0 => row.da_unknown = true,
+                1 => row.removing = true,
+                2 => row.pending = true,
+                3 => row.da_access_rights = Some(1),
+                _ => app.set_watch_filter(WatchFilter::Issues),
+            }
+            app.confirm_yes();
+            assert!(app.dispatched_for_test().is_empty());
+            assert!(app.dialogs.write.error.is_some());
+        }
+    }
+
+    #[test]
+    fn manual_refresh_preflights_every_da_target_without_reactivating_a_paused_row() {
+        let sid = SessionId::FIRST;
+        let mut app = App::new_test();
+        app.record_dispatches_for_test();
+        app.seed_session(sid, EndpointSpec::da("", "Refresh.Test"));
+        let first = app.seed_row(sid, "A", "A", Value::I64(1));
+        app.seed_row(sid, "B", "B", Value::I64(2));
+        app.rows[0].da_access_rights = Some(1);
+        app.rows[0].paused = true;
+        app.rows[1].da_access_rights = Some(2);
+        app.sync_fixture_sessions();
+        app.select_all_rows();
+        let due = |app: &mut App| {
+            app.engine
+                .due(Instant::now(), Duration::from_secs(60), None)
+        };
+        app.refresh_selected_values();
+        assert_eq!(app.status, tr(app.lang(), Tr::InspectNoAccess));
+        assert!(due(&mut app).is_empty());
+        app.rows[1].da_access_rights = Some(3);
+        app.rows[1].da_unknown = true;
+        app.refresh_selected_values();
+        assert!(due(&mut app).is_empty());
+        app.select_only(0);
+        app.refresh_selected_values();
+        assert!(
+            matches!(due(&mut app).as_slice(), [opclook_engine::Due::Read { keys, .. }] if keys == &[first])
+        );
+        assert!(app.rows[0].paused);
     }
 
     #[test]

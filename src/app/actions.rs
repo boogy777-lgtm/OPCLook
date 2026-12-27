@@ -196,10 +196,11 @@ impl App {
                 else {
                     return Some(Tr::PaletteSelectOne);
                 };
-                if !row.writable {
-                    return Some(Tr::ReadOnly);
+                if !self.row_shown(row) {
+                    return Some(Tr::PaletteWriteStale);
                 }
-                self.write_unavailable(session, protocol)
+                row.write_guard()
+                    .or_else(|| self.write_unavailable(session, protocol))
             }
             ActionId::OpenConnectDialog => None,
         }

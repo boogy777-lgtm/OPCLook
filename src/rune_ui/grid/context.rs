@@ -105,6 +105,11 @@ pub(super) fn watch(s: &mut State, key: ItemKey, point: PointerPress) {
 impl Context {
     fn current(&self, s: &State) -> bool {
         !s.modal()
+            && match &self.target {
+                Target::Server => true,
+                Target::Tree { id, .. } => s.app.selected_tree == Some((self.session, *id)),
+                Target::Watch(rows) => rows.len() == s.app.selected_rows.len(),
+            }
             && s.active().is_some_and(|v| {
                 v.id == self.session
                     && v.context_generation == Some(self.generation)
@@ -151,15 +156,15 @@ impl Context {
     fn enabled(&self, s: &State, cmd: Entry) -> bool {
         match cmd {
             Entry::Shared(action) => {
-                action.enabled(s)
-                    && (action != Action::Write
-                        || self.single(s).is_some_and(|r| {
-                            r.writable
-                                && r.ua_access_known
-                                && !r.pending
-                                && !r.da_unknown
-                                && !r.removing
+                action.enabled(s) && match action {
+                    Action::Write => self.single(s).is_some_and(|r| r.write_guard().is_none()),
+                    Action::Read => s.active().is_some_and(|v| {
+                        matches!(&self.target, Target::Watch(rows) if rows.iter().all(|&(pos, key)| {
+                            s.app.rows().get(pos).is_some_and(|r| r.key == key && r.refresh_guard(v.protocol()).is_none())
                         }))
+                    }),
+                    _ => true,
+                }
             }
             Entry::Active(active) => {
                 s.active().is_some_and(|v| {
@@ -173,7 +178,7 @@ impl Context {
                         && v.protocol() == crate::bff::model::Protocol::OpcDa
                 }) && self
                     .single(s)
-                    .is_some_and(|r| r.da_access_rights.is_some() && !r.pending && !r.da_unknown)
+                    .is_some_and(|r| r.da_access_rights.is_some() && r.registration_guard().is_none())
             }
             Entry::Add | Entry::Toggle(_) => s
                 .active()
@@ -434,6 +439,36 @@ mod tests {
         rt.state.app.rows_mut_for_test()[0].writable = false;
         rt.click("ctx-Write");
         assert!(!rt.state.app.dialogs.write.open);
+        assert!(rt.state.app.dispatched_for_test().is_empty());
+    }
+
+    #[test]
+    fn f5_cannot_bypass_a_write_only_mask_and_filtering_dismisses_the_row_menu() {
+        let mut app = App::new_test();
+        app.seed_session(SID, EndpointSpec::da("", "Menu.Test"));
+        let key = app.seed_writable_row(SID, "A", "A", Value::I64(5));
+        app.rows_mut_for_test()[0].da_access_rights = Some(2);
+        app.record_dispatches_for_test();
+        let mut rt = start(app);
+        rt.click(&key.to_string());
+        rt.key(KeyEvent::from(Key::Function(5)));
+        settle(&mut rt);
+        assert_eq!(
+            rt.state.app.status,
+            tr(rt.state.app.lang(), Tr::InspectNoAccess)
+        );
+        secondary(&mut rt, &key.to_string());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("ctx-Read") && e.disabled)
+        );
+        rt.state
+            .app
+            .set_watch_filter(crate::app::WatchFilter::Issues);
+        rt.state.sync();
+        assert!(rt.state.context.is_none());
+        assert!(rt.state.app.selected_rows.is_empty());
         assert!(rt.state.app.dispatched_for_test().is_empty());
     }
 

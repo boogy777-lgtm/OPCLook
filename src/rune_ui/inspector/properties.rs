@@ -22,9 +22,11 @@ const FIELDS: [(u32, Tr); 13] = [
 ];
 
 fn live(s: &State, key: ItemKey) -> bool {
-    focused(s).is_some_and(|item| item.key == key && !item.pending)
-        && s.active()
-            .is_some_and(|v| v.protocol() == Protocol::OpcDa && v.state == SessionState::Connected)
+    focused(s).is_some_and(|item| {
+        item.key == key && item.da_access_rights.is_some() && item.registration_guard().is_none()
+    }) && s
+        .active()
+        .is_some_and(|v| v.protocol() == Protocol::OpcDa && v.state == SessionState::Connected)
 }
 
 // Opening via the context action or pressing Load is explicit. Switching tabs

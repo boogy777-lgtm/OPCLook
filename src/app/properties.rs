@@ -61,7 +61,9 @@ impl App {
             .row_position(key)
             .and_then(|i| self.rows.get(i))
             .filter(|r| {
-                r.session == session && !r.pending && r.da_access_rights.is_some() && !r.da_unknown
+                r.session == session
+                    && r.da_access_rights.is_some()
+                    && r.registration_guard().is_none()
             })
         else {
             self.journal.warn_l(Tr::InvalidItemHandle, &[]);
@@ -159,6 +161,10 @@ mod tests {
                 .count()
         };
         assert!(a.da_properties(key).is_none());
+        a.rows[0].removing = true;
+        a.request_da_properties(key);
+        assert_eq!(count(&a), 0);
+        a.rows[0].removing = false;
         a.request_da_properties(key);
         a.request_da_properties(key);
         assert_eq!(count(&a), 1);
