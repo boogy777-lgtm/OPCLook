@@ -23,6 +23,11 @@ pub enum WatchFilter {
 
 impl WatchFilter {
     pub(super) fn matches(self, row: &Row, protocol: Protocol) -> bool {
+        // An unknown registration outcome is a local problem even if the
+        // last native signal quality was Good. Preserve native quality filters.
+        if row.da_unknown && matches!(self, Self::Issues | Self::LocalError) {
+            return true;
+        }
         let class = match &row.quality {
             RowQuality::Error(_) => Self::LocalError,
             _ if row.pending => Self::Waiting,

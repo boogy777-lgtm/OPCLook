@@ -520,7 +520,10 @@ impl App {
             };
             row.pause_pending = false;
             match outcomes.remove(&key) {
-                Some(Ok(())) => row.paused = !active,
+                Some(Ok(())) => {
+                    row.paused = !active;
+                    row.da_awaiting_sample = true;
+                }
                 error => {
                     let reason = error.and_then(Result::err).unwrap_or_else(|| {
                         BackendMsg::DaOutcomeUnknown {

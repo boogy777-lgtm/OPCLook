@@ -366,6 +366,9 @@ pub struct Row {
     pub da_access_rights: Option<u32>,
     pub paused: bool,
     pub pause_pending: bool,
+    /// Retain the last value in Watch, but do not advertise a sample from
+    /// before the last confirmed activation change as current over IPC.
+    pub(super) da_awaiting_sample: bool,
     pub removing: bool,
     pub da_unknown: bool,
     pub write_type: Option<VarType>,

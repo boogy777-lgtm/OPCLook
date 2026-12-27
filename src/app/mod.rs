@@ -1172,6 +1172,7 @@ impl App {
             removing: false,
             paused: false,
             pause_pending: false,
+            da_awaiting_sample: false,
             write_type: None,
             writable: false,
             ua_access_known: true,

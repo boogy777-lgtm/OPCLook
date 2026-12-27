@@ -209,3 +209,125 @@ fn hostile_strings_and_complex_values_respect_the_response_budget() {
     assert_eq!(out["truncated"], true);
     assert!(serde_json::to_vec(&out).unwrap().len() < MAX_RESPONSE);
 }
+
+#[test]
+fn ipc_never_reuses_a_pre_pause_sample_and_accepts_explicit_refresh_while_paused() {
+    use crate::app::PendingCtx;
+    use crate::bff::model::{DataValue, Event, Origin, ValueOrigin, ValueTimes};
+    let mut app = desktop();
+    let key = app.seed_row(SID, "A", "A", Value::I64(5));
+    app.rows_mut_for_test()[0].da_access_rights = Some(1);
+    app.rows_mut_for_test()[0].times.origin = ValueOrigin::Read;
+    app.tick_for_test();
+    app.select_only(0);
+    let set_active = |app: &mut App, active: bool| {
+        app.set_selected_da_active(active);
+        let id = app
+            .dispatched_for_test()
+            .last()
+            .unwrap()
+            .request_id
+            .unwrap();
+        app.on_event(Event {
+            owner: SID.into(),
+            origin: Origin::Reply(id),
+            kind: EventKind::DaActive {
+                active,
+                results: vec![(key, Ok(()))],
+            },
+        });
+    };
+    let assert_retained = |app: &App| {
+        let out = inspect(app, SID, None, true, 1).unwrap();
+        assert_eq!(out["waiting"], 1);
+        assert_eq!(out["good"], 0);
+        assert_eq!(out["rows"][0][8], true);
+        assert!(out["rows"][0][4].is_null());
+    };
+    set_active(&mut app, false);
+    assert_retained(&app);
+    let values = |n, origin| EventKind::Values {
+        values: vec![(
+            key,
+            DataValue {
+                value: Value::I64(n),
+                quality: Quality::from_da(0xc0),
+                timestamp: None,
+                times: ValueTimes::da(None, chrono::Utc::now(), origin),
+                reason: None,
+            },
+        )],
+    };
+    app.on_synced_event_for_test_at(SID, values(6, ValueOrigin::Subscription));
+    assert_retained(&app);
+    assert!(matches!(app.rows()[0].value, Value::I64(5)));
+    app.refresh_selected_values();
+    let due = app
+        .engine
+        .due(Instant::now(), Duration::from_secs(60), None);
+    let [opclook_engine::Due::Read { keys, permit, .. }] = due.as_slice() else {
+        panic!("expected a manual read")
+    };
+    let request = app
+        .engine
+        .send_due_read(
+            SID,
+            Protocol::OpcDa,
+            keys.clone(),
+            *permit,
+            PendingCtx::None,
+        )
+        .unwrap();
+    app.on_event(Event {
+        owner: SID.into(),
+        origin: Origin::Reply(request),
+        kind: values(7, ValueOrigin::Read),
+    });
+    assert!(app.rows()[0].paused);
+    let refreshed = inspect(&app, SID, None, false, 1).unwrap();
+    assert_eq!(refreshed["rows"][0][4], "7");
+    assert_eq!(refreshed["rows"][0][8], false);
+    set_active(&mut app, true);
+    assert_retained(&app);
+    app.on_synced_event_for_test_at(SID, values(8, ValueOrigin::Subscription));
+    assert_eq!(
+        inspect(&app, SID, None, false, 1).unwrap()["rows"][0][4],
+        "8"
+    );
+}
+
+#[test]
+fn ipc_and_watch_surface_unknown_da_outcomes_without_losing_native_quality() {
+    use crate::app::WatchFilter;
+    use crate::bff::model::{Event, Origin};
+    let mut app = desktop();
+    let key = app.seed_row(SID, "A", "A", Value::I64(5));
+    app.rows_mut_for_test()[0].da_access_rights = Some(1);
+    app.tick_for_test();
+    app.select_only(0);
+    app.set_selected_da_active(false);
+    let id = app
+        .dispatched_for_test()
+        .last()
+        .unwrap()
+        .request_id
+        .unwrap();
+    app.set_watch_filter(WatchFilter::Issues);
+    assert_eq!(app.visible_row_count(), 0);
+    app.on_event(Event {
+        owner: SID.into(),
+        origin: Origin::Reply(id),
+        kind: EventKind::DaActive {
+            active: false,
+            results: vec![],
+        },
+    });
+    let out = inspect(&app, SID, None, true, 1).unwrap();
+    assert_eq!(out["bad"], 1);
+    assert_eq!(out["rows"][0][8], true);
+    assert!(out["rows"][0][4].is_null());
+    assert_eq!(app.row_key(0), Some(key));
+    assert_eq!(app.rows()[0].quality.kind(), QualityKind::Good);
+    app.set_watch_filter(WatchFilter::LocalError);
+    assert_eq!(app.row_key(0), Some(key));
+}

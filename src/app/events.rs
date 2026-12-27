@@ -418,6 +418,8 @@ impl App {
         if matches!(
             &kind,
             EventKind::AddItems { .. }
+                | EventKind::DaActive { .. }
+                | EventKind::DaRemoved { .. }
                 | EventKind::UaRecovery { .. }
                 | EventKind::Error { .. }
                 | EventKind::Connected { .. }
@@ -1030,6 +1032,7 @@ impl App {
                         row.timestamp = value.timestamp;
                         row.times = value.times;
                         row.pending = false;
+                        row.da_awaiting_sample = false;
                         changed |= check && before != filter.matches(row, protocol);
                     }
                 }
