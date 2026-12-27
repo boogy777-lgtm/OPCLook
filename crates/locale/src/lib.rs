@@ -3439,6 +3439,91 @@ pub fn send_error_text(lang: Lang, error: opclook_contract::model::SendError) ->
     )
 }
 
+// Match the native signed status before interpolation. Never infer a
+// diagnosis from vendor text, which may contain a different code.
+fn da_hint(lang: Lang, code: i32) -> String {
+    match code as u32 {
+        0xC0040001 => l!(
+            lang,
+            "OPC_E_INVALIDHANDLE. Переподключите сеанс для новой регистрации тега.",
+            "OPC_E_INVALIDHANDLE. Reconnect the session to register the item again.",
+            "OPC_E_INVALIDHANDLE。请重新连接会话以重新注册标签。"
+        ),
+        0xC0040004 | 0x80020005 => l!(
+            lang,
+            "Тип не совпадает. Сверьте тип значения с каноническим VT тега.",
+            "Type mismatch. Check the value against the item's canonical VT.",
+            "类型不匹配。请核对标签的标准 VT 类型。"
+        ),
+        0xC0040006 => l!(
+            lang,
+            "OPC_E_BADRIGHTS. Сверьте операцию с правами тега на сервере.",
+            "OPC_E_BADRIGHTS. Check the item's server access rights for this operation.",
+            "OPC_E_BADRIGHTS。请核对此操作所需的服务器标签权限。"
+        ),
+        0xC0040007 => l!(
+            lang,
+            "OPC_E_UNKNOWNITEMID. Обновите ветвь и сверьте полный ItemID.",
+            "OPC_E_UNKNOWNITEMID. Refresh the branch and check the full ItemID.",
+            "OPC_E_UNKNOWNITEMID。请刷新分支并核对完整的 ItemID。"
+        ),
+        0xC0040008 => l!(
+            lang,
+            "OPC_E_INVALIDITEMID. Скопируйте точный ItemID из дерева сервера.",
+            "OPC_E_INVALIDITEMID. Copy the exact ItemID from the server tree.",
+            "OPC_E_INVALIDITEMID。请从服务器树中复制准确的 ItemID。"
+        ),
+        0xC004000B => l!(
+            lang,
+            "OPC_E_RANGE. Сверьте значение с допустимым диапазоном на сервере.",
+            "OPC_E_RANGE. Compare the value with the server's allowed range.",
+            "OPC_E_RANGE。请检查数值是否在服务器允许的范围内。"
+        ),
+        0xC0040203 => l!(
+            lang,
+            "OPC_E_INVALID_PID. Проверьте, поддерживает ли тег это свойство.",
+            "OPC_E_INVALID_PID. Check whether this item supports the property.",
+            "OPC_E_INVALID_PID。请检查此标签是否支持该属性。"
+        ),
+        0x80040154 => l!(
+            lang,
+            "Класс не зарегистрирован. Проверьте регистрацию COM-сервера на целевом компьютере.",
+            "Class not registered. Check COM server registration on the target computer.",
+            "类未注册。请检查目标计算机上的 COM 服务器注册。"
+        ),
+        0x80070005 => l!(
+            lang,
+            "Доступ запрещён. Проверьте права учётной записи в OPC и DCOM.",
+            "Access denied. Check the account's OPC and DCOM permissions.",
+            "访问被拒绝。请检查账户的 OPC 和 DCOM 权限。"
+        ),
+        0x800706BA => l!(
+            lang,
+            "Сервер RPC недоступен. Проверьте доступность службы RPC на узле сервера.",
+            "RPC server unavailable. Check RPC service availability on the server host.",
+            "RPC 服务器不可用。请检查服务器主机上的 RPC 服务。"
+        ),
+        0x80004002 | 0x80004001 => l!(
+            lang,
+            "Нет поддержки операции. Сверьте интерфейсы установленной версии OPC-сервера.",
+            "Operation unsupported. Check the interfaces exposed by this OPC server version.",
+            "不支持此操作。请核对此版本的 OPC 服务器提供的接口。"
+        ),
+        0x80070057 => l!(
+            lang,
+            "Недопустимый аргумент. Сверьте ItemID и параметры запроса.",
+            "Invalid argument. Check the ItemID and request parameters.",
+            "参数无效。请核对 ItemID 和请求参数。"
+        ),
+        _ => l!(
+            lang,
+            "Сверьте код с журналом OPC-сервера.",
+            "Check this code against the OPC server log.",
+            "请在 OPC 服务器日志中核对此代码。"
+        ),
+    }
+}
+
 /// Render every backend message in the interface language.
 pub fn write_outcome_text(lang: Lang, outcome: &opclook_contract::model::WriteOutcome) -> String {
     use opclook_contract::model::{NativeWriteStatus, WriteDisposition};
@@ -3458,6 +3543,12 @@ pub fn write_outcome_text(lang: Lang, outcome: &opclook_contract::model::WriteOu
             NativeWriteStatus::DaService(code) => ("DA service", code as u32),
         };
         result.push_str(&format!(" ({protocol} 0x{code:08X})"));
+        if let NativeWriteStatus::Da(code) | NativeWriteStatus::DaService(code) = raw
+            && code < 0
+        {
+            result.push(' ');
+            result.push_str(&da_hint(lang, code));
+        }
     }
     if let Some(reason) = &outcome.reason {
         result.push_str(": ");
@@ -3589,6 +3680,26 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             "the server returned no value",
             "服务器未返回值"
         ),
+        M::DaHresult {
+            code,
+            detail,
+            server,
+        } => {
+            let mut text = format!("HRESULT 0x{code:08X}. {}", da_hint(lang, *code));
+            if !detail.is_empty() {
+                text.push(' ');
+                text.push_str(detail);
+            }
+            if let Some(server) = server {
+                text.push_str(&l!(
+                    lang,
+                    " Сервер — {server}",
+                    " Server — {server}",
+                    " 服务器 — {server}"
+                ));
+            }
+            text
+        }
         M::DaOutcomeUnknown { cause } => {
             let action = l!(
                 lang,
@@ -3703,18 +3814,24 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             "the server ProgID is not specified",
             "未指定服务器 ProgID"
         ),
-        M::DaNoOpcServer { detail } => l!(
-            lang,
-            "сервер не поддерживает IOPCServer: {detail}",
-            "the server does not support IOPCServer: {detail}",
-            "服务器不支持 IOPCServer：{detail}"
-        ),
-        M::DaGroupCreateFailed { detail } => l!(
-            lang,
-            "ошибка создания группы на сервере: {detail}",
-            "could not create a group on the server: {detail}",
-            "在服务器上创建组失败：{detail}"
-        ),
+        M::DaNoOpcServer { code, detail } => {
+            let hint = da_hint(lang, *code);
+            l!(
+                lang,
+                "не удалось подключиться к IOPCServer: {detail}. {hint}",
+                "could not connect to IOPCServer: {detail}. {hint}",
+                "无法连接到 IOPCServer：{detail}. {hint}"
+            )
+        }
+        M::DaGroupCreateFailed { code, detail } => {
+            let hint = da_hint(lang, *code);
+            l!(
+                lang,
+                "ошибка создания группы на сервере: {detail}. {hint}",
+                "could not create a group on the server: {detail}. {hint}",
+                "在服务器上创建组失败：{detail}. {hint}"
+            )
+        }
         M::DaGroupEmpty => l!(
             lang,
             "сервер вернул пустую группу",
@@ -3763,12 +3880,15 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             "could not determine the namespace organization: {detail}",
             "无法确定命名空间组织方式：{detail}"
         ),
-        M::DaLinkLost { detail } => l!(
-            lang,
-            "нет связи с сервером: {detail}",
-            "no connection to the server: {detail}",
-            "与服务器失去联系：{detail}"
-        ),
+        M::DaLinkLost { code, detail } => {
+            let hint = da_hint(lang, *code);
+            l!(
+                lang,
+                "нет связи с сервером: {detail}. {hint}",
+                "no connection to the server: {detail}. {hint}",
+                "与服务器失去联系：{detail}. {hint}"
+            )
+        }
         M::DaNoState => l!(
             lang,
             "сервер не вернул состояние",
@@ -3805,12 +3925,19 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
                 "服务器{suffix} 返回了空接口"
             )
         }
-        M::DaProgIdLookupFailed { prog_id, detail } => l!(
-            lang,
-            "не удалось получить идентификатор сервера \"{prog_id}\": {detail}",
-            "could not get the identifier of the server \"{prog_id}\": {detail}",
-            "无法获取服务器“{prog_id}”的标识符：{detail}"
-        ),
+        M::DaProgIdLookupFailed {
+            code,
+            prog_id,
+            detail,
+        } => {
+            let hint = da_hint(lang, *code);
+            l!(
+                lang,
+                "не удалось получить идентификатор сервера \"{prog_id}\": {detail}. {hint}",
+                "could not get the identifier of the server \"{prog_id}\": {detail}. {hint}",
+                "无法获取服务器“{prog_id}”的标识符：{detail}. {hint}"
+            )
+        }
         M::DaOpcEnumUnavailable { host, cause } => {
             let detail = backend_text(lang, cause);
             let suffix = server_host_suffix(lang, host);
@@ -3821,13 +3948,14 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
                 "OPCEnum{suffix} 不可用：{detail}"
             )
         }
-        M::DaServerListHostUnavailable { host, detail } => {
+        M::DaServerListHostUnavailable { code, host, detail } => {
+            let hint = da_hint(lang, *code);
             let suffix = server_host_suffix(lang, host);
             l!(
                 lang,
-                "Список серверов OPC DA{suffix} недоступен: {detail}",
-                "The OPC DA server list{suffix} is unavailable: {detail}",
-                "OPC DA 服务器列表{suffix} 不可用：{detail}"
+                "Список серверов OPC DA{suffix} недоступен: {detail}. {hint}",
+                "The OPC DA server list{suffix} is unavailable: {detail}. {hint}",
+                "OPC DA 服务器列表{suffix} 不可用：{detail}. {hint}"
             )
         }
         M::DaServerListClassNotRegistered { host, hresult } => {
@@ -3936,6 +4064,14 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             if let Some(cause) = cause {
                 detail.push_str(": ");
                 detail.push_str(&backend_text(lang, cause));
+            }
+            if let Some(code) = [*item, *service, *adapter]
+                .into_iter()
+                .flatten()
+                .find(|code| *code < 0)
+            {
+                detail.push(' ');
+                detail.push_str(&da_hint(lang, code));
             }
             detail
         }
@@ -4731,6 +4867,14 @@ mod tests {
             (BackendMsg::ServerReturnedNoValue, vec![]),
             (BackendMsg::ItemNoResult, vec![]),
             (
+                BackendMsg::DaHresult {
+                    code: 0xC0040007u32 as i32,
+                    detail: "§detail§".into(),
+                    server: Some("§server§".into()),
+                },
+                vec!["0xC0040007", "§detail§", "§server§"],
+            ),
+            (
                 BackendMsg::DaOutcomeUnknown {
                     cause: Box::new(BackendMsg::raw("lost")),
                 },
@@ -4775,12 +4919,14 @@ mod tests {
             (BackendMsg::DaProgIdMissing, vec![]),
             (
                 BackendMsg::DaNoOpcServer {
+                    code: 0x80070005u32 as i32,
                     detail: "§detail§".to_string(),
                 },
                 vec!["§detail§"],
             ),
             (
                 BackendMsg::DaGroupCreateFailed {
+                    code: 0x80070005u32 as i32,
                     detail: "§detail§".to_string(),
                 },
                 vec!["§detail§"],
@@ -4821,6 +4967,7 @@ mod tests {
             ),
             (
                 BackendMsg::DaLinkLost {
+                    code: 0x80070005u32 as i32,
                     detail: "§detail§".to_string(),
                 },
                 vec!["§detail§"],
@@ -4847,6 +4994,7 @@ mod tests {
             ),
             (
                 BackendMsg::DaProgIdLookupFailed {
+                    code: 0x80070005u32 as i32,
                     prog_id: "§prog_id§".to_string(),
                     detail: "§detail§".to_string(),
                 },
@@ -4861,6 +5009,7 @@ mod tests {
             ),
             (
                 BackendMsg::DaServerListHostUnavailable {
+                    code: 0x80070005u32 as i32,
                     host: "§host§".to_string(),
                     detail: "§detail§".to_string(),
                 },
@@ -5456,6 +5605,7 @@ mod tests {
             for host in ["", "  "] {
                 for message in [
                     BackendMsg::DaServerListHostUnavailable {
+                        code: 0x80070005u32 as i32,
                         host: host.into(),
                         detail: "detail".into(),
                     },
@@ -5509,6 +5659,43 @@ mod tests {
             );
             assert_ne!(ru, en);
             assert_ne!(zh, en);
+        }
+    }
+
+    #[test]
+    fn native_hresult_wins_over_vendor_text_and_advice_is_da_only() {
+        use opclook_contract::model::WriteOutcome;
+        let code = 0xC0040006u32 as i32;
+        for lang in Lang::ALL {
+            let text = backend_text(
+                lang,
+                &BackendMsg::DaHresult {
+                    code,
+                    detail: String::new(),
+                    server: Some("0xC0040007".into()),
+                },
+            );
+            assert!(text.contains("0xC0040006"));
+            assert!(text.contains("0xC0040007"));
+            assert!(text.contains("OPC_E_BADRIGHTS"));
+            assert!(!text.contains("OPC_E_UNKNOWNITEMID"));
+            assert!(
+                write_outcome_text(lang, &WriteOutcome::from_da(code, ""))
+                    .contains("OPC_E_BADRIGHTS")
+            );
+            assert!(
+                !write_outcome_text(lang, &WriteOutcome::from_ua(code as u32, ""))
+                    .contains("OPC_E_BADRIGHTS")
+            );
+            let fallback = backend_text(
+                lang,
+                &BackendMsg::DaHresult {
+                    code: 0x8123ABCDu32 as i32,
+                    detail: String::new(),
+                    server: None,
+                },
+            );
+            assert!(fallback.contains("0x8123ABCD") && fallback.contains("OPC"));
         }
     }
 

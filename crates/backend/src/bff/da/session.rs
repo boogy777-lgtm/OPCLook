@@ -1,5 +1,5 @@
 //! One Windows DA session. No raw COM or VARIANT manipulation in the data path.
-use super::{NativeHost, browse, diagnostic, reply};
+use super::{NativeHost, browse, diagnostic, reply, sdk_failure};
 use crate::bff::da_read::{self, Target};
 use crate::bff::{da_convert, da_status, da_subscription::Subscription, model::*, vt::vt_name};
 use opc_classic_utils::ComApartment;
@@ -16,6 +16,14 @@ use std::sync::mpsc::Sender;
 const ITEM_BATCH: usize = 256;
 type AddResults = Vec<(ItemKey, Result<ItemInfo, BackendMsg>)>;
 
+fn item_error(error: ItemError) -> BackendMsg {
+    BackendMsg::DaHresult {
+        code: error.code.raw(),
+        detail: String::new(),
+        server: None,
+    }
+}
+
 fn unknown(cause: BackendMsg) -> BackendMsg {
     BackendMsg::DaOutcomeUnknown {
         cause: Box::new(cause),
@@ -28,7 +36,7 @@ fn checked_reply<T>(
     expected: usize,
     reply: opc_classic_types::Result<Vec<Result<T, ItemError>>>,
 ) -> Result<Vec<Result<T, ItemError>>, BackendMsg> {
-    let reply = reply.map_err(|e| unknown(diagnostic(e)))?;
+    let reply = reply.map_err(|e| unknown(sdk_failure(e)))?;
     if reply.len() != expected {
         return Err(unknown(BackendMsg::ItemNoResult));
     }
@@ -110,10 +118,12 @@ impl<'a> Session<'a> {
         let group = client
             .add_group(options)
             .map_err(|e| BackendMsg::DaGroupCreateFailed {
+                code: e.code().raw(),
                 detail: e.to_string(),
             })?;
-        let state = group.state().map_err(diagnostic)?;
+        let state = group.state().map_err(sdk_failure)?;
         let status = client.status().map_err(|e| BackendMsg::DaLinkLost {
+            code: e.code().raw(),
             detail: e.to_string(),
         })?;
         let snapshot = snapshot(
@@ -190,7 +200,7 @@ impl<'a> Session<'a> {
 
     pub(super) fn close(self) -> Result<(), BackendMsg> {
         drop(self.subscription);
-        self.group.close(false).map_err(diagnostic)
+        self.group.close(false).map_err(sdk_failure)
     }
 
     pub(super) fn run(&mut self, command: &Command, events: &Sender<Event>) {
@@ -205,6 +215,7 @@ impl<'a> Session<'a> {
                 .client
                 .status()
                 .map_err(|e| BackendMsg::DaLinkLost {
+                    code: e.code().raw(),
                     detail: e.to_string(),
                 })
                 .and_then(|status| {
@@ -318,7 +329,7 @@ impl<'a> Session<'a> {
                     Err(e) => Err(e.clone()),
                     Ok(rows) => match rows.get(index) {
                         None => Err(unknown(BackendMsg::ItemNoResult)),
-                        Some(Err(e)) => Err(diagnostic(e)),
+                        Some(Err(e)) => Err(item_error(*e)),
                         Some(Ok(added)) if repeated.contains(&added.server_handle) => {
                             Err(unknown(BackendMsg::InvalidItemHandle))
                         }
@@ -369,12 +380,12 @@ impl<'a> Session<'a> {
             let removed = self
                 .group
                 .remove_items(&[registration.target.server])
-                .map_err(diagnostic)
+                .map_err(sdk_failure)
                 .and_then(|mut items| {
                     items
                         .pop()
                         .ok_or(BackendMsg::ItemNoResult)?
-                        .map_err(diagnostic)
+                        .map_err(item_error)
                 });
             match removed {
                 Ok(()) => {
@@ -409,7 +420,7 @@ impl<'a> Session<'a> {
                     quality: None,
                     filetime: None,
                     vartype: None,
-                    cause: Some(Box::new(diagnostic(e))),
+                    cause: Some(Box::new(sdk_failure(e))),
                 }
             })?;
             Ok(readings
@@ -459,10 +470,10 @@ impl<'a> Session<'a> {
         };
         Ok(match self.group.write(&[entry]) {
             // A failed call does not prove that the server rejected the write.
-            Err(e) => WriteOutcome::unknown_because(diagnostic(e)),
+            Err(e) => WriteOutcome::unknown_because(sdk_failure(e)),
             Ok(mut results) => match results.pop() {
                 None => WriteOutcome::unknown_because(BackendMsg::NoWriteResult),
-                Some(Err(e)) => WriteOutcome::from_da(e.code.raw(), e.to_string()),
+                Some(Err(e)) => WriteOutcome::from_da(e.code.raw(), String::new()),
                 // The safe API folds all successful HRESULTs into (). Do not
                 // fabricate S_OK or claim a verified physical change.
                 Some(Ok(())) => WriteOutcome {

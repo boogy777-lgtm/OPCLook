@@ -227,7 +227,10 @@ fn packet_failures_keep_positions_retire_aliases_and_never_retry() {
     for (i, ((key, result), expected)) in results.iter().zip(&input).enumerate() {
         assert_eq!(*key, expected.key);
         match i {
-            1 | 2 => assert!(matches!(result, Err(BackendMsg::Raw(_)))),
+            1 => assert!(
+                matches!(result, Err(BackendMsg::DaHresult {code, ..}) if *code == ErrorCode::INVALID_ARGUMENT.raw())
+            ),
+            2 => assert!(matches!(result, Err(BackendMsg::Raw(_)))),
             3 | 7 | 256..=511 => {
                 assert!(matches!(result, Err(BackendMsg::DaOutcomeUnknown { .. })))
             }
