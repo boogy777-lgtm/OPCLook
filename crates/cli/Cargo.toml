@@ -1,18 +1,16 @@
 [package]
 name = "opclook-cli"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
+description = "Read-only local client and MCP stdio bridge for a running OPCLook GUI"
 
 [dependencies]
-opclook-engine = { path = "../engine" }
-opclook-contract = { path = "../contract" }
-opclook-locale = { path = "../locale" }
-serde_json = "1"
-tokio = { version = "1", features = ["rt", "signal"] }
+opclook-control = { path = "../control" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
 
 [dev-dependencies]
-opclook-engine = { path = "../engine", features = ["test-support"] }
-async-opcua = { version = "0.19", features = ["server"] }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+stats_alloc = "0.1.10"
+opclook-control = { path = "../control", features = ["server"] }

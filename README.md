@@ -52,12 +52,16 @@ OPCLook помогает проверить, что видит клиент на
 
 </details>
 
+## Управление из терминала и OpenCode
+
+Откройте GUI из этой же сборки, выполните `opclook-cli sessions` и передайте полученный номер в `opclook-cli inspect 1 --issues`. Команды и результаты видны в журнале. Без запущенного GUI консоль возвращает `gui_not_running` и код 3. Для OpenCode используйте `opclook-cli mcp`. [Команды, миграция и пример Code Mode](docs/cli.md).
+
 ## Совместимость
 
-Графический клиент построен на [Rune](https://github.com/anomalyco/rune). OPC UA обслуживает [async-opcua](https://github.com/freeopcua/async-opcua), OPC DA — [Ronbb/rust_opc](https://github.com/Ronbb/rust_opc). CLI использует тот же движок сессий без графической оболочки.
+Графический клиент построен на [Rune](https://github.com/anomalyco/rune). OPC UA обслуживает [async-opcua](https://github.com/freeopcua/async-opcua), OPC DA — [Ronbb/rust_opc](https://github.com/Ronbb/rust_opc). В этой ветке CLI и MCP работают через открытое окно OPCLook. Движок, подключения и подписки остаются в GUI.
 
 - OPC DA требует доступного сервера COM/DCOM. Клиент поддерживает скалярные типы и строки. SAFEARRAY и BYREF не поддерживаются.
-- Для старых конфигураций предусмотрена отдельная [сборка CLI под x86](docs/build.md). Возможность обмена зависит от регистрации сервера и прокси.
+- Для старых конфигураций предусмотрена отдельная [сборка CLI под x86](docs/build.md). Для неё тоже нужен запущенный графический клиент x64.
 - Вкладка скрипта позволяет редактировать и сохранять текст. Исполнение скриптов не реализовано.
 
 [Профили чтения](docs/connection-acquisition.md) · [Сеть и маршруты](docs/network-binding.md) · [Сборка и тесты](docs/build.md) · [Проверенные сценарии и ограничения](docs/status.md) · [Изменения версии](docs/releases/0.3.2.md)

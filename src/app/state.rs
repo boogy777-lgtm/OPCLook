@@ -46,6 +46,24 @@ pub struct CsvImportJob {
     pub remaining: Vec<CsvImportRow>,
 }
 
+/// Stable row keys for one tracked addition, including pre-existing rows.
+/// A folder can expose the same node along many paths.
+#[derive(Clone, Debug, Default)]
+pub(super) struct WatchedItems {
+    pub keys: HashSet<ItemKey>,
+    pub added: usize,
+    pub errors: usize,
+    pub capped: bool,
+}
+
+pub(super) type FolderReceipt = std::rc::Rc<std::cell::OnceCell<WatchedItems>>;
+
+#[derive(Clone, Debug)]
+pub(super) struct FolderTracking {
+    pub receipt: FolderReceipt,
+    pub result: WatchedItems,
+}
+
 /// One non-blocking folder walk per session. A second selection extends the
 /// walk without discarding outstanding requests for earlier selections.
 #[derive(Clone, Debug)]
@@ -63,6 +81,8 @@ pub struct AddChildrenJob {
     pub added: usize,
     pub cap: usize,
     pub capped: bool,
+    /// Only external requests need a result after the GUI retires this job.
+    pub(super) tracking: Option<Box<FolderTracking>>,
 }
 
 pub struct TreeItem {

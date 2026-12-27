@@ -579,3 +579,62 @@ fn add_children_live_ua_reads_unopened_folder_and_variable_components() {
     assert!(!app.tree_item(session, id).unwrap().expanded);
     let _ = app.shutdown();
 }
+
+#[test]
+fn automation_connect_folder_and_inspect_share_live_gui_watch() {
+    use super::automation::invoke_for_test;
+    use opclook_control::Operation;
+
+    let lab = Lab::new(0, "initial").run();
+    lab.reorganize(); // A now lives below Plant/Area, B and C directly below Plant.
+    let mut app = App::new_test();
+    let connect = || Operation::Connect {
+        url: lab.url.clone(),
+        adapter: None,
+        ip: None,
+        folder: Some(NodeId::new(lab.ns, "Plant").to_string()),
+    };
+    let added = invoke_for_test(&mut app, connect()).unwrap();
+    let sid = app.active_session.unwrap();
+    let epoch = app.engine.connection_id(sid).unwrap();
+    assert_eq!(added["session"], sid.get());
+    assert_eq!(added["added"], 3);
+    assert_eq!(added["total"], 3);
+    assert_eq!(added["browse_errors"], 0);
+    // The operation has a short first-sample budget. Wait on the real GUI
+    // model rather than assuming a particular server publishing interval.
+    wait(&mut app, "automation initial values", |app| {
+        app.rows().len() == 3
+            && app.rows().iter().all(|row| {
+                row.session == sid
+                    && !row.pending
+                    && row.value == Value::I64(1)
+                    && row.quality.kind() == QualityKind::Good
+            })
+    });
+    lab.change("A", 73);
+    wait(&mut app, "automation live value", |app| good(app, sid, 73));
+    let node = NodeId::new(lab.ns, "A").to_string();
+    let snapshot = invoke_for_test(
+        &mut app,
+        Operation::Inspect {
+            session: sid.get(),
+            filter: Some(node.clone()),
+            issues: false,
+            limit: 1,
+        },
+    )
+    .unwrap();
+    assert_eq!(snapshot["source"], "watch");
+    assert_eq!(snapshot["total"], 1);
+    assert_eq!(snapshot["good"], 1);
+    assert_eq!(snapshot["rows"][0][1], node);
+    assert_eq!(snapshot["rows"][0][4], "73");
+    let repeated = invoke_for_test(&mut app, connect()).unwrap();
+    assert_eq!(repeated["added"], 0);
+    assert_eq!(repeated["good"], 3);
+    assert_eq!(app.rows().len(), 3);
+    assert_eq!(app.sessions.len(), 1);
+    assert_eq!(app.engine.connection_id(sid), Some(epoch));
+    let _ = app.shutdown();
+}

@@ -34,7 +34,7 @@ required-features = ["diagnostics"]
 
 [workspace]
 default-members = [".", "crates/cli"]
-members = ["nethelper", "crates/backend", "crates/contract", "crates/locale", "crates/engine", "crates/cli"]
+members = ["nethelper", "crates/backend", "crates/contract", "crates/locale", "crates/engine", "crates/cli", "crates/control", "crates/engine-probe"]
 
 [features]
 diagnostics = []
@@ -42,6 +42,7 @@ ui-snapshots = ["rune/tooling"]
 test-support = ["opclook-engine/test-support"]
 
 [dependencies]
+opclook-control = { path = "crates/control", features = ["server"] }
 opclook-engine = { path = "crates/engine" }
 opclook-contract = { path = "crates/contract" }
 opclook-locale = { path = "crates/locale" }

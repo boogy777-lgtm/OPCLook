@@ -1,0 +1,499 @@
+//! One GUI owner. Workers communicate through bounded request/reply channels.
+//! No IPC operation targets the currently selected tab implicitly.
+mod host;
+mod network;
+#[cfg(all(test, feature = "test-support"))]
+mod tests;
+mod watch;
+
+use super::{App, SessionState};
+use crate::bff::model::{EventKind, NodeKind, Protocol, RequestId, SessionId};
+use crate::i18n::Tr;
+use host::Incoming;
+use opclook_control::{DEFAULT_LIMIT, Operation, Source, transport};
+use serde_json::{Value, json};
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::time::Instant;
+use watch::Watch;
+
+type Outcome = Result<Value, &'static str>;
+const MAX_PENDING: usize = 8;
+const PER_TICK: usize = 4;
+
+pub(super) struct Control {
+    // Drop calls and their reply senders before the listener joins its workers.
+    inbox: Receiver<Incoming>,
+    jobs: Vec<Job>,
+    next_id: u64,
+    _listener: Option<transport::Server>,
+}
+
+struct Job {
+    id: u64,
+    deadline: Instant,
+    reply: SyncSender<Outcome>,
+    session: SessionId,
+    epoch: Option<RequestId>,
+    generation: Option<u64>,
+    stage: Stage,
+}
+
+enum Stage {
+    Connect {
+        folder: Option<String>,
+    },
+    Browse {
+        request: RequestId,
+        limit: u16,
+        result: Option<Outcome>,
+    },
+    Watch(Watch),
+}
+
+enum Started {
+    Immediate(Value),
+    Pending(SessionId, Stage),
+}
+
+impl App {
+    /// Only the desktop composition root opens IPC. Test/snapshot App instances
+    /// and the CLI never create a listener as a side effect of construction.
+    pub(crate) fn start_control(&mut self) {
+        if self.control.is_some() {
+            return;
+        }
+        match host::listen() {
+            Ok((inbox, listener)) => {
+                self.control = Some(Box::new(Control::new(inbox, Some(listener))));
+                self.journal.info_l(Tr::ControlReady, &[]);
+            }
+            Err(error) => self
+                .journal
+                .error_l(Tr::ControlUnavailable, &[&error.code()]),
+        }
+    }
+
+    pub(super) fn poll_control(&mut self) -> bool {
+        let Some(mut control) = self.control.take() else {
+            return false;
+        };
+        let changed = control.poll(self);
+        self.control = Some(control);
+        changed
+    }
+}
+
+impl Control {
+    fn new(inbox: Receiver<Incoming>, listener: Option<transport::Server>) -> Self {
+        Self {
+            inbox,
+            jobs: Vec::new(),
+            next_id: 1,
+            _listener: listener,
+        }
+    }
+
+    fn poll(&mut self, app: &mut App) -> bool {
+        let mut changed = false;
+        let mut i = 0;
+        while let Some(job) = self.jobs.get_mut(i) {
+            if let Some(result) = job.poll(app) {
+                let completed = self.jobs.swap_remove(i);
+                finish(app, completed.id, completed.reply, result);
+                changed = true;
+            } else {
+                i += 1;
+            }
+        }
+        for _ in 0..PER_TICK {
+            let Ok(incoming) = self.inbox.try_recv() else {
+                break;
+            };
+            self.accept(app, incoming);
+            changed = true;
+        }
+        changed
+    }
+
+    fn accept(&mut self, app: &mut App, incoming: Incoming) {
+        let Incoming {
+            request,
+            inventory,
+            deadline,
+            reply,
+        } = incoming;
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        let source = match request.source {
+            Source::Cli => "CLI",
+            Source::Mcp => "MCP",
+        };
+        let client = request.client.as_deref().unwrap_or("-");
+        app.journal.info_l(
+            Tr::ControlRequest,
+            &[&id, &source, &client, &description(&request.op)],
+        );
+        let result = if Instant::now() >= deadline {
+            Err("timeout")
+        } else {
+            self.begin(app, request.op, inventory)
+        };
+        match result {
+            Err(error) => finish(app, id, reply, Err(error)),
+            Ok(Started::Immediate(data)) => finish(app, id, reply, Ok(data)),
+            Ok(Started::Pending(session, stage)) => {
+                self.jobs.push(Job {
+                    id,
+                    session,
+                    epoch: app.engine.connection_id(session),
+                    generation: app.session(session).and_then(|v| v.context_generation),
+                    stage,
+                    deadline,
+                    reply,
+                });
+            }
+        }
+    }
+
+    fn begin(
+        &self,
+        app: &mut App,
+        op: Operation,
+        inventory: Result<Vec<crate::net::AdapterInfo>, &'static str>,
+    ) -> Result<Started, &'static str> {
+        match op {
+            Operation::Ping => Ok(Started::Immediate(json!({"v":opclook_control::VERSION}))),
+            Operation::Sessions => Ok(Started::Immediate(sessions(app))),
+            Operation::Network { adapter, ip } => {
+                network::refresh(app, inventory, adapter, ip).map(Started::Immediate)
+            }
+            Operation::Inspect {
+                session,
+                filter,
+                issues,
+                limit,
+            } => {
+                let sid = existing(app, session)?;
+                watch::inspect(app, sid, filter.as_deref(), issues, limit).map(Started::Immediate)
+            }
+            _ if self.jobs.len() >= MAX_PENDING => Err("busy"),
+            Operation::Connect {
+                url,
+                adapter,
+                ip,
+                folder,
+            } => {
+                let sid = network::connect(app, inventory, url, adapter, ip)?;
+                if folder.is_some() {
+                    self.ensure_available(sid)?;
+                }
+                Ok(Started::Pending(sid, Stage::Connect { folder }))
+            }
+            Operation::Browse {
+                session,
+                node,
+                limit,
+            } => {
+                let sid = live(app, session)?;
+                self.ensure_available(sid)?;
+                let request = app
+                    .browse(sid, node.unwrap_or_default())
+                    .ok_or("browse_unavailable")?;
+                Ok(Started::Pending(
+                    sid,
+                    Stage::Browse {
+                        request,
+                        limit,
+                        result: None,
+                    },
+                ))
+            }
+            Operation::Watch {
+                session,
+                nodes,
+                folder,
+                limit,
+            } => {
+                let sid = live(app, session)?;
+                self.ensure_available(sid)?;
+                let watch = Watch::start(app, sid, nodes, folder, limit)?;
+                Ok(Started::Pending(sid, Stage::Watch(watch)))
+            }
+        }
+    }
+
+    fn ensure_available(&self, session: SessionId) -> Result<(), &'static str> {
+        if self
+            .jobs
+            .iter()
+            .any(|j| j.session == session && !matches!(j.stage, Stage::Connect { folder: None }))
+        {
+            return Err("session_busy");
+        }
+        Ok(())
+    }
+
+    /// The Engine has already accepted this exact reply. Capture a bounded
+    /// projection before Rune consumes the full node list for its tree.
+    pub(super) fn observe(&mut self, session: SessionId, request: RequestId, kind: &EventKind) {
+        for job in &mut self.jobs {
+            if job.session != session {
+                continue;
+            }
+            if let Stage::Browse {
+                request: expected,
+                limit,
+                result,
+            } = &mut job.stage
+                && *expected == request
+            {
+                *result = Some(match kind {
+                    EventKind::Browse { children, .. } => {
+                        let mut budget = opclook_control::MAX_RESPONSE.saturating_sub(1024);
+                        let mut rows = Vec::with_capacity(children.len().min(usize::from(*limit)));
+                        for n in children.iter().take(usize::from(*limit)) {
+                            let name = short(&n.name, 256);
+                            let node = (n.node_id.len() <= 2048).then_some(n.node_id.as_str());
+                            let cost = 32
+                                + watch::json_text_budget(name)
+                                + node.map_or(0, watch::json_text_budget);
+                            if cost > budget {
+                                break;
+                            }
+                            budget -= cost;
+                            let kind = match n.kind {
+                                NodeKind::Branch => "branch",
+                                NodeKind::Item => "item",
+                            };
+                            rows.push(json!([node, name, kind, n.has_children]));
+                        }
+                        let mut data = json!({
+                            "session": session.get(), "total":children.len(),
+                            "truncated":rows.len()<children.len(),
+                            "columns":["node","name","kind","has_children"]
+                        });
+                        if let Some(fields) = data.as_object_mut() {
+                            fields.insert("rows".into(), Value::Array(rows));
+                        }
+                        Ok(data)
+                    }
+                    _ => Err("browse_failed"),
+                });
+                break;
+            }
+        }
+    }
+}
+
+impl Job {
+    fn poll(&mut self, app: &mut App) -> Option<Outcome> {
+        let view = app.session(self.session);
+        let state = view.map(|view| view.state);
+        let error = if Instant::now() >= self.deadline {
+            Some("timeout")
+        } else if state.is_none() {
+            Some("session_missing")
+        } else if state == Some(SessionState::Disconnected) {
+            Some("session_disconnected")
+        } else if view.is_some_and(|v| !v.visible) {
+            Some("session_hidden")
+        } else if app.engine.connection_id(self.session) != self.epoch
+            || self.generation.is_none()
+            || view.and_then(|v| v.context_generation) != self.generation
+        {
+            Some("session_changed")
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            if let Stage::Watch(watch) = &mut self.stage {
+                watch.cancel(app);
+            }
+            return Some(Err(error));
+        }
+        match &mut self.stage {
+            Stage::Connect { folder } => {
+                if state != Some(SessionState::Connected) || app.recovering(self.session) {
+                    return None;
+                }
+                if let Some(folder) = folder.take() {
+                    match Watch::start(app, self.session, Vec::new(), Some(folder), DEFAULT_LIMIT) {
+                        Ok(watch) => {
+                            self.stage = Stage::Watch(watch);
+                            None
+                        }
+                        Err(error) => Some(Err(error)),
+                    }
+                } else {
+                    let ip = app
+                        .session(self.session)
+                        .and_then(|v| v.endpoint().ua_bind.as_ref())
+                        .map(|b| b.local_ip);
+                    Some(Ok(
+                        json!({"session":self.session.get(),"ip":ip,"state":"connected"}),
+                    ))
+                }
+            }
+            Stage::Browse {
+                request, result, ..
+            } => result.take().or_else(|| {
+                (!app.engine.has_pending(self.session, *request)).then_some(Err("browse_failed"))
+            }),
+            Stage::Watch(watch) => watch.poll(app),
+        }
+    }
+}
+
+fn existing(app: &App, session: u64) -> Result<SessionId, &'static str> {
+    let id = SessionId::new(session).ok_or("invalid_session")?;
+    let view = app.session(id).ok_or("session_missing")?;
+    if !view.visible {
+        return Err("session_hidden");
+    }
+    Ok(id)
+}
+
+fn live(app: &App, session: u64) -> Result<SessionId, &'static str> {
+    let id = existing(app, session)?;
+    if app
+        .session(id)
+        .is_none_or(|v| v.state != SessionState::Connected)
+        || app.recovering(id)
+    {
+        return Err("session_not_ready");
+    }
+    Ok(id)
+}
+
+fn sessions(app: &App) -> Value {
+    let mut visible = app.sessions.iter().filter(|s| s.visible);
+    let mut rows = Vec::new();
+    for session in visible.by_ref().take(100) {
+        let state = match session.state {
+            SessionState::Connected if app.recovering(session.id) => "recovering",
+            SessionState::Connected => "connected",
+            SessionState::Connecting => "connecting",
+            SessionState::Disconnected => "disconnected",
+        };
+        // Keep credentials, query strings, and security material out of IPC.
+        let endpoint = session.endpoint();
+        let address = endpoint
+            .address
+            .split(['?', '#'])
+            .next()
+            .filter(|a| !a.contains('@'))
+            .unwrap_or_default();
+        let protocol = match endpoint.protocol {
+            Protocol::OpcUa => "ua",
+            Protocol::OpcDa => "da",
+        };
+        rows.push(json!({
+            "session":session.id.get(),"protocol":protocol,
+            "address":short(address,512),"host":short(&endpoint.host,256),
+            "ip":endpoint.ua_bind.as_ref().map(|b|b.local_ip),"state":state,
+        }));
+    }
+    let mut data = json!({"active":app.active_session.map(SessionId::get),"truncated":visible.next().is_some()});
+    if let Some(fields) = data.as_object_mut() {
+        fields.insert("sessions".into(), Value::Array(rows));
+    }
+    data
+}
+
+fn short(s: &str, n: usize) -> &str {
+    s.get(..s.floor_char_boundary(n)).unwrap_or_default()
+}
+
+/// Bounded, escaped command preview. Never echo raw shell input or credentials.
+fn description(op: &Operation) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(96);
+    let mut option = |name: &str, value: Option<&str>| {
+        if let Some(s) = value {
+            let _ = write!(out, " {name}{:?}", short(s, 160));
+        }
+    };
+    let (name, adapter, ip) = match op {
+        Operation::Ping => return "ping".into(),
+        Operation::Sessions => return "sessions".into(),
+        Operation::Network { adapter, ip } => ("network", adapter, ip),
+        Operation::Connect {
+            url,
+            adapter,
+            ip,
+            folder,
+        } => {
+            option("", Some(url));
+            option("--folder ", folder.as_deref());
+            ("connect", adapter, ip)
+        }
+        Operation::Browse {
+            session,
+            node,
+            limit,
+        } => {
+            option("", node.as_deref());
+            return format!("browse {session}{out} --limit {limit}");
+        }
+        Operation::Inspect {
+            session,
+            filter,
+            issues,
+            limit,
+        } => {
+            option("--filter ", filter.as_deref());
+            let flag = if *issues { " --issues" } else { "" };
+            return format!("inspect {session}{out}{flag} --limit {limit}");
+        }
+        Operation::Watch {
+            session,
+            nodes,
+            folder,
+            limit,
+        } => {
+            option("--folder ", folder.as_deref());
+            for id in nodes.iter().take(2) {
+                option("", Some(id));
+            }
+            if nodes.len() > 2 {
+                let _ = write!(out, " (+{})", nodes.len() - 2);
+            }
+            return format!("watch {session}{out} --limit {limit}");
+        }
+    };
+    option("--adapter ", adapter.as_deref());
+    if let Some(ip) = ip {
+        let _ = write!(out, " --ip {ip}");
+    }
+    format!("{name}{out}")
+}
+
+fn finish(app: &mut App, id: u64, reply: SyncSender<Outcome>, result: Outcome) {
+    match &result {
+        Ok(_) => app.journal.info_l(Tr::ControlDone, &[&id]),
+        Err(error) => app.journal.warn_l(Tr::ControlRejected, &[&id, error]),
+    }
+    let _ = reply.try_send(result);
+}
+
+#[cfg(all(test, feature = "test-support"))]
+pub(super) fn invoke_for_test(app: &mut App, op: Operation) -> Outcome {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    app.control = Some(Box::new(Control::new(rx, None)));
+    let worker = std::thread::spawn(move || {
+        let request = opclook_control::Request {
+            v: opclook_control::VERSION,
+            source: Source::Mcp,
+            client: Some("ses_ua_lab".into()),
+            timeout_ms: 20_000,
+            op,
+        };
+        host::forward(&tx, &serde_json::to_vec(&request).unwrap())
+    });
+    while !worker.is_finished() {
+        app.poll();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.control = None;
+    worker.join().unwrap()
+}

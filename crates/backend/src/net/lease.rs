@@ -165,8 +165,11 @@ impl NetworkState {
     /// A successful resolution always clears the previous network error.
     pub fn resolve(&mut self, selection: AdapterSelection, preferred_ip: Option<IpAddr>) {
         self.generation = self.generation.wrapping_add(1).max(1);
-        let inventory = NetworkInventory::new(self.adapters.clone(), self.generation);
-        match inventory.resolve(&selection, preferred_ip) {
+        // Reuse the snapshot. Only the chosen adapter needs an owned lease.
+        let inventory = NetworkInventory::new(std::mem::take(&mut self.adapters), self.generation);
+        let result = inventory.resolve(&selection, preferred_ip);
+        self.adapters = inventory.adapters;
+        match result {
             Ok(lease) => {
                 self.lease = Some(lease);
                 self.error = None;

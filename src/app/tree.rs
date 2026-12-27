@@ -1,3 +1,4 @@
+use super::state::{FolderReceipt, FolderTracking, WatchedItems};
 use super::*;
 use crate::bff::model::{BrowseNode, CommandKind, NodeKind, RequestId, SessionId};
 use crate::constants::ADD_CHILDREN_CAP;
@@ -46,6 +47,7 @@ impl AddChildrenJob {
             added: 0,
             cap: ADD_CHILDREN_CAP,
             capped: false,
+            tracking: None,
         }
     }
 
@@ -381,12 +383,69 @@ impl App {
         self.enqueue_folders(session, vec![(branch_node.to_owned(), None)]);
     }
 
+    pub(super) fn track_folder(
+        &mut self,
+        session: SessionId,
+        folder: &str,
+    ) -> Option<FolderReceipt> {
+        if self.add_children.contains_key(&session) {
+            return None;
+        }
+        let view = self.session(session).filter(|v| v.tree_available())?;
+        let mut job = AddChildrenJob::new(view, self.engine.connection_id(session));
+        job.enqueue(folder, None, false);
+        if job.queue.is_empty() {
+            return None;
+        }
+        let receipt = FolderReceipt::default();
+        job.tracking = Some(Box::new(FolderTracking {
+            receipt: receipt.clone(),
+            result: WatchedItems::default(),
+        }));
+        self.add_children.insert(session, job);
+        self.journal.info_l(Tr::AddChildrenProgress, &[&0]);
+        self.pump_folder(session);
+        Some(receipt)
+    }
+
+    /// Only keep stable handles. A reused node must report its actual Watch
+    /// value without a second registration, including on repeated folder walks.
+    pub(super) fn add_tracked_items(
+        &mut self,
+        session: SessionId,
+        mut items: Vec<(String, String)>,
+        result: &mut WatchedItems,
+    ) -> bool {
+        items.retain(|(node, _)| {
+            if let Some(key) = self.key_for_item(session, node) {
+                result.keys.insert(key);
+                false
+            } else {
+                true
+            }
+        });
+        if items.is_empty() {
+            return true;
+        }
+        let before = self.rows.len();
+        if !self.add_items(session, items) {
+            return false;
+        }
+        if let Some(added) = self.rows.get(before..) {
+            result.added = result.added.saturating_add(added.len());
+            result.keys.extend(added.iter().map(|row| row.key));
+        }
+        true
+    }
+
     fn enqueue_folders(&mut self, session: SessionId, folders: Vec<(String, Option<u64>)>) {
         let epoch = self.engine.connection_id(session);
         if self
             .add_children
             .get(&session)
-            .is_some_and(|job| job.epoch != epoch)
+            // A manual selection takes precedence over a remote job. Never
+            // merge the operator's targets into a pending agent response.
+            .is_some_and(|job| job.epoch != epoch || job.tracking.is_some())
         {
             self.cancel_add_children(session);
         }
@@ -443,9 +502,12 @@ impl App {
                 false
             }
         });
-        if let Some((_, children)) = response {
+        if let Some((_, mut children)) = response {
             let limit = opclook_engine::metadata::MAX_BROWSE_NODES;
             if children.len() >= limit {
+                if let Some(tracking) = &mut job.tracking {
+                    tracking.result.capped = true;
+                }
                 self.journal
                     .warn_l(Tr::BrowseResultLimit, &[&expected, &limit.to_string()]);
             }
@@ -458,12 +520,21 @@ impl App {
                 }
             }
             let mut items = Vec::new();
-            for child in &children {
+            for child in &mut children {
                 if child.kind == NodeKind::Item {
                     if child.has_children {
                         job.enqueue(&child.node_id, None, true);
                     }
-                    items.push((child.node_id.clone(), child.name.clone()));
+                    // Only the visible tree needs to keep the Browse payload.
+                    // Move IDs and names for background/recursive branches.
+                    items.push(if item_id.is_none() {
+                        (
+                            std::mem::take(&mut child.node_id),
+                            std::mem::take(&mut child.name),
+                        )
+                    } else {
+                        (child.node_id.clone(), child.name.clone())
+                    });
                 }
             }
             if job.capped && !was_capped {
@@ -486,7 +557,24 @@ impl App {
             }
             if !items.is_empty() {
                 let before = self.rows.len();
-                if self.add_items(session, items)
+                let accepted = if let Some(mut tracking) = self
+                    .add_children
+                    .get_mut(&session)
+                    .and_then(|job| job.tracking.take())
+                {
+                    let accepted = self.add_tracked_items(session, items, &mut tracking.result);
+                    if !accepted {
+                        tracking.result.errors = tracking.result.errors.saturating_add(1);
+                    }
+                    if let Some(job) = self.add_children.get_mut(&session) {
+                        job.tracking = Some(tracking);
+                    }
+                    accepted
+                } else {
+                    self.add_items(session, items)
+                };
+                if accepted
+                    && self.rows.len() > before
                     && let Some(job) = self.add_children.get_mut(&session)
                 {
                     job.added = job
@@ -497,6 +585,9 @@ impl App {
                 }
             }
         } else {
+            if let Some(tracking) = &mut job.tracking {
+                tracking.result.errors = tracking.result.errors.saturating_add(1);
+            }
             self.clear_folder_loading(session, item_id);
         }
         // A pending Browse blocks periodic polling in Engine::due. Finish
@@ -550,11 +641,16 @@ impl App {
         let Some((node, item_id)) = job
             .queue
             .front()
-            .cloned()
-            .or_else(|| job.probes.front().map(|node| (node.clone(), None)))
+            .map(|(node, id)| (node, *id))
+            .or_else(|| job.probes.front().map(|node| (node, None)))
         else {
             let added = job.added;
-            self.add_children.remove(&session);
+            if let Some(job) = self.add_children.remove(&session)
+                && let Some(mut tracking) = job.tracking
+            {
+                tracking.result.capped |= job.capped;
+                let _ = tracking.receipt.set(tracking.result);
+            }
             if added == 0 {
                 self.journal.warn_l(Tr::FolChildrenNone, &[]);
             } else {
@@ -568,7 +664,7 @@ impl App {
         // A concurrent manual expansion owns its own loading indicator.
         let item_id = item_id.filter(|id| {
             self.tree_item(session, *id)
-                .is_some_and(|item| item.node.node_id == node && !item.loading)
+                .is_some_and(|item| item.node.node_id == *node && !item.loading)
         });
         let result =
             self.browse_target_queued(session, node.clone(), item_id, BrowseMode::AddChildren);
@@ -576,11 +672,15 @@ impl App {
             return false;
         }
         if let Some(job) = self.add_children.get_mut(&session) {
-            if job.queue.pop_front().is_none() {
-                job.probes.pop_front();
-            }
-            if let SendOutcome::Sent(id) = result {
+            let queued = job
+                .queue
+                .pop_front()
+                .map(|(node, _)| node)
+                .or_else(|| job.probes.pop_front());
+            if let (SendOutcome::Sent(id), Some(node)) = (result, queued) {
                 job.in_flight = Some((id, node, item_id));
+            } else if let Some(tracking) = &mut job.tracking {
+                tracking.result.errors = tracking.result.errors.saturating_add(1);
             }
         }
         true
