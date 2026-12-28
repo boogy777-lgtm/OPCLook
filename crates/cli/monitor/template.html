@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{{HASH}}'; style-src 'unsafe-inline'; frame-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-text="Title"></title>
+  <style>{{CSS}}</style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 28 24" aria-hidden="true"><path d="M1 12h6l4-9 5 18 4-9h7"/></svg>
+      <b data-text="Title"></b>
+    </div>
+    <div class="connection">
+      <span id="protocol"></span>
+      <select id="session" data-label="InspectSession" disabled></select>
+      <span id="status"></span>
+    </div>
+    <div class="controls">
+      <select id="period" data-label="Period">
+        <option value="1"></option>
+        <option value="2" selected></option>
+        <option value="5"></option>
+        <option value="10"></option>
+        <option value="30"></option>
+      </select>
+      <button id="pause" data-label="Pause" aria-pressed="false">
+        <svg viewBox="0 0 20 20"><path d="M6 4v12m8-12v12" stroke-width="3"/></svg>
+        <svg viewBox="0 0 20 20"><path d="m5 3 11 7-11 7Z"/></svg>
+      </button>
+      <button id="refresh" data-label="Refresh" disabled><svg viewBox="0 0 20 20"><path d="M17 8A7 7 0 1 0 16 14 M17 3v5h-5"/></svg></button>
+    </div>
+  </header>
+  <div id="notice" role="status" hidden>
+    <span></span><button data-label="Close">×</button>
+  </div>
+  <div class="summary">
+    <button id="treeToggle" data-label="Tree" aria-controls="browser" aria-expanded="true">
+      <svg viewBox="0 0 20 20"><path d="M3 4h6v4H3zm3 4v8h5m-5-5h5m1 0h5m-5 5h5"/></svg>
+    </button>
+    <button id="all" data-quality=""><span data-text="FilterAll"></span><b id="total">—</b></button>
+    <button class="good" data-quality="good"><span data-text="Good"></span><b id="good">—</b></button>
+    <button class="bad" data-quality="bad"><span data-text="FilterBad"></span><b id="bad">—</b></button>
+    <button class="uncertain" data-quality="uncertain"><span data-text="FilterUncertain"></span><b id="uncertain">—</b></button>
+    <button class="waiting" data-quality="waiting"><span data-text="Waiting"></span><b id="waiting">—</b></button>
+    <span id="updated"></span>
+  </div>
+  <main>
+    <aside id="browser">
+      <div class="tools">
+        <strong data-text="Tree"></strong>
+        <button id="reload" data-label="RefreshBranch"><svg viewBox="0 0 20 20"><path d="M17 8A7 7 0 1 0 16 14 M17 3v5h-5"/></svg></button>
+        <button id="add" data-label="AddWatchCtx" disabled><svg viewBox="0 0 20 20"><path d="M10 3v14M3 10h14"/></svg></button>
+      </div>
+      <label class="search"><svg viewBox="0 0 20 20"><circle cx="8" cy="8" r="5"/><path d="m12 12 5 5"/></svg>
+        <input id="treeSearch" type="search" data-label="SearchTree" maxlength="128" autocomplete="off">
+      </label>
+      <div id="tree" tabindex="0" role="tree" data-label="Tree" aria-describedby="treeHelp"></div>
+      <small id="treeHelp" data-text="TreeHelp"></small>
+    </aside>
+    <section id="watch">
+      <div class="tools">
+        <strong data-text="MenuSignals"></strong>
+        <label class="search"><svg viewBox="0 0 20 20"><circle cx="8" cy="8" r="5"/><path d="m12 12 5 5"/></svg>
+          <input id="watchSearch" type="search" data-label="SearchWatch" maxlength="64" autocomplete="off">
+        </label>
+        <button id="issues" data-quality="issues" data-label="FilterIssues">
+          <svg viewBox="0 0 20 20"><path d="M2 3h16l-6 8v5l-4 2v-7z"/></svg>
+          <span data-text="FilterIssues"></span>
+        </button>
+        <button id="stale" data-quality="stale" data-label="Stale">
+          <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l3 2"/></svg>
+        </button>
+        <label class="sorting">
+          <svg viewBox="0 0 20 20"><path d="M3 5h14M3 10h10M3 15h6"/></svg>
+          <select id="sort" data-label="Sort">
+            <option value="key" data-text="Sort"></option>
+            <option value="name" data-text="Name"></option>
+            <option value="node">ID</option>
+            <option value="type" data-text="ColType"></option>
+            <option value="quality" data-text="ColQuality"></option>
+            <option value="value" data-text="ColValue"></option>
+            <option value="timestamp" data-text="Timestamp"></option>
+            <option value="received_at" data-text="Received"></option>
+          </select>
+        </label>
+        <button id="direction" data-label="Sort">↑</button>
+      </div>
+      <div id="grid">
+        <table>
+          <thead><tr>
+            <th><button id="clear" data-label="ClearSelection" disabled>×</button></th>
+            <th><button data-sort="name" data-text="Tag"></button></th>
+            <th><button data-sort="value" data-text="ColValue"></button></th>
+            <th><button data-sort="quality" data-text="ColQuality"></button></th>
+            <th><button data-sort="timestamp" data-text="Timestamp"></button></th>
+            <th><button data-sort="received_at" data-text="Received"></button></th>
+          </tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div id="empty" data-text="Loading"></div>
+      </div>
+      <div class="pager">
+        <span id="selected"></span>
+        <span id="count"></span>
+        <button id="previous" data-label="Previous" disabled>‹</button>
+        <button id="next" data-label="Next" disabled>›</button>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <div id="inspector"></div>
+    <div class="actions">
+      <button id="copy">
+        <svg viewBox="0 0 20 20"><rect x="7" y="7" width="10" height="10" rx="1"/><path d="M4 13H3V3h10v1"/></svg>
+        <span data-text="Summary"></span>
+      </button>
+      <button id="prepare" data-text="Prepare" disabled></button>
+    </div>
+  </footer>
+  <dialog id="dialog" aria-labelledby="dialogTitle">
+    <div class="tools"><strong id="dialogTitle"></strong><button id="dismiss" data-label="Close">×</button></div>
+    <textarea id="summary" rows="5" readonly spellcheck="false"></textarea>
+    <p id="help" role="status"></p>
+    <div class="actions">
+      <button id="copyText" data-text="Copy"></button>
+      <button id="send" hidden></button>
+    </div>
+  </dialog>
+  <!-- Generated from app.js, styles.css, template.html and crates/locale/src/lib.rs. -->
+  <script>{{BUNDLE}}</script>
+  <script type="text/plain" id="third-party-licenses">{{LICENSES}}</script>
+</body>
+</html>

@@ -8,7 +8,8 @@ use opcua::server::diagnostics::NamespaceMetadata;
 use opcua::server::node_manager::memory::{SimpleNodeManager, simple_node_manager};
 use opcua::server::{ServerBuilder, ServerHandle};
 use opcua::types::{DataTypeId, DataValue, NodeId, ObjectId, ReferenceTypeId, Variant};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
+use std::sync::atomic::Ordering;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -19,6 +20,7 @@ struct Lab {
     rt: tokio::runtime::Runtime,
     handle: ServerHandle,
     server: Option<opcua::server::Server>,
+    listener: Option<TcpListener>,
     ns: u16,
     port: u16,
     url: String,
@@ -26,15 +28,12 @@ struct Lab {
 }
 impl Lab {
     fn new(port: u16, kind: &str) -> Self {
-        let port = if port == 0 {
-            TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port()
-        } else {
-            port
-        };
+        // Keep the OS-assigned endpoint while building the sample server.
+        // A replacement with a fixed port must wait for the old Lab to drop.
+        let listener = (port == 0).then(|| TcpListener::bind("127.0.0.1:0").unwrap());
+        let port = listener
+            .as_ref()
+            .map_or(port, |socket| socket.local_addr().unwrap().port());
         let url = format!("opc.tcp://127.0.0.1:{port}/");
         let dir = tempfile::tempdir().unwrap();
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -74,6 +73,7 @@ impl Lab {
             rt,
             handle,
             server: Some(server),
+            listener,
             ns,
             port,
             url,
@@ -138,10 +138,29 @@ impl Lab {
         assert!(sp.add_variables(vars, &plant).iter().all(|ok| *ok));
     }
     fn run(mut self) -> Self {
-        let running = self.rt.spawn(self.server.take().unwrap().run());
+        let server = self.server.take().unwrap();
+        let running = if let Some(listener) = self.listener.take() {
+            listener.set_nonblocking(true).unwrap();
+            let _guard = self.rt.enter();
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            self.rt.spawn(server.run_with(listener))
+        } else {
+            self.rt.spawn(server.run())
+        };
+        // A TCP probe can succeed against a different test's listener.
+        // The SDK publishes this instance's bound port after initialization.
         let d = Instant::now() + Duration::from_secs(30);
-        while TcpStream::connect(("127.0.0.1", self.port)).is_err() {
-            assert!(!running.is_finished() && Instant::now() < d);
+        while self.handle.info().port.load(Ordering::Relaxed) != self.port {
+            assert!(
+                !running.is_finished(),
+                "UA server exited before binding {}",
+                self.url
+            );
+            assert!(
+                Instant::now() < d,
+                "UA server did not start at {}",
+                self.url
+            );
             sleep(Duration::from_millis(10));
         }
         self
@@ -578,6 +597,22 @@ fn add_children_live_ua_reads_unopened_folder_and_variable_components() {
     assert!(app.tree_focused);
     assert!(!app.tree_item(session, id).unwrap().expanded);
     let _ = app.shutdown();
+}
+
+#[test]
+fn lab_reserves_the_automation_endpoint_until_the_sdk_takes_over() {
+    let lab = Lab::new(0, "initial");
+    let endpoint = ("127.0.0.1", lab.port);
+    assert!(
+        TcpListener::bind(endpoint).is_err(),
+        "port released during setup"
+    );
+    let lab = lab.run();
+    assert_eq!(lab.handle.info().port.load(Ordering::Relaxed), endpoint.1);
+    assert!(
+        TcpListener::bind(endpoint).is_err(),
+        "port released after startup"
+    );
 }
 
 #[test]

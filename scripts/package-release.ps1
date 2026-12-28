@@ -71,6 +71,10 @@ try {
     $docs = Join-Path $package "docs"
     New-Item -ItemType Directory -Path $docs -Force | Out-Null
     Copy-Item -Path 'docs/*.md' -Destination $docs
+    Copy-Item -LiteralPath 'examples/opencode.jsonc' -Destination $docs
+    $testing = Join-Path $docs 'testing'
+    New-Item -ItemType Directory -Path $testing -Force | Out-Null
+    Copy-Item -LiteralPath 'docs/testing/live-monitor-benchmark.json' -Destination $testing
     foreach ($section in 'screenshots', 'releases') {
         Copy-Item -LiteralPath "docs/$section" -Destination $docs -Recurse
     }

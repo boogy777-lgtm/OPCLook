@@ -141,6 +141,9 @@ fn waiting(row: &Row, protocol: Protocol) -> bool {
         || matches!(&row.quality, RowQuality::Server(q) if q.waiting_for_initial_data(protocol))
 }
 
+mod page;
+pub(super) use page::Page;
+
 fn snapshot(
     app: &App,
     session: SessionId,
@@ -149,127 +152,13 @@ fn snapshot(
     limit: u16,
     targets: Option<&WatchedItems>,
 ) -> Result<Json, &'static str> {
-    if limit > MAX_LIMIT {
-        return Err("invalid_arguments");
-    }
-    let view = app.session(session).ok_or("session_missing")?;
-    let disconnected = view.state != SessionState::Connected || app.recovering(session);
-    let mut rows = Vec::new();
-    let (mut good, mut uncertain, mut bad, mut pending) = (0usize, 0usize, 0usize, 0usize);
-    // Keep room for the response envelope. Stop projecting rows, never
-    // stop counting, and never truncate a NodeId to another valid ID.
-    let mut budget = MAX_RESPONSE.saturating_sub(4096);
-    let mut omitted = 0usize;
-    for row in app.rows() {
-        if row.session != session
-            || targets.is_some_and(|items| !items.keys.contains(&row.key))
-            || filter
-                .is_some_and(|part| !row.item_id.contains(part) && !row.display_name.contains(part))
-        {
-            continue;
-        }
-        // A retained Watch sample can predate a pause or resume. An explicit
-        // read during pause is still valid, but a prior read is not evidence
-        // of a new sample. Preserve the existing IPC envelope and counters.
-        let unavailable =
-            disconnected || row.da_unknown || matches!(row.quality, RowQuality::Error(_));
-        let retained = row.da_awaiting_sample || row.removing;
-        let stale = unavailable || retained;
-        let quality = if unavailable {
-            bad += 1;
-            "bad"
-        } else if retained || waiting(row, view.protocol()) {
-            pending += 1;
-            "waiting"
-        } else {
-            match row.quality.kind() {
-                QualityKind::Good => {
-                    good += 1;
-                    if issues {
-                        continue;
-                    }
-                    "good"
-                }
-                QualityKind::Uncertain => {
-                    uncertain += 1;
-                    "uncertain"
-                }
-                QualityKind::Bad => {
-                    bad += 1;
-                    "bad"
-                }
-            }
-        };
-        if rows.len() >= usize::from(limit) || budget == 0 {
-            continue;
-        }
-        let node = (row.item_id.len() <= 2048).then_some(row.item_id.as_str());
-        let code = match &row.quality {
-            RowQuality::Server(q) if !stale && !row.pending => Some(q.code),
-            _ => None,
-        };
-        let (kind, value) = match quality {
-            "good" | "uncertain" => scalar(&row.value),
-            _ => ("unavailable", Json::Null),
-        };
-        let cost =
-            192 + node.map_or(0, json_text_budget) + value.as_str().map_or(0, json_text_budget);
-        if cost > budget {
-            budget = 0;
-            continue;
-        }
-        budget -= cost;
-        if node.is_none() || kind == "omitted" {
-            omitted += 1;
-        }
-        rows.push(Json::Array(vec![
-            row.key.get().into(),
-            node.into(),
-            quality.into(),
-            code.into(),
-            value,
-            kind.into(),
-            row.timestamp.map(|t| t.timestamp_millis()).into(),
-            row.times.received_at.map(|t| t.timestamp_millis()).into(),
-            stale.into(),
-        ]));
-    }
-    let total = good + uncertain + bad + pending;
-    if targets.is_some_and(|items| items.keys.len() != total) {
-        // A removed row can be replaced under the same name but a new key.
-        return Err("watch_changed");
-    }
-    let matching = if issues { total - good } else { total };
-    let mut reply = json!({
-        "session": session.get(), "source": "watch", "total": total,
-        "good": good, "uncertain": uncertain, "bad": bad, "waiting": pending,
-        "truncated": rows.len() < matching, "omitted": omitted
-    });
-    if let Some(fields) = reply.as_object_mut() {
-        if !rows.is_empty() {
-            fields.insert(
-                "columns".into(),
-                json!([
-                    "key",
-                    "node",
-                    "quality",
-                    "code",
-                    "value",
-                    "type",
-                    "timestamp",
-                    "received_at",
-                    "stale"
-                ]),
-            );
-        }
-        fields.insert("rows".into(), Json::Array(rows));
-        if let Some(targets) = targets {
-            fields.insert("added".into(), targets.added.into());
-            fields.insert("browse_errors".into(), targets.errors.into());
-            fields.insert("capped".into(), targets.capped.into());
-        }
-    }
-    Ok(reply)
+    let query = Page {
+        filter,
+        limit,
+        quality: issues.then_some("issues"),
+        ..Page::default()
+    };
+    query.project(app, session, targets, false)
 }
 
 // Node and value strings are bounded above to 2048 and 256 bytes.

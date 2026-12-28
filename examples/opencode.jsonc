@@ -1,0 +1,23 @@
+{
+  "experimental": {
+    "mcp_apps": true
+  },
+  "mcp": {
+    "servers": {
+      "opclook": {
+        "type": "local",
+        "command": ["{env:LOCALAPPDATA}\\Programs\\OPCLook\\opclook-cli.exe", "mcp"],
+        "protocol": "legacy",
+        "codemode": true,
+        "timeout": { "execution": 65000 }
+      }
+    }
+  },
+  "permissions": [
+    {
+      "action": "opencode_read_mcp_resource",
+      "resource": "opclook:ui://opclook/monitor",
+      "effect": "deny"
+    }
+  ]
+}

@@ -26,5 +26,7 @@ cargo test --locked -p opclook-cli --bin opclook-cli response_forwarding_allocat
 cargo test --locked --release -p opclook-cli --test process local_listener_ -- --nocapture
 cargo build --locked -p opclook
 cargo test --locked --workspace --exclude opclook-nethelper --features opclook/ui-snapshots,opclook-engine-probe/diagnostics
+# Reuse libtest's isolated GUI model, the packaged CLI and native Unix IPC.
+python3 scripts/test-live-monitor.py --mode smoke
 # Separate test processes keep process RSS peaks independent of other sizes.
 bash scripts/measure-watch-da.sh

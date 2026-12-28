@@ -11,6 +11,8 @@ pub const VERSION: u8 = 1;
 pub const DEFAULT_LIMIT: u16 = 20;
 pub const MAX_LIMIT: u16 = 100;
 pub const MAX_NODES: usize = 128;
+pub const MAX_SELECTION: usize = 12;
+pub const MAX_UI_SESSION: u64 = (1 << 53) - 1;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +39,42 @@ fn default_limit() -> u16 {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    // Separate wire variants keep legacy tools strict. All app operations on
+    // a specific session must bind to a generation returned by UiSessions.
+    UiSessions,
+    UiBrowse {
+        session: u64,
+        epoch: String,
+        node: Option<String>,
+        #[serde(default)]
+        offset: u32,
+        #[serde(default = "default_limit")]
+        limit: u16,
+    },
+    UiWatch {
+        session: u64,
+        epoch: String,
+        #[serde(default)]
+        nodes: Vec<String>,
+        folder: Option<String>,
+        #[serde(default)]
+        limit: u16,
+    },
+    UiSnapshot {
+        session: u64,
+        epoch: String,
+        #[serde(default)]
+        offset: u32,
+        #[serde(default = "default_limit")]
+        limit: u16,
+        #[serde(default)]
+        keys: Vec<u64>,
+        filter: Option<String>,
+        quality: Option<String>,
+        sort: Option<String>,
+        #[serde(default)]
+        desc: bool,
+    },
     Ping,
     Sessions,
     Network {
@@ -93,6 +131,12 @@ pub fn valid_client(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b))
 }
 
+fn valid_ui_session(session: u64, epoch: &str) -> bool {
+    (1..=MAX_UI_SESSION).contains(&session)
+        && epoch.len() == 16
+        && epoch.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
 impl Request {
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.v != VERSION {
@@ -104,7 +148,61 @@ impl Request {
         if self.client.as_deref().is_some_and(|id| !valid_client(id)) {
             return Err("invalid_client");
         }
+        match &self.op {
+            Operation::UiBrowse { session, epoch, .. }
+            | Operation::UiWatch { session, epoch, .. }
+            | Operation::UiSnapshot { session, epoch, .. }
+                if !valid_ui_session(*session, epoch) =>
+            {
+                return Err("invalid_session");
+            }
+            _ => {}
+        }
         let valid = match &self.op {
+            Operation::UiSessions => true,
+            Operation::UiSnapshot {
+                offset,
+                limit,
+                keys,
+                filter,
+                quality,
+                sort,
+                desc,
+                ..
+            } => {
+                *limit <= MAX_LIMIT
+                    && optional(filter, 256)
+                    && matches!(
+                        quality.as_deref(),
+                        None | Some("issues" | "good" | "bad" | "uncertain" | "waiting" | "stale")
+                    )
+                    && matches!(
+                        sort.as_deref(),
+                        None | Some(
+                            "key"
+                                | "name"
+                                | "node"
+                                | "quality"
+                                | "timestamp"
+                                | "received_at"
+                                | "value"
+                                | "type"
+                        )
+                    )
+                    && (keys.is_empty()
+                        || (keys.len() <= MAX_SELECTION
+                            && keys.len() <= usize::from(*limit)
+                            && *offset == 0
+                            && filter.is_none()
+                            && quality.is_none()
+                            && sort.is_none()
+                            && !*desc
+                            && keys.iter().enumerate().all(|(i, k)| {
+                                *k > 0
+                                    && u32::try_from(*k).is_ok()
+                                    && !keys.iter().take(i).any(|prev| prev == k)
+                            })))
+            }
             Operation::Ping | Operation::Sessions => true,
             Operation::Network { adapter, ip } => {
                 optional(adapter, 38) && (ip.is_none() || adapter.is_some())
@@ -121,7 +219,13 @@ impl Request {
                     && adapter.is_some() == ip.is_some()
                     && folder.as_deref().is_none_or(node_id)
             }
-            Operation::Browse {
+            Operation::UiBrowse {
+                session,
+                node,
+                limit,
+                ..
+            }
+            | Operation::Browse {
                 session,
                 node,
                 limit,
@@ -132,7 +236,14 @@ impl Request {
                 limit,
                 ..
             } => *session > 0 && *limit <= MAX_LIMIT && optional(filter, 256),
-            Operation::Watch {
+            Operation::UiWatch {
+                session,
+                nodes,
+                folder,
+                limit,
+                ..
+            }
+            | Operation::Watch {
                 session,
                 nodes,
                 folder,
@@ -154,6 +265,43 @@ impl Request {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn snapshot_selection_is_explicit_bounded_and_unambiguous() {
+        let valid = |patch: serde_json::Value| {
+            let mut op =
+                json!({"op":"ui_snapshot","session":1,"epoch":"00000000000000ff","keys":[1,2]});
+            op.as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            serde_json::from_value::<Request>(
+                json!({"v":1,"source":"mcp","timeout_ms":1000,"op":op}),
+            )
+            .is_ok_and(|r| r.validate().is_ok())
+        };
+        assert!(valid(json!({})));
+        assert!(valid(
+            json!({"keys":[],"offset":10000,"quality":"bad","sort":"name","desc":true})
+        ));
+        for patch in [
+            json!({"epoch":""}),
+            json!({"epoch":null}),
+            json!({"session":MAX_UI_SESSION+1}),
+            json!({"offset":1}),
+            json!({"keys":[2,2]}),
+            json!({"keys":[0]}),
+            json!({"keys":[u64::MAX]}),
+            json!({"keys":(1..=MAX_SELECTION+1).collect::<Vec<_>>()}),
+            json!({"filter":"x"}),
+            json!({"quality":"bad"}),
+            json!({"limit":1}),
+            json!({"limit":101}),
+            json!({"keys":[],"quality":"all"}),
+            json!({"keys":[],"sort":"sql"}),
+        ] {
+            assert!(!valid(patch));
+        }
+    }
 
     #[test]
     fn rejects_unknown_commands_and_ambiguous_or_unbounded_input() {

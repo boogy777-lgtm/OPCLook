@@ -1,4 +1,8 @@
-//! MCP stdio. The GUI owns all state. Only tools/call opens a local IPC request.
+//! MCP stdio. GUI owns OPC state. View handles and explicit selections live
+//! only for this connection, never in the GUI profile or a global singleton.
+mod monitor;
+#[cfg(test)]
+mod tests;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use std::borrow::Cow;
@@ -57,8 +61,8 @@ fn error(out: &mut impl Write, id: Option<Id<'_>>, code: i32, message: &str) -> 
 struct Call<'a> {
     #[serde(borrow)]
     name: Cow<'a, str>,
-    #[serde(default)]
-    arguments: Args,
+    #[serde(borrow)]
+    arguments: Option<&'a RawValue>,
     #[serde(rename = "_meta", default)]
     meta: Meta,
 }
@@ -84,6 +88,7 @@ struct Text<'a> {
 }
 
 fn handle(
+    state: &mut monitor::State,
     line: &[u8],
     out: &mut impl Write,
     rpc: &mut impl FnMut(&Request) -> Bytes,
@@ -99,17 +104,17 @@ fn handle(
     // response and must never be treated as permission to invoke a tool.
     let Some(id) = request.id else { return Ok(()) };
     match request.method.as_ref() {
-        "initialize" => reply(
-            out,
-            id,
-            json!({
-                "protocolVersion": "2025-11-25",
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "opclook", "version": env!("CARGO_PKG_VERSION") }
-            }),
-        ),
+        "initialize" => reply(out, id, state.initialize(request.params)),
         "ping" => reply(out, id, json!({})),
+        "tools/list" if state.enabled => {
+            reply(out, id, super::catalog::monitor_tools(monitor::URI))
+        }
         "tools/list" => reply(out, id, super::catalog::tools()),
+        "resources/list" if state.enabled => reply(out, id, monitor::resources()),
+        "resources/templates/list" if state.enabled => {
+            reply(out, id, json!({"resourceTemplates":[]}))
+        }
+        "resources/read" if state.enabled => monitor::read(request.params, out, id),
         "tools/call" => {
             let Some(call) = request
                 .params
@@ -117,10 +122,25 @@ fn handle(
             else {
                 return error(out, Some(id), -32602, "Invalid tool call");
             };
-            let request = match call
-                .arguments
-                .request(&call.name, Source::Mcp, call.meta.session)
+            if state.enabled
+                && matches!(
+                    call.name.as_ref(),
+                    "open_monitor"
+                        | "get_selection"
+                        | "ui_sessions"
+                        | "ui_browse"
+                        | "ui_watch"
+                        | "ui_snapshot"
+                        | "ui_select"
+                )
             {
+                return state.dispatch(call, out, id, rpc);
+            }
+            let Ok(args) = serde_json::from_str::<Args>(call.arguments.map_or("{}", RawValue::get))
+            else {
+                return error(out, Some(id), -32602, "Invalid tool call");
+            };
+            let request = match args.request(&call.name, Source::Mcp, call.meta.session) {
                 Ok(request) => request,
                 Err(code) => return error(out, Some(id), -32602, code),
             };
@@ -151,6 +171,7 @@ pub fn serve(
     out: &mut impl Write,
     mut rpc: impl FnMut(&Request) -> Bytes,
 ) -> io::Result<()> {
+    let mut state = monitor::State::default();
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -169,6 +190,6 @@ pub fn serve(
             error(out, None, -32600, "Request too large")?;
             continue;
         }
-        handle(&line, out, &mut rpc)?;
+        handle(&mut state, &line, out, &mut rpc)?;
     }
 }
