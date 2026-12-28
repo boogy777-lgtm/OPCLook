@@ -92,7 +92,8 @@ use opclook_backend::route_service::{RouteService, RouteTicket};
 use opclook_contract::da_route::{DaRouteError, DaRouteStatus};
 use opclook_contract::model::{
     BackendMsg, Command, CommandKind, EndpointSpec, Event, EventKind, GatewayShutdown, ItemKey,
-    Operation, Origin, Owner, Protocol, RequestId, SendError, SessionId, SubscriptionState,
+    Operation, Origin, Owner, Protocol, ReadNeed, RequestId, SendError, SessionId,
+    SubscriptionState,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -228,7 +229,7 @@ pub struct PendingRequest<C> {
     // Read or DA mutation targets. Never trust a response key outside this request.
     da_active: Option<bool>,
     requested_keys: HashSet<ItemKey>,
-    read_coverage: Vec<(ItemKey, Vec<opclook_contract::model::ReadNeed>)>,
+    read_coverage: Vec<(ItemKey, Vec<ReadNeed>)>,
     read_epoch: Option<RequestId>,
     write_readback_key: Option<ItemKey>,
 }
@@ -254,6 +255,17 @@ pub enum ReadDemandKind {
     WriteReadback,
     RecoverySnapshot,
 }
+
+impl ReadDemandKind {
+    fn need(self) -> ReadNeed {
+        match self {
+            Self::ExplicitRefresh => ReadNeed::ExplicitRefresh,
+            Self::WriteReadback => ReadNeed::WriteReadback,
+            Self::RecoverySnapshot => ReadNeed::RecoverySnapshot,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct ReadDemand {
     pub key: ItemKey,
@@ -313,6 +325,26 @@ pub struct SessionRuntime {
     connection_id: Option<RequestId>,
 }
 impl SessionRuntime {
+    // The engine reports cancelled reads before discarding their scheduling state.
+    fn clear_read_state(&mut self) {
+        self.read_in_flight = false;
+        self.ua_schedule.clear();
+        self.da_paused.clear();
+        self.pending_initial.clear();
+        self.pending_demands.clear();
+        self.reserved_demands.clear();
+        self.reserved_initial.clear();
+        self.reserved_poll.clear();
+        self.poll_defer_since.clear();
+        self.reserved_read = None;
+    }
+
+    fn mark_disconnected(&mut self) {
+        self.state = SessionState::Disconnected;
+        self.subscription = SubscriptionState::Inactive;
+        self.clear_read_state();
+    }
+
     fn reset_ua_scope(&mut self) {
         self.ua_recovery_phase = UaRecoveryPhase::Normal;
         self.ua_revision = 0;
@@ -535,7 +567,7 @@ impl<C> Engine<C> {
         selected: Option<&HashSet<ItemKey>>,
         reason: opclook_contract::model::ReadCancelReason,
     ) {
-        use opclook_contract::model::{ReadNeed, ReadTerminal, ReadTerminalStatus};
+        use opclook_contract::model::{ReadTerminal, ReadTerminalStatus};
         let matches = |key: &ItemKey| selected.is_none_or(|keys| keys.contains(key));
         let mut batches: Vec<(Option<RequestId>, Vec<ReadTerminal>)> = Vec::new();
         if let Some(view) = self.sessions.get_mut(&session) {
@@ -551,11 +583,7 @@ impl<C> Engine<C> {
             });
             view.pending_demands.retain(|d| {
                 if matches(&d.key) {
-                    pending.entry(d.key).or_default().push(match d.kind {
-                        ReadDemandKind::ExplicitRefresh => ReadNeed::ExplicitRefresh,
-                        ReadDemandKind::WriteReadback => ReadNeed::WriteReadback,
-                        ReadDemandKind::RecoverySnapshot => ReadNeed::RecoverySnapshot,
-                    });
+                    pending.entry(d.key).or_default().push(d.kind.need());
                     false
                 } else {
                     true
@@ -594,11 +622,7 @@ impl<C> Engine<C> {
             });
             view.reserved_demands.retain(|d| {
                 if matches(&d.key) {
-                    reserved.entry(d.key).or_default().push(match d.kind {
-                        ReadDemandKind::ExplicitRefresh => ReadNeed::ExplicitRefresh,
-                        ReadDemandKind::WriteReadback => ReadNeed::WriteReadback,
-                        ReadDemandKind::RecoverySnapshot => ReadNeed::RecoverySnapshot,
-                    });
+                    reserved.entry(d.key).or_default().push(d.kind.need());
                     false
                 } else {
                     true
@@ -650,7 +674,7 @@ impl<C> Engine<C> {
     fn unavailable_reservation(
         view: &mut SessionRuntime,
     ) -> Vec<opclook_contract::model::ReadTerminal> {
-        use opclook_contract::model::{ReadNeed, ReadTerminal, ReadTerminalStatus};
+        use opclook_contract::model::{ReadTerminal, ReadTerminalStatus};
         let mut needs: HashMap<ItemKey, Vec<ReadNeed>> = HashMap::new();
         for key in view.reserved_initial.drain() {
             needs.entry(key).or_default().push(ReadNeed::Initial);
@@ -662,11 +686,7 @@ impl<C> Engine<C> {
             needs
                 .entry(demand.key)
                 .or_default()
-                .push(match demand.kind {
-                    ReadDemandKind::ExplicitRefresh => ReadNeed::ExplicitRefresh,
-                    ReadDemandKind::WriteReadback => ReadNeed::WriteReadback,
-                    ReadDemandKind::RecoverySnapshot => ReadNeed::RecoverySnapshot,
-                });
+                .push(demand.kind.need());
         }
         needs
             .into_iter()
@@ -692,6 +712,22 @@ impl<C> Engine<C> {
             self.requests.remove(&(owner, id));
             self.timeout_queued.remove(&(owner, id));
         }
+    }
+
+    fn begin_connection(&mut self, session: SessionId, endpoint: &EndpointSpec, id: RequestId) {
+        self.sessions
+            .entry(session)
+            .and_modify(|view| {
+                view.endpoint = endpoint.clone();
+                view.reset_ua_scope();
+                view.state = SessionState::Connecting;
+                view.subscription = SubscriptionState::Inactive;
+                view.clear_read_state();
+                view.items.clear();
+                view.used_keys.clear();
+            })
+            .or_insert_with(|| SessionRuntime::new(endpoint.clone(), Instant::now()))
+            .connection_id = Some(id);
     }
 
     /// Enqueue DA discovery or connection without doing DNS or helper work on
@@ -749,42 +785,11 @@ impl<C> Engine<C> {
             self.cancel_da_routes(session);
             self.requests.retain(|(sid, _), _| *sid != owner);
             self.pending_adds.remove(&owner);
-            let view = self
-                .sessions
-                .entry(session)
-                .or_insert_with(|| SessionRuntime::new(endpoint.clone(), Instant::now()));
-            view.endpoint = endpoint.clone();
-            view.connection_id = Some(id);
-            view.reset_ua_scope();
-            view.state = SessionState::Connecting;
-            view.read_in_flight = false;
-            view.subscription = SubscriptionState::Inactive;
-            view.ua_schedule.clear();
-            view.items.clear();
-            view.da_paused.clear();
-            view.pending_initial.clear();
-            view.pending_demands.clear();
-            view.reserved_demands.clear();
-            view.reserved_initial.clear();
-            view.reserved_poll.clear();
-            view.poll_defer_since.clear();
-            view.reserved_read = None;
-            view.used_keys.clear();
+            self.begin_connection(session, endpoint, id);
         }
         self.requests.insert(
             (owner, id),
-            PendingRequest {
-                operation,
-                sent: Instant::now(),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx,
-            },
+            PendingRequest::new(operation, Instant::now(), ctx),
         );
         self.deferred_routes.push(DeferredRoute {
             owner,
@@ -1290,10 +1295,6 @@ impl<C> Engine<C> {
         {
             return Err(DispatchError::SessionLimit);
         }
-        let endpoint = match &kind {
-            CommandKind::Connect { endpoint } => Some(endpoint.clone()),
-            _ => None,
-        };
         if protocol == Protocol::OpcUa
             && let Some(view) = session.and_then(|id| self.sessions.get(&id))
         {
@@ -1338,19 +1339,28 @@ impl<C> Engine<C> {
             }
         }
         if let Some(permit) = permit {
-            let valid = match (&kind, session.and_then(|id| self.sessions.get(&id))) {
-                (CommandKind::Read { keys }, Some(view)) => {
-                    let mut keys = keys.clone();
-                    keys.sort_unstable();
-                    keys.dedup();
-                    view.state == SessionState::Connected
-                        && view.endpoint.protocol == protocol
-                        && view.reserved_read.as_ref() == Some(&(permit, keys))
-                }
-                _ => false,
-            };
-            if !valid {
+            let (CommandKind::Read { keys }, Some(view)) =
+                (&kind, session.and_then(|id| self.sessions.get(&id)))
+            else {
                 return Err(DispatchError::ReadBusy);
+            };
+            let Some((reserved, expected)) = &view.reserved_read else {
+                return Err(DispatchError::ReadBusy);
+            };
+            if *reserved != permit
+                || view.state != SessionState::Connected
+                || view.endpoint.protocol != protocol
+            {
+                return Err(DispatchError::ReadBusy);
+            }
+            // due() already returns sorted unique keys. Other callers may supply the same set in a different order.
+            if keys != expected {
+                let mut unique = keys.clone();
+                unique.sort_unstable();
+                unique.dedup();
+                if unique != *expected {
+                    return Err(DispatchError::ReadBusy);
+                }
             }
         }
         let mut covered_demands = Vec::new();
@@ -1418,13 +1428,8 @@ impl<C> Engine<C> {
         if let (Some(session), CommandKind::Read { keys }) = (session, &kind)
             && let Some(view) = self.sessions.get_mut(&session)
         {
-            if let Some(permit) = permit {
-                let mut requested = keys.clone();
-                requested.sort_unstable();
-                requested.dedup();
-                if view.reserved_read.as_ref() != Some(&(permit, requested.clone())) {
-                    return Err(DispatchError::ReadBusy);
-                }
+            if permit.is_some() {
+                let (_, requested) = view.reserved_read.take().ok_or(DispatchError::ReadBusy)?;
                 if requested.iter().any(|key| !view.items.contains_key(key)) {
                     for key in &requested {
                         if view.items.contains_key(key) {
@@ -1442,42 +1447,29 @@ impl<C> Engine<C> {
                     view.reserved_initial.clear();
                     view.reserved_poll.clear();
                     view.read_in_flight = false;
-                    view.reserved_read = None;
                     return Err(DispatchError::ReadBusy);
                 }
                 covered_demands.extend(view.reserved_demands.drain());
-                let mut demands_by_key: HashMap<ItemKey, Vec<opclook_contract::model::ReadNeed>> =
-                    HashMap::new();
+                let mut demands_by_key: HashMap<ItemKey, Vec<ReadNeed>> = HashMap::new();
                 for demand in &covered_demands {
                     demands_by_key
                         .entry(demand.key)
                         .or_default()
-                        .push(match demand.kind {
-                            ReadDemandKind::ExplicitRefresh => {
-                                opclook_contract::model::ReadNeed::ExplicitRefresh
-                            }
-                            ReadDemandKind::WriteReadback => {
-                                opclook_contract::model::ReadNeed::WriteReadback
-                            }
-                            ReadDemandKind::RecoverySnapshot => {
-                                opclook_contract::model::ReadNeed::RecoverySnapshot
-                            }
-                        });
+                        .push(demand.kind.need());
                 }
                 for &key in &requested {
                     let mut needs = Vec::new();
                     if view.reserved_initial.remove(&key) {
-                        needs.push(opclook_contract::model::ReadNeed::Initial);
+                        needs.push(ReadNeed::Initial);
                     }
                     if view.reserved_poll.remove(&key) {
-                        needs.push(opclook_contract::model::ReadNeed::Poll);
+                        needs.push(ReadNeed::Poll);
                     }
                     if let Some(demands) = demands_by_key.remove(&key) {
                         needs.extend(demands);
                     }
                     read_coverage.push((key, needs));
                 }
-                view.reserved_read = None;
             } else if view.read_in_flight {
                 return Err(DispatchError::ReadBusy);
             } else {
@@ -1485,9 +1477,9 @@ impl<C> Engine<C> {
                 unique.sort_unstable();
                 unique.dedup();
                 for key in unique {
-                    let mut needs = vec![opclook_contract::model::ReadNeed::Direct];
+                    let mut needs = vec![ReadNeed::Direct];
                     if view.pending_initial.remove(&key).is_some() {
-                        needs.push(opclook_contract::model::ReadNeed::Initial);
+                        needs.push(ReadNeed::Initial);
                     }
                     read_coverage.push((key, needs));
                 }
@@ -1611,28 +1603,8 @@ impl<C> Engine<C> {
                 },
             );
         }
-        if let (Some(endpoint), Some(session)) = (endpoint, session) {
-            let view = self
-                .sessions
-                .entry(session)
-                .or_insert_with(|| SessionRuntime::new(endpoint.clone(), Instant::now()));
-            view.endpoint = endpoint;
-            view.connection_id = Some(id);
-            view.reset_ua_scope();
-            view.state = SessionState::Connecting;
-            view.read_in_flight = false;
-            view.subscription = SubscriptionState::Inactive;
-            view.ua_schedule.clear();
-            view.items.clear();
-            view.da_paused.clear();
-            view.pending_initial.clear();
-            view.pending_demands.clear();
-            view.reserved_demands.clear();
-            view.reserved_initial.clear();
-            view.reserved_poll.clear();
-            view.poll_defer_since.clear();
-            view.reserved_read = None;
-            view.used_keys.clear();
+        if let (CommandKind::Connect { endpoint }, Some(session)) = (&kind, session) {
+            self.begin_connection(session, endpoint, id);
         }
         if protocol == Protocol::OpcUa
             && let CommandKind::AddItems { items } = &kind
@@ -1697,16 +1669,7 @@ impl<C> Engine<C> {
         if operation == Operation::Disconnect {
             if let Some(view) = session.and_then(|id| self.sessions.get_mut(&id)) {
                 view.connection_id = None;
-                view.ua_schedule.clear();
-                view.da_paused.clear();
-                view.pending_initial.clear();
-                view.pending_demands.clear();
-                view.reserved_demands.clear();
-                view.reserved_initial.clear();
-                view.reserved_poll.clear();
-                view.poll_defer_since.clear();
-                view.reserved_read = None;
-                view.read_in_flight = false;
+                view.clear_read_state();
             }
         }
         if !added.is_empty() {
@@ -2315,7 +2278,7 @@ impl<C> Engine<C> {
                         initial_terminals.push(opclook_contract::model::ReadTerminal {
                             request_id: None,
                             key: *key,
-                            needs: vec![opclook_contract::model::ReadNeed::Initial],
+                            needs: vec![ReadNeed::Initial],
                             status: status.clone(),
                         });
                     }
@@ -2357,7 +2320,7 @@ impl<C> Engine<C> {
                     initial_terminals.push(opclook_contract::model::ReadTerminal {
                         request_id: None,
                         key: *key,
-                        needs: vec![opclook_contract::model::ReadNeed::Initial],
+                        needs: vec![ReadNeed::Initial],
                         status: opclook_contract::model::ReadTerminalStatus::InitialPush {
                             quality: value.quality.clone(),
                             timestamp: value.timestamp,
@@ -2424,36 +2387,14 @@ impl<C> Engine<C> {
                 }
                 EventKind::Disconnected { .. } if view.state != SessionState::Connecting => {
                     schedule = view.state == SessionState::Connected;
-                    view.state = SessionState::Disconnected;
-                    view.read_in_flight = false;
-                    view.subscription = SubscriptionState::Inactive;
-                    view.ua_schedule.clear();
-                    view.da_paused.clear();
-                    view.pending_initial.clear();
-                    view.pending_demands.clear();
-                    view.reserved_demands.clear();
-                    view.reserved_initial.clear();
-                    view.reserved_poll.clear();
-                    view.poll_defer_since.clear();
-                    view.reserved_read = None;
+                    view.mark_disconnected();
                 }
                 EventKind::Error {
                     operation: Operation::Connect,
                     ..
                 } => {
                     let was_connecting = view.state == SessionState::Connecting;
-                    view.state = SessionState::Disconnected;
-                    view.read_in_flight = false;
-                    view.subscription = SubscriptionState::Inactive;
-                    view.ua_schedule.clear();
-                    view.da_paused.clear();
-                    view.pending_initial.clear();
-                    view.pending_demands.clear();
-                    view.reserved_demands.clear();
-                    view.reserved_initial.clear();
-                    view.reserved_poll.clear();
-                    view.poll_defer_since.clear();
-                    view.reserved_read = None;
+                    view.mark_disconnected();
                     if was_connecting && matches!(view.reconnect, ReconnectState::Waiting { .. }) {
                         schedule = true;
                     } else if was_connecting {
@@ -2465,18 +2406,7 @@ impl<C> Engine<C> {
                     ..
                 } => {
                     schedule = view.state == SessionState::Connected;
-                    view.state = SessionState::Disconnected;
-                    view.read_in_flight = false;
-                    view.subscription = SubscriptionState::Inactive;
-                    view.ua_schedule.clear();
-                    view.da_paused.clear();
-                    view.pending_initial.clear();
-                    view.pending_demands.clear();
-                    view.reserved_demands.clear();
-                    view.reserved_initial.clear();
-                    view.reserved_poll.clear();
-                    view.poll_defer_since.clear();
-                    view.reserved_read = None;
+                    view.mark_disconnected();
                 }
                 EventKind::Error {
                     operation: Operation::Read,
@@ -2602,31 +2532,24 @@ impl<C> Engine<C> {
                         keys.sort_unstable();
                         keys.dedup();
                         if !keys.is_empty() {
+                            view.reserved_initial = initial;
+                            view.reserved_poll = poll;
+                            view.reserved_demands = std::mem::take(&mut view.pending_demands);
+                            for key in &keys {
+                                view.pending_initial.remove(key);
+                            }
+                            view.last_poll = now;
                             let Some(raw_permit) = self.next_permit else {
-                                view.reserved_initial = initial;
-                                view.reserved_poll = poll;
-                                view.reserved_demands = std::mem::take(&mut view.pending_demands);
-                                for key in &keys {
-                                    view.pending_initial.remove(key);
-                                }
                                 let epoch = view.connection_id;
                                 let terminals = Self::unavailable_reservation(view);
                                 unavailable.push((id, epoch, terminals));
-                                view.last_poll = now;
                                 work.push(Due::ReadUnavailable { session: id });
                                 continue;
                             };
                             self.next_permit = raw_permit.checked_add(1);
-                            view.reserved_demands = std::mem::take(&mut view.pending_demands);
-                            view.reserved_initial = initial;
-                            view.reserved_poll = poll;
                             let permit = ReadPermit(raw_permit);
-                            for key in &keys {
-                                view.pending_initial.remove(key);
-                            }
                             view.read_in_flight = true;
                             view.reserved_read = Some((permit, keys.clone()));
-                            view.last_poll = now;
                             work.push(Due::Read {
                                 session: id,
                                 protocol: view.endpoint.protocol,
@@ -2921,19 +2844,8 @@ impl<C> Engine<C> {
         );
         self.purge_read_requests(id);
         if let Some(view) = self.sessions.get_mut(&id) {
-            view.state = SessionState::Disconnected;
+            view.mark_disconnected();
             view.reconnect = ReconnectState::Stopped;
-            view.read_in_flight = false;
-            view.subscription = SubscriptionState::Inactive;
-            view.ua_schedule.clear();
-            view.da_paused.clear();
-            view.pending_initial.clear();
-            view.pending_demands.clear();
-            view.reserved_demands.clear();
-            view.reserved_initial.clear();
-            view.reserved_poll.clear();
-            view.poll_defer_since.clear();
-            view.reserved_read = None;
         }
     }
     pub fn stop_reconnect(&mut self, id: SessionId) {
@@ -4127,6 +4039,34 @@ mod tests {
     }
 
     #[test]
+    fn read_permit_requires_the_same_set_before_it_is_consumed() {
+        let now = Instant::now();
+        let mut engine = cached_poll_engine(now);
+        let due = engine.due(now, Duration::ZERO, None);
+        let [Due::Read { permit, .. }] = due.as_slice() else {
+            panic!("expected one read")
+        };
+        assert!(matches!(
+            engine.send_due_read(sid(1), Protocol::OpcUa, vec![key(1)], *permit, ()),
+            Err(DispatchError::ReadBusy)
+        ));
+        let keys = vec![key(2), key(1), key(2)];
+        let request = engine
+            .send_due_read(sid(1), Protocol::OpcUa, keys, *permit, ())
+            .unwrap();
+        let pending = &engine.requests[&(owner(1), request)];
+        assert_eq!(
+            pending
+                .read_coverage
+                .iter()
+                .map(|(key, _)| *key)
+                .collect::<Vec<_>>(),
+            [key(1), key(2)]
+        );
+        assert!(engine.session(sid(1)).unwrap().reserved_read.is_none());
+    }
+
+    #[test]
     fn stale_cached_poll_permit_cannot_dispatch() {
         let now = Instant::now();
         let mut engine = cached_poll_engine(now);
@@ -4737,6 +4677,43 @@ mod tests {
         };
         assert!(engine.accept_at(&late, now).is_err());
         assert_eq!(captured.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn disconnect_releases_reserved_read_before_ack_and_preserves_items() {
+        let now = Instant::now();
+        let mut engine = cached_poll_engine(now);
+        let observed = terminal_observer(&mut engine);
+        engine.request_refresh(sid(1), key(1)).unwrap();
+        assert!(matches!(
+            engine.due(now, Duration::ZERO, None).as_slice(),
+            [Due::Read { .. }]
+        ));
+        let request = engine
+            .send(sid(1), Protocol::OpcUa, CommandKind::Disconnect, ())
+            .unwrap();
+        let view = engine.session(sid(1)).unwrap();
+        assert_eq!(view.state, SessionState::Connected);
+        assert!(view.connection_id.is_none());
+        assert!(!view.read_in_flight && view.reserved_read.is_none());
+        assert_eq!(observed.lock().unwrap().len(), 2);
+
+        engine
+            .accept_at(
+                &Event {
+                    owner: owner(1),
+                    origin: Origin::Reply(request),
+                    kind: EventKind::Disconnected {
+                        reason: BackendMsg::NoConnection,
+                    },
+                },
+                now,
+            )
+            .unwrap();
+        let view = engine.session(sid(1)).unwrap();
+        assert_eq!(view.state, SessionState::Disconnected);
+        assert!(view.items.contains_key(&key(1)) && view.items.contains_key(&key(2)));
+        assert_eq!(observed.lock().unwrap().len(), 2);
     }
 
     #[test]
@@ -5738,33 +5715,11 @@ mod tests {
         let request = rid(42);
         engine.requests.insert(
             (Owner::Discovery, request),
-            PendingRequest {
-                operation: Operation::Discover,
-                sent: Instant::now(),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx: (),
-            },
+            PendingRequest::new(Operation::Discover, Instant::now(), ()),
         );
         engine.requests.insert(
             (Owner::Session(session), request),
-            PendingRequest {
-                operation: Operation::Read,
-                sent: Instant::now(),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx: (),
-            },
+            PendingRequest::new(Operation::Read, Instant::now(), ()),
         );
         let discovery = Event {
             owner: Owner::Discovery,
@@ -5791,18 +5746,11 @@ mod tests {
         let request = rid(12);
         engine.requests.insert(
             (Owner::Discovery, request),
-            PendingRequest {
-                operation: Operation::Discover,
-                sent: Instant::now() - Duration::from_secs(100),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx: (),
-            },
+            PendingRequest::new(
+                Operation::Discover,
+                Instant::now() - Duration::from_secs(100),
+                (),
+            ),
         );
         assert!(engine.expire_requests(Instant::now(), 1).is_empty());
         let event = engine.route_events.pop_front().unwrap();
@@ -6023,18 +5971,7 @@ mod tests {
         );
         engine.requests.insert(
             (owner(1), rid(5)),
-            PendingRequest {
-                operation: Operation::Connect,
-                sent: Instant::now(),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx: (),
-            },
+            PendingRequest::new(Operation::Connect, Instant::now(), ()),
         );
         engine.on_da_route_lost(sid(1), DaRouteError::HelperUnavailable("lost".into()));
         let event = engine.route_events.pop_front().unwrap();
@@ -6073,18 +6010,7 @@ mod tests {
         engine.sessions.insert(sid(1), view);
         engine.requests.insert(
             (owner(1), rid(7)),
-            PendingRequest {
-                operation: Operation::Write,
-                sent: Instant::now(),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx: (),
-            },
+            PendingRequest::new(Operation::Write, Instant::now(), ()),
         );
         engine.on_da_route_lost(sid(1), DaRouteError::HelperUnavailable("lost".into()));
         assert!(!engine.has_pending(owner(1), rid(7)));
@@ -6134,18 +6060,11 @@ mod tests {
         engine.sessions.insert(sid(1), view);
         engine.requests.insert(
             (owner(1), rid(19)),
-            PendingRequest {
-                operation: Operation::Read,
-                sent: Instant::now() - Duration::from_secs(100),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx: (),
-            },
+            PendingRequest::new(
+                Operation::Read,
+                Instant::now() - Duration::from_secs(100),
+                (),
+            ),
         );
         engine.expire_requests(Instant::now(), 1);
         engine.expire_requests(Instant::now(), 1);
@@ -6185,18 +6104,11 @@ mod tests {
         engine.sessions.insert(sid(1), view);
         engine.requests.insert(
             (owner(1), rid(9)),
-            PendingRequest {
-                operation: Operation::AddItems,
-                sent: Instant::now() - Duration::from_secs(100),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx: (),
-            },
+            PendingRequest::new(
+                Operation::AddItems,
+                Instant::now() - Duration::from_secs(100),
+                (),
+            ),
         );
         engine.pending_adds.entry(owner(1)).or_default().insert(
             rid(9),
@@ -7515,18 +7427,7 @@ mod tests {
             .unwrap();
         engine.requests.insert(
             (owner(1), rid(50)),
-            PendingRequest {
-                operation: Operation::AddItems,
-                sent: Instant::now(),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx: (),
-            },
+            PendingRequest::new(Operation::AddItems, Instant::now(), ()),
         );
         engine.pending_adds.entry(owner(1)).or_default().insert(
             rid(50),
@@ -7626,18 +7527,7 @@ mod tests {
         engine.sessions.get_mut(&sid(1)).unwrap().state = SessionState::Connecting;
         engine.requests.insert(
             (owner(1), rid(78)),
-            PendingRequest {
-                operation: Operation::Connect,
-                sent: Instant::now(),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx: (),
-            },
+            PendingRequest::new(Operation::Connect, Instant::now(), ()),
         );
         engine
             .accept(&Event {
@@ -7808,18 +7698,7 @@ mod tests {
             let second = rid(99);
             engine.requests.insert(
                 (owner(1), second),
-                PendingRequest {
-                    operation: Operation::Read,
-                    sent: now,
-                    read_demands: Vec::new(),
-                    read_terminals: Vec::new(),
-                    da_active: None,
-                    requested_keys: HashSet::new(),
-                    read_coverage: Vec::new(),
-                    read_epoch: None,
-                    write_readback_key: None,
-                    ctx: (),
-                },
+                PendingRequest::new(Operation::Read, now, ()),
             );
             let kind = if first_is_error {
                 EventKind::Error {
@@ -7871,18 +7750,7 @@ mod tests {
         engine.sessions.insert(sid(1), view);
         engine.requests.insert(
             (owner(1), rid(22)),
-            PendingRequest {
-                operation: Operation::Read,
-                sent: Instant::now(),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx: (),
-            },
+            PendingRequest::new(Operation::Read, Instant::now(), ()),
         );
         engine
             .accept(&Event {
@@ -7922,18 +7790,7 @@ mod tests {
         engine.sessions.insert(sid(1), view);
         engine.requests.insert(
             (owner(1), rid(22)),
-            PendingRequest {
-                operation: Operation::Read,
-                sent: Instant::now(),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx: (),
-            },
+            PendingRequest::new(Operation::Read, Instant::now(), ()),
         );
         engine
             .accept(&Event {
@@ -7997,18 +7854,7 @@ mod tests {
         engine.sessions.insert(sid(1), view);
         engine.requests.insert(
             (owner(1), rid(8)),
-            PendingRequest {
-                operation: Operation::Read,
-                sent: Instant::now(),
-                read_demands: Vec::new(),
-                read_terminals: Vec::new(),
-                da_active: None,
-                requested_keys: HashSet::new(),
-                read_coverage: Vec::new(),
-                read_epoch: None,
-                write_readback_key: None,
-                ctx: (),
-            },
+            PendingRequest::new(Operation::Read, Instant::now(), ()),
         );
         engine.shutdown();
         assert!(
