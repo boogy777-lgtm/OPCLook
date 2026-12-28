@@ -98,6 +98,13 @@ function Assert-Installation($Scope, $Other, [switch]$Cli, [switch]$Helper, [swi
     foreach ($path in $Scope.Registration, "$app\unins000.exe", "$app\unins000.dat") {
         if (!(Test-Path -LiteralPath $path)) { throw "Missing installation record: $path" }
     }
+    if ($Docs) {
+        $config = Get-Content -Raw -LiteralPath "$app\docs\opencode.jsonc" | ConvertFrom-Json
+        $server = $config.mcp.servers.opclook
+        if (!$config.experimental.mcp_apps -or !$server.codemode -or $server.command[1] -ne 'mcp') {
+            throw 'Invalid OPCLook Live Monitor configuration'
+        }
+    }
     foreach ($file in Get-ChildItem -LiteralPath $Package -File -Recurse) {
         $relative = [IO.Path]::GetRelativePath($Package, $file.FullName)
         $expected = switch -Wildcard ($relative) {

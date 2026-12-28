@@ -317,3 +317,376 @@ fn log_filter_pairs_each_open_code_request_and_result_without_matching_text() {
     app.journal.filter(LogSource::All, "", "");
     assert_eq!(app.journal.visible_len(), app.journal.entries().len());
 }
+
+// The external browser/stdio harness supplies a disposable profile. This is
+// the real GUI model + IPC server, with synthetic OPC dispatch replies only.
+#[test]
+#[ignore = "Driven by the Live Monitor integration harness in an isolated profile"]
+fn monitor_fixture() {
+    use crate::app::RowQuality;
+    use crate::bff::model::{
+        CommandKind, DataValue, ItemInfo, Owner, Quality, ValueOrigin, ValueTimes,
+    };
+    use chrono::Utc;
+    use std::io::Write;
+
+    let home = std::env::var_os("OPCLOOK_MONITOR_PROFILE").unwrap();
+    assert!(std::path::Path::new(&home).is_absolute());
+    for name in ["HOME", "LOCALAPPDATA"] {
+        assert_eq!(std::env::var_os(name).as_ref(), Some(&home));
+    }
+    let count = std::env::var("OPCLOOK_MONITOR_FIXTURE")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    assert!(matches!(count, 10 | 100 | 1000 | 10000));
+    let mut app = App::new_test();
+    app.record_dispatches_for_test();
+    let da = ONE.successor().unwrap();
+    app.seed_session(
+        ONE,
+        EndpointSpec::ua("opc.tcp://plc-01.example.invalid:4840/MPD"),
+    );
+    app.seed_session(da, EndpointSpec::da("SCADA-02", "Demo.OPC.2"));
+    app.active_session = Some(ONE);
+    let tags = [
+        ("PT101", "Давление на входе", 12.48),
+        ("PT102", "Давление на выходе", 9.18),
+        ("FT103", "Расход раствора", 31.7),
+        ("TT104", "Температура масла", 42.0),
+        ("ZT105", "Положение штуцера", 66.5),
+        ("CNT106", "Счётчик импульсов", 0.0),
+        ("ST107", "Обороты насоса", 85.0),
+        ("LT108", "Уровень в ёмкости", 74.2),
+        ("PT109", "Давление масла", 2.85),
+        ("TT110", "Температура раствора", 27.1),
+    ];
+    for (sid, size, prefix) in [(ONE, count, "ns=2;s="), (da, 10, "")] {
+        for i in 0..size {
+            let (tag, name, value) = tags[i % tags.len()];
+            let id = format!("{prefix}Line{:03}.{tag}", 1 + i / tags.len());
+            let name = if i == 127 {
+                "INERT <img src=x onerror=alert(1)>"
+            } else {
+                name
+            };
+            let signal = if i == 5 {
+                Signal::U64(u64::MAX)
+            } else {
+                Signal::F64(value)
+            };
+            app.seed_row(sid, &id, name, signal);
+        }
+    }
+    let now = Utc::now();
+    for (idx, row) in app.rows_mut_for_test().iter_mut().enumerate() {
+        let i = if row.session == da { idx - count } else { idx };
+        let (ua, label, classic) = match i % 100 {
+            1 => (0x808a_0000, "BadNotConnected", 0x08),
+            2 => (0x4090_0000, "UncertainLastUsableValue", 0x44),
+            3 => (0x8032_0000, "BadWaitingForInitialData", 0x20),
+            _ => (0, "Good", 0xc0),
+        };
+        row.quality = if i % 100 == 4 {
+            RowQuality::Error("BadNoCommunication".into())
+        } else if row.session == ONE {
+            RowQuality::Server(Quality::from_ua(ua, label))
+        } else {
+            RowQuality::Server(Quality::from_da(classic))
+        };
+        row.data_type = Some(if i == 5 { "UInt64" } else { "Double" }.into());
+        row.timestamp = Some(now - chrono::Duration::milliseconds((i % 41 + 3) as i64));
+        row.times.received_at = Some(now);
+    }
+    app.sync_fixture_sessions();
+    let inbox = if std::env::var("OPCLOOK_MONITOR_INBOX").as_deref() == Ok("1") {
+        // Explicit test-only mode for CI sandboxes without OS sockets.
+        // Keep the actual request decoder, queue, deadlines and GUI handler.
+        let (sender, inbox) = mpsc::sync_channel(16);
+        app.control = Some(Box::new(Control::new(inbox, None)));
+        Some(sender)
+    } else {
+        app.start_control();
+        assert!(app.control.is_some());
+        None
+    };
+
+    fn children(node: &str, protocol: Protocol) -> Vec<BrowseNode> {
+        let prefix = if protocol == Protocol::OpcUa {
+            "ns=2;s="
+        } else {
+            ""
+        };
+        let definitions: &[(&str, &str, bool)] = match node.strip_prefix(prefix).unwrap_or(node) {
+            "" => &[
+                ("Pump", "Насосная станция", true),
+                ("Choke", "Дроссельный манифольд", true),
+                ("Diag", "Диагностика", true),
+            ],
+            "Pump" => &[
+                ("Pump.Drive", "Привод", true),
+                ("Pump.PT201", "Давление нагнетания", false),
+                ("Pump.FT202", "Подача насоса", false),
+            ],
+            "Pump.Drive" => &[
+                ("Pump.Drive.ST203", "Частота вращения", false),
+                ("Pump.Drive.IT204", "Ток двигателя", false),
+            ],
+            "Choke" => &[
+                ("Choke.ZT301", "Положение клапана", false),
+                ("Choke.PT302", "Давление перед клапаном", false),
+            ],
+            "Diag" => &[
+                ("Diag.Counter", "Счётчик циклов", false),
+                ("Diag.ScanMs", "Время цикла", false),
+            ],
+            _ => &[],
+        };
+        definitions
+            .iter()
+            .map(|(id, name, branch)| BrowseNode {
+                node_id: format!("{prefix}{id}"),
+                name: (*name).into(),
+                kind: if *branch {
+                    NodeKind::Branch
+                } else {
+                    NodeKind::Item
+                },
+                has_children: *branch,
+            })
+            .collect()
+    }
+
+    let (done, stop) = mpsc::sync_channel(1);
+    println!("OPCLOOK_FIXTURE_READY");
+    std::io::stdout().flush().unwrap();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Read};
+        let mut input = std::io::stdin().lock();
+        let mut frame = Vec::new();
+        loop {
+            frame.clear();
+            let mut reader = input.by_ref().take(opclook_control::MAX_REQUEST as u64 + 2);
+            if reader.read_until(b'\n', &mut frame).is_err() || !frame.ends_with(b"\n") {
+                break;
+            }
+            let Some(tx) = &inbox else {
+                break;
+            };
+            frame.pop();
+            if frame.last() == Some(&b'\r') {
+                frame.pop();
+            }
+            let response = host::encode(host::forward(tx, &frame));
+            let mut output = std::io::stdout().lock();
+            if output.write_all(&response).is_err()
+                || output.write_all(b"\n").is_err()
+                || output.flush().is_err()
+            {
+                break;
+            }
+        }
+        let _ = done.try_send(());
+    });
+    let until = Instant::now() + Duration::from_secs(240);
+    let mut processed = 0;
+    while Instant::now() < until && matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+        // Drive only GUI automation and the real folder state machine. Never
+        // schedule background OPC reads, reconnects or physical adapters.
+        if app.poll_control() | app.pump_tree_browses()
+            || !app.add_children.is_empty()
+            || app.control.as_ref().is_some_and(|c| !c.jobs.is_empty())
+        {
+            let commands = app.dispatched_for_test();
+            let start = processed;
+            processed = commands.len();
+            for cmd in commands.into_iter().skip(start) {
+                let (Owner::Session(sid), Some(request)) = (cmd.owner, cmd.request_id) else {
+                    continue;
+                };
+                match cmd.kind {
+                    CommandKind::Browse { node_id, .. } => {
+                        let children = children(&node_id, cmd.protocol);
+                        app.on_event_for_test_with_request(
+                            sid,
+                            request,
+                            EventKind::Browse { node_id, children },
+                        );
+                    }
+                    CommandKind::AddItems { items } => {
+                        let results = items
+                            .iter()
+                            .map(|item| {
+                                (
+                                    item.key,
+                                    Ok(ItemInfo {
+                                        da_access_rights: (cmd.protocol == Protocol::OpcDa)
+                                            .then_some(1),
+                                        ua_binding: None,
+                                        data_type: Some("Double".into()),
+                                        type_id: None,
+                                        writable: false,
+                                    }),
+                                )
+                            })
+                            .collect();
+                        app.on_event_for_test_with_request(
+                            sid,
+                            request,
+                            EventKind::AddItems { results },
+                        );
+                        let now = Utc::now();
+                        let values = items
+                            .iter()
+                            .map(|item| {
+                                (
+                                    item.key,
+                                    DataValue {
+                                        value: Signal::F64(18.25),
+                                        quality: if cmd.protocol == Protocol::OpcUa {
+                                            Quality::from_ua(0, "Good")
+                                        } else {
+                                            Quality::from_da(0xc0)
+                                        },
+                                        timestamp: Some(now),
+                                        times: if cmd.protocol == Protocol::OpcUa {
+                                            ValueTimes::ua(
+                                                Some(now),
+                                                Some(now),
+                                                now,
+                                                ValueOrigin::Subscription,
+                                            )
+                                        } else {
+                                            ValueTimes::da(
+                                                Some(now),
+                                                now,
+                                                ValueOrigin::Subscription,
+                                            )
+                                        },
+                                        reason: None,
+                                    },
+                                )
+                            })
+                            .collect();
+                        app.on_synced_event_for_test_at(sid, EventKind::Values { values });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    drop(app);
+}
+
+fn ui_epoch(app: &mut App, tx: &SyncSender<Incoming>) -> String {
+    let list = enqueue(tx, Operation::UiSessions, deadline());
+    assert!(!app.poll_control());
+    let data = list.try_recv().unwrap().unwrap();
+    data["sessions"][0]["epoch"].as_str().unwrap().to_owned()
+}
+
+fn ui_snapshot(epoch: &str, keys: Vec<u64>) -> Operation {
+    Operation::UiSnapshot {
+        session: ONE.get(),
+        epoch: epoch.to_owned(),
+        offset: 0,
+        limit: 20,
+        keys,
+        filter: None,
+        quality: None,
+        sort: None,
+        desc: false,
+    }
+}
+
+#[test]
+fn monitor_cache_read_is_quiet_and_cannot_retarget_selection_after_restart() {
+    let (mut app, tx) = desktop();
+    let other = ONE.successor().unwrap();
+    let key = app.seed_row(ONE, "A", "A", Signal::I64(i64::MIN));
+    app.seed_session(other, EndpointSpec::ua(URL));
+    let foreign = app.seed_row(other, "A", "A", Signal::I64(5));
+    let journal_size = app.journal.entries().len();
+    let epoch = ui_epoch(&mut app, &tx);
+    let read = |key| ui_snapshot(&epoch, vec![u64::from(key)]);
+    let ok = enqueue(&tx, read(key.get()), deadline());
+    let wrong = enqueue(&tx, read(foreign.get()), deadline());
+    let late = enqueue(&tx, read(key.get()), Instant::now());
+    assert!(!app.poll_control());
+    let data = ok.try_recv().unwrap().unwrap();
+    assert_eq!(data["rows"][0][4], i64::MIN.to_string());
+    assert_eq!(data["total"], 1);
+    assert_eq!(wrong.try_recv().unwrap(), Err("watch_changed"));
+    assert_eq!(late.try_recv().unwrap(), Err("timeout"));
+    assert_eq!(app.journal.entries().len(), journal_size);
+    assert!(app.dispatched_for_test().is_empty());
+    assert_eq!(app.active_session, Some(other));
+
+    let (mut replacement, fresh_tx) = desktop();
+    assert_eq!(replacement.seed_row(ONE, "A", "A", Signal::I64(77)), key);
+    let stale = enqueue(&fresh_tx, read(key.get()), deadline());
+    assert!(!replacement.poll_control());
+    assert_eq!(stale.try_recv().unwrap(), Err("session_changed"));
+    assert!(replacement.dispatched_for_test().is_empty());
+
+    app.session_mut(ONE).unwrap().context_generation = Some(2);
+    let changed = enqueue(
+        &tx,
+        Operation::UiWatch {
+            session: ONE.get(),
+            epoch,
+            nodes: vec!["B".into()],
+            folder: None,
+            limit: 0,
+        },
+        deadline(),
+    );
+    assert!(app.poll_control());
+    assert_eq!(changed.try_recv().unwrap(), Err("session_changed"));
+    assert!(app.dispatched_for_test().is_empty());
+}
+
+#[test]
+fn monitor_browse_pages_use_the_same_correlated_response_and_validate_epoch() {
+    let (mut app, tx) = desktop();
+    let epoch = ui_epoch(&mut app, &tx);
+    let browse = || Operation::UiBrowse {
+        session: ONE.get(),
+        epoch: epoch.clone(),
+        node: None,
+        offset: 1,
+        limit: 1,
+    };
+    let page = enqueue(&tx, browse(), deadline());
+    assert!(app.poll_control());
+    let id = app.pending_request_ids_for_test(ONE)[0];
+    let children = ["A", "B", "C"]
+        .into_iter()
+        .map(|name| BrowseNode {
+            node_id: name.into(),
+            name: name.into(),
+            kind: NodeKind::Item,
+            has_children: false,
+        })
+        .collect();
+    app.on_event_for_test_with_request(
+        ONE,
+        id,
+        EventKind::Browse {
+            node_id: String::new(),
+            children,
+        },
+    );
+    app.poll_control();
+    let data = page.try_recv().unwrap().unwrap();
+    assert_eq!(data["rows"][0][0], "B");
+    assert_eq!(data["offset"], 1);
+    assert_eq!(data["next"], 2);
+    assert_eq!(data["total"], 3);
+    app.session_mut(ONE).unwrap().visible = false;
+    let hidden = enqueue(&tx, browse(), deadline());
+    app.poll_control();
+    assert_eq!(hidden.try_recv().unwrap(), Err("session_hidden"));
+    assert_eq!(app.dispatched_for_test().len(), 1);
+}

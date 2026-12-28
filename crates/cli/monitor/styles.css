@@ -1,0 +1,242 @@
+:root {
+  color-scheme: light;
+  --bg: #fff;
+  --bar: #f6f7f9;
+  --subtle: #f9fafb;
+  --fg: #1c232d;
+  --muted: #596574;
+  --line: #dce1e8;
+  --soft: #edf0f4;
+  --hover: #edf3fa;
+  --select: #e2efff;
+  --accent: #145dac;
+  --primary: #175dae;
+  --on-primary: white;
+  --good: #087147;
+  --bad: #b63039;
+  --uncertain: #915108;
+  --waiting: #626c83;
+  font: 13px/1.35 "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1c1e22;
+  --bar: #141619;
+  --subtle: #1b1d21;
+  --fg: #edf0f5;
+  --muted: #abb2be;
+  --line: #353940;
+  --soft: #292d33;
+  --hover: #272e38;
+  --select: #243a54;
+  --accent: #84beff;
+  --primary: #9ac9ff;
+  --on-primary: #0c2644;
+  --good: #58da91;
+  --bad: #ff8088;
+  --uncertain: #ffc061;
+  --waiting: #b0b9cf;
+}
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line) transparent }
+[hidden] { display: none !important }
+body {
+  margin: 0; height: 100dvh; min-height: 390px; display: flex;
+  flex-direction: column; background: var(--bg); color: var(--fg);
+  border: 1px solid var(--line); border-radius: 7px; overflow-x: hidden;
+}
+b, strong { font-weight: 600 }
+button, select, input, textarea {
+  border-radius: 5px; background: var(--bg); color: inherit; border: 1px solid var(--line);
+  font: inherit; font-size: 12px; height: 29px; padding: 0 7px; min-width: 0;
+}
+button, select { cursor: pointer }
+button {
+  background: transparent; display: inline-flex; gap: 5px; align-items: center;
+  justify-content: center; flex-shrink: 0; white-space: nowrap; border-color: transparent;
+}
+button:hover:enabled, select:hover:enabled, tr:hover, [role=treeitem]:hover { background-color: var(--hover) }
+:disabled { opacity: .46; cursor: default }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+button[aria-pressed=true]:enabled, [aria-selected=true], [aria-selected=true]:hover {
+  color: var(--accent); background-color: var(--select);
+}
+button[aria-pressed=true]:enabled { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent) }
+svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0 }
+header, .brand, .connection, .controls, .summary, .tools, .actions, .pager, footer, #notice {
+  display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+}
+header, .summary, .tools, .pager { padding: 0 10px; height: 40px }
+header { background: var(--bar); border-radius: 7px 7px 0 0; height: 47px; gap: 14px; border-bottom: 1px solid var(--line) }
+.brand { font-size: 14px; letter-spacing: -.3px; white-space: nowrap; gap: 8px }
+.brand svg { width: 23px; height: 21px; stroke: var(--accent); stroke-width: 2.4 }
+.connection { min-width: 0; flex: 1; gap: 8px }
+#session { flex: 1; max-width: 430px; font-size: 13px }
+#protocol { font-size: 11px; font-weight: 650; color: var(--muted); letter-spacing: .3px; white-space: nowrap }
+#status { white-space: nowrap; color: var(--muted); font-size: 12px }
+#status[data-state=connected] { color: var(--good) }
+#status[data-state=disconnected] { color: var(--bad) }
+body.blocked #rows { opacity: .48 }
+#status::before, .quality::before, .summary .good::before, .summary .bad::before, .summary .waiting::before, .summary .uncertain::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; background: var(--tone, currentColor);
+  border-radius: 50%; flex: none;
+}
+#status::before, .quality::before { margin-right: 6px; vertical-align: 1px }
+.controls { gap: 3px }
+#pause[aria-pressed=true] svg:first-child, #pause[aria-pressed=false] svg:last-child { display: none }
+#notice {
+  background: var(--soft); border-bottom: 1px solid var(--line); padding: 3px 8px 3px 12px;
+  font-size: 12px; color: var(--accent); justify-content: space-between;
+}
+#notice.error { color: var(--bad) }
+#notice span { overflow-wrap: anywhere; max-height: 65px; overflow: auto }
+#notice button, #dismiss, #clear { font-size: 19px }
+.summary { gap: 4px; border-bottom: 1px solid var(--line) }
+.summary button { font-size: 12px; gap: 7px; padding: 0 9px }
+.summary button span { color: var(--muted) }
+.summary button b { font-size: 14px; color: var(--tone, var(--fg)) }
+.good { --tone: var(--good) }
+.bad { --tone: var(--bad) }
+.uncertain { --tone: var(--uncertain) }
+.waiting { --tone: var(--waiting) }
+#updated, .pager { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums }
+#updated { margin-left: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#treeToggle { padding: 0 6px; color: var(--muted); border: 1px solid var(--line); margin-right: 4px }
+#treeToggle[aria-expanded=true] { color: var(--accent) }
+main { display: flex; min-height: 100px; flex: 1 }
+aside, section { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
+aside { width: clamp(210px, 24%, 320px); flex-shrink: 0; background: var(--subtle); border-right: 1px solid var(--line) }
+#watch { flex: 1 }
+.tools { height: 44px }
+.tools strong { margin-right: auto; white-space: nowrap; font-size: 13px }
+.tools button, .controls button { padding: 0 6px }
+.search { position: relative; display: flex; min-width: 0 }
+.search input { padding-left: 29px; width: 100% }
+.search input::placeholder { color: var(--muted); opacity: 1 }
+.search svg { color: var(--muted); position: absolute; top: 6px; left: 8px }
+aside .search { margin: 0 10px 8px }
+#watch .search { flex: 1 1 290px; max-width: 310px }
+#issues, #stale, #copy, #copyText { border-color: var(--line) }
+#issues { padding: 0 10px }
+.sorting { display: flex; position: relative; flex-shrink: 0 }
+.sorting svg { display: none }
+#sort { width: 116px }
+#direction { font-size: 17px; padding: 0 4px }
+#tree { overflow: auto; padding: 3px 6px; flex: 1; font-size: 12px }
+#treeHelp { padding: 9px 12px; line-height: 1.48; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px }
+[role=treeitem] {
+  display: flex; align-items: center; height: 29px; cursor: pointer;
+  padding-right: 6px; border-radius: 4px; white-space: nowrap; user-select: none;
+}
+[role=treeitem] span { overflow: hidden; text-overflow: ellipsis }
+[role=treeitem] .expand { width: 21px; height: 25px; padding: 0; color: var(--muted) }
+[role=treeitem] .expand:hover { color: var(--accent) }
+[role=treeitem][aria-expanded=true] .expand svg { transform: rotate(90deg) }
+[role=treeitem] > svg { width: 15px; color: var(--muted); margin-right: 6px }
+[role=treeitem] > .folder { color: var(--accent) }
+#tree [data-more] { color: var(--accent) }
+#tree [role=treeitem] > span { unicode-bidi: isolate }
+#grid { flex: 1; overflow: auto; position: relative; border-top: 1px solid var(--line) }
+table { width: 100%; table-layout: fixed; border-spacing: 0; text-align: left; font-size: 12px }
+thead { position: sticky; top: 0; z-index: 1; background: var(--bar); color: var(--muted) }
+th, td { padding: 0 7px; height: 30px; border-bottom: 1px solid var(--soft) }
+th { font-weight: 500; border-bottom-color: var(--line) }
+th button { padding: 0; color: inherit; font-size: 11px; max-width: 100%; gap: 2px }
+th[aria-sort=ascending] button::after { content: "↑"; color: var(--accent) }
+th[aria-sort=descending] button::after { content: "↓"; color: var(--accent) }
+th:first-child, td:first-child { width: 32px; text-align: center; padding-right: 0 }
+th:first-child button { width: 100% }
+th:nth-child(3), td:nth-child(3) { text-align: right; width: max(172px, 18%); padding-right: 14px }
+th:nth-child(4) { width: 17% }
+th:nth-child(5), th:nth-child(6) { width: 16% }
+td { cursor: pointer; height: 43px; white-space: nowrap }
+td span, td small, td b { display: block; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate }
+td small { display: block; color: var(--muted); font-size: 10px; margin-top: 1px }
+td:nth-child(n+3) { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px; letter-spacing: -.15px }
+td:nth-child(3) b { font-size: 13px }
+td:nth-child(3) b.long { font-size: 11px }
+td .quality { font: 500 12px/1.3 "Segoe UI", system-ui, sans-serif; color: var(--tone) }
+td .warning { color: var(--uncertain) }
+td input { height: 14px; width: 14px; margin: 0; vertical-align: middle; accent-color: var(--primary); cursor: pointer }
+tbody tr[aria-selected=true] { color: var(--fg); background-color: var(--select) }
+tr[aria-selected=true] td:first-child { box-shadow: inset 2px 0 var(--accent) }
+#empty { display: grid; place-items: center; height: calc(100% - 32px); padding: 12px; color: var(--muted); text-align: center }
+.pager { border-top: 1px solid var(--line); height: 34px; gap: 3px }
+.pager button { font-size: 19px; line-height: 1; width: 28px }
+#selected { margin-right: auto }
+footer { justify-content: space-between; padding: 9px 12px; border-top: 1px solid var(--line); background: var(--bar); border-radius: 0 0 7px 7px; gap: 15px }
+#inspector { min-width: 0; font-size: 12px; color: var(--muted); min-height: 37px; display: flex; flex-direction: column; gap: 3px; max-height: 91px; overflow: auto; overflow-wrap: anywhere }
+#inspector b { color: var(--fg) }
+#inspector .issue { color: var(--uncertain) }
+.actions button { padding: 0 11px; height: 32px; font-size: 12px }
+#prepare, #send { border-color: var(--primary); color: var(--on-primary); background: var(--primary); font-weight: 600 }
+#prepare:hover:enabled, #send:hover:enabled { filter: brightness(1.1) }
+dialog {
+  width: min(94vw, 545px); padding: 0 14px 14px; background: var(--bg);
+  color: var(--fg); border: 1px solid var(--line); border-radius: 8px;
+}
+dialog::backdrop { background: rgb(0 0 0 / 40%) }
+dialog .tools { padding: 0 }
+dialog textarea { width: 100%; height: auto; resize: vertical; padding: 8px; line-height: 1.6; background: var(--subtle); font: 12px/1.6 monospace }
+dialog p { color: var(--muted); font-size: 12px }
+dialog .actions { justify-content: flex-end; flex-wrap: wrap }
+@media (max-width: 1020px) {
+  header { gap: 9px }
+  .brand { font-size: 13px }
+  #watch .tools strong, th:nth-child(6), td:nth-child(6) { display: none }
+  th:nth-child(4) { width: 19% }
+  th:nth-child(5) { width: 20% }
+  th:nth-child(3), td:nth-child(3) { width: max(155px, 20%) }
+}
+@media (max-width: 855px) {
+  .brand { display: none }
+  th:nth-child(5), td:nth-child(5) { display: none }
+  th:nth-child(4) { width: clamp(100px, 24%, 145px) }
+  th:nth-child(3), td:nth-child(3) { width: max(145px, 24%) }
+  .sorting { border-radius: 5px; border: 1px solid var(--line); width: 31px; height: 29px; align-items: center; justify-content: center }
+  .sorting svg { display: block }
+  .sorting:focus-within { outline: 2px solid var(--accent) }
+  .sorting.active { background: var(--select); color: var(--accent) }
+  #sort { width: 100%; position: absolute; inset: 0; opacity: 0 }
+  .summary button { padding: 0 5px; gap: 5px }
+  #inspector { max-height: 112px }
+  footer { gap: 8px }
+}
+@media (max-width: 685px) {
+  aside { width: 100%; border-right: none }
+  aside:not([hidden]) + #watch { display: none }
+  #updated { display: none }
+  .summary { justify-content: space-between }
+  footer { flex-direction: column; align-items: stretch }
+  .actions { justify-content: flex-end }
+  #inspector { max-height: 80px }
+}
+@media (max-width: 540px) {
+  header { flex-wrap: wrap; height: auto; padding: 6px 8px; gap: 4px }
+  .connection { display: contents }
+  #session { flex: 1 1 68%; max-width: 100% }
+  #status { order: 2; margin-right: auto }
+  .controls { order: 3 }
+  .summary { height: 50px; padding: 0 5px; gap: 0 }
+  .summary button:not(#treeToggle) { flex-direction: column-reverse; gap: 0; height: 43px; font-size: 11px; padding: 1px 5px }
+  .summary button::before { display: none !important }
+  #treeToggle { margin-right: 0 }
+  #watch .tools { gap: 4px; padding: 0 7px }
+  #issues { padding: 0 6px }
+  #issues span { display: none }
+  #direction { padding: 0 3px }
+  .actions button { padding: 0 8px }
+  .pager, footer { padding-inline: 8px }
+  .pager { font-size: 11px }
+  #inspector { font-size: 11px }
+  th, td { padding-inline: 4px }
+  th:first-child, td:first-child { width: 25px }
+  th:nth-child(3), td:nth-child(3) { width: 25%; padding-right: 8px }
+  th:nth-child(4) { width: 94px }
+  th button { font-size: 10px }
+}
+@media (max-width: 355px) {
+  .actions button { font-size: 11px; padding: 0 5px }
+  .summary button:not(#treeToggle) { padding-inline: 2px }
+  #copy svg, #all { display: none }
+}

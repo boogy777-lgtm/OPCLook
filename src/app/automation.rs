@@ -15,6 +15,7 @@ use host::Incoming;
 use opclook_control::Source;
 use opclook_control::{DEFAULT_LIMIT, Operation, transport};
 use serde_json::{Value, json};
+use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::time::Instant;
@@ -29,6 +30,7 @@ pub(super) struct Control {
     inbox: Receiver<Incoming>,
     jobs: Vec<Job>,
     next_id: u64,
+    instance: RandomState,
     _listener: Option<transport::Server>,
 }
 
@@ -48,6 +50,7 @@ enum Stage {
     },
     Browse {
         request: RequestId,
+        offset: Option<u32>,
         limit: u16,
         result: Option<Outcome>,
     },
@@ -93,6 +96,7 @@ impl Control {
             inbox,
             jobs: Vec::new(),
             next_id: 1,
+            instance: RandomState::new(),
             _listener: listener,
         }
     }
@@ -113,10 +117,73 @@ impl Control {
             let Ok(incoming) = self.inbox.try_recv() else {
                 break;
             };
-            self.accept(app, incoming);
-            changed = true;
+            // Polling the cache must not invalidate Rune frames or flood
+            // the journal. User actions (browse, add) still get full traces.
+            if matches!(
+                incoming.request.op,
+                Operation::UiSessions | Operation::UiSnapshot { .. }
+            ) {
+                let result = if Instant::now() >= incoming.deadline {
+                    Err("timeout")
+                } else {
+                    self.read_cache(app, incoming.request.op)
+                };
+                let _ = incoming.reply.try_send(result);
+            } else {
+                self.accept(app, incoming);
+                changed = true;
+            }
         }
         changed
+    }
+
+    // Fresh per listener. Binds numeric IDs to this GUI and its current
+    // connection, including UA recovery. This is a freshness check only;
+    // authentication remains at the private transport boundary.
+    fn epoch(&self, app: &App, sid: SessionId) -> Option<String> {
+        let generation = app.session(sid)?.context_generation?;
+        let epoch = self
+            .instance
+            .hash_one((sid, generation, app.engine.connection_id(sid)));
+        Some(format!("{epoch:016x}"))
+    }
+
+    fn check_epoch(&self, app: &App, session: u64, epoch: &str) -> Result<SessionId, &'static str> {
+        let sid = existing(app, session)?;
+        if self.epoch(app, sid).as_deref() != Some(epoch) {
+            return Err("session_changed");
+        }
+        Ok(sid)
+    }
+
+    fn read_cache(&self, app: &App, op: Operation) -> Outcome {
+        match op {
+            Operation::UiSessions => Ok(session_list(app, Some(self))),
+            Operation::UiSnapshot {
+                session,
+                epoch,
+                offset,
+                limit,
+                keys,
+                filter,
+                quality,
+                sort,
+                desc,
+            } => {
+                let sid = self.check_epoch(app, session, &epoch)?;
+                let query = watch::Page {
+                    offset,
+                    limit,
+                    keys: &keys,
+                    filter: filter.as_deref(),
+                    quality: quality.as_deref(),
+                    sort: sort.as_deref(),
+                    desc,
+                };
+                query.read(app, sid)
+            }
+            _ => Err("invalid_request"),
+        }
     }
 
     fn accept(&mut self, app: &mut App, incoming: Incoming) {
@@ -165,7 +232,26 @@ impl Control {
         op: Operation,
         inventory: Result<Vec<crate::net::AdapterInfo>, &'static str>,
     ) -> Result<Started, &'static str> {
+        let offset = match &op {
+            Operation::UiBrowse {
+                session,
+                epoch,
+                offset,
+                ..
+            } => {
+                self.check_epoch(app, *session, epoch)?;
+                Some(*offset)
+            }
+            Operation::UiWatch { session, epoch, .. } => {
+                self.check_epoch(app, *session, epoch)?;
+                None
+            }
+            _ => None,
+        };
         match op {
+            Operation::UiSessions | Operation::UiSnapshot { .. } => {
+                self.read_cache(app, op).map(Started::Immediate)
+            }
             Operation::Ping => Ok(Started::Immediate(json!({"v":opclook_control::VERSION}))),
             Operation::Sessions => Ok(Started::Immediate(sessions(app))),
             Operation::Network { adapter, ip } => {
@@ -193,7 +279,13 @@ impl Control {
                 }
                 Ok(Started::Pending(sid, Stage::Connect { folder }))
             }
-            Operation::Browse {
+            Operation::UiBrowse {
+                session,
+                node,
+                limit,
+                ..
+            }
+            | Operation::Browse {
                 session,
                 node,
                 limit,
@@ -207,12 +299,20 @@ impl Control {
                     sid,
                     Stage::Browse {
                         request,
+                        offset,
                         limit,
                         result: None,
                     },
                 ))
             }
-            Operation::Watch {
+            Operation::UiWatch {
+                session,
+                nodes,
+                folder,
+                limit,
+                ..
+            }
+            | Operation::Watch {
                 session,
                 nodes,
                 folder,
@@ -246,6 +346,7 @@ impl Control {
             }
             if let Stage::Browse {
                 request: expected,
+                offset,
                 limit,
                 result,
             } = &mut job.stage
@@ -255,7 +356,8 @@ impl Control {
                     EventKind::Browse { children, .. } => {
                         let mut budget = opclook_control::MAX_RESPONSE.saturating_sub(1024);
                         let mut rows = Vec::with_capacity(children.len().min(usize::from(*limit)));
-                        for n in children.iter().take(usize::from(*limit)) {
+                        let start = offset.unwrap_or_default() as usize;
+                        for n in children.iter().skip(start).take(usize::from(*limit)) {
                             let name = short(&n.name, 256);
                             let node = (n.node_id.len() <= 2048).then_some(n.node_id.as_str());
                             let cost = 32
@@ -271,12 +373,22 @@ impl Control {
                             };
                             rows.push(json!([node, name, kind, n.has_children]));
                         }
+                        let end = start.saturating_add(rows.len());
                         let mut data = json!({
                             "session": session.get(), "total":children.len(),
-                            "truncated":rows.len()<children.len(),
+                            "truncated":end<children.len(),
                             "columns":["node","name","kind","has_children"]
                         });
                         if let Some(fields) = data.as_object_mut() {
+                            if offset.is_some() {
+                                fields.insert("offset".into(), start.into());
+                                fields.insert(
+                                    "next".into(),
+                                    ((end < children.len()) && end > start)
+                                        .then_some(end)
+                                        .into(),
+                                );
+                            }
                             fields.insert("rows".into(), Value::Array(rows));
                         }
                         Ok(data)
@@ -370,15 +482,23 @@ fn live(app: &App, session: u64) -> Result<SessionId, &'static str> {
 }
 
 fn sessions(app: &App) -> Value {
+    session_list(app, None)
+}
+
+fn state_name(app: &App, id: SessionId, state: SessionState) -> &'static str {
+    match state {
+        SessionState::Connected if app.recovering(id) => "recovering",
+        SessionState::Connected => "connected",
+        SessionState::Connecting => "connecting",
+        SessionState::Disconnected => "disconnected",
+    }
+}
+
+fn session_list(app: &App, control: Option<&Control>) -> Value {
     let mut visible = app.sessions.iter().filter(|s| s.visible);
     let mut rows = Vec::new();
     for session in visible.by_ref().take(100) {
-        let state = match session.state {
-            SessionState::Connected if app.recovering(session.id) => "recovering",
-            SessionState::Connected => "connected",
-            SessionState::Connecting => "connecting",
-            SessionState::Disconnected => "disconnected",
-        };
+        let state = state_name(app, session.id, session.state);
         // Keep credentials, query strings, and security material out of IPC.
         let endpoint = session.endpoint();
         let address = endpoint
@@ -391,11 +511,17 @@ fn sessions(app: &App) -> Value {
             Protocol::OpcUa => "ua",
             Protocol::OpcDa => "da",
         };
-        rows.push(json!({
+        let mut row = json!({
             "session":session.id.get(),"protocol":protocol,
             "address":short(address,512),"host":short(&endpoint.host,256),
             "ip":endpoint.ua_bind.as_ref().map(|b|b.local_ip),"state":state,
-        }));
+        });
+        if let Some(control) = control
+            && let Some(fields) = row.as_object_mut()
+        {
+            fields.insert("epoch".into(), control.epoch(app, session.id).into());
+        }
+        rows.push(row);
     }
     let mut data = json!({"active":app.active_session.map(SessionId::get),"truncated":visible.next().is_some()});
     if let Some(fields) = data.as_object_mut() {
@@ -420,6 +546,8 @@ fn description(op: &Operation) -> String {
     let (name, adapter, ip) = match op {
         Operation::Ping => return "ping".into(),
         Operation::Sessions => return "sessions".into(),
+        Operation::UiSessions => return "ui_sessions".into(),
+        Operation::UiSnapshot { .. } => return "ui_snapshot".into(),
         Operation::Network { adapter, ip } => ("network", adapter, ip),
         Operation::Connect {
             url,
@@ -431,7 +559,13 @@ fn description(op: &Operation) -> String {
             option("--folder ", folder.as_deref());
             ("connect", adapter, ip)
         }
-        Operation::Browse {
+        Operation::UiBrowse {
+            session,
+            node,
+            limit,
+            ..
+        }
+        | Operation::Browse {
             session,
             node,
             limit,
@@ -449,7 +583,14 @@ fn description(op: &Operation) -> String {
             let flag = if *issues { " --issues" } else { "" };
             return format!("inspect {session}{out}{flag} --limit {limit}");
         }
-        Operation::Watch {
+        Operation::UiWatch {
+            session,
+            nodes,
+            folder,
+            limit,
+            ..
+        }
+        | Operation::Watch {
             session,
             nodes,
             folder,

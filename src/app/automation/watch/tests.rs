@@ -337,3 +337,140 @@ fn ipc_and_watch_surface_unknown_da_outcomes_without_losing_native_quality() {
     app.set_watch_filter(WatchFilter::LocalError);
     assert_eq!(app.row_key(0), Some(key));
 }
+
+#[test]
+fn monitor_page_sorts_exact_large_counters_and_bounds_projection_at_every_scale() {
+    let mut app = desktop();
+    let mut loaded = 0;
+    for size in [10usize, 100, 1_000, 10_000] {
+        for i in loaded..size {
+            app.seed_row(
+                SID,
+                &format!("PT-{i:05}"),
+                "Давление",
+                Value::U64(u64::MAX - i as u64),
+            );
+        }
+        loaded = size;
+        let query = Page {
+            sort: Some("value"),
+            offset: (size - 7) as u32,
+            limit: 4,
+            ..Page::default()
+        };
+        let page = query.read(&app, SID).unwrap();
+        assert_eq!(page["total"], size);
+        assert_eq!(page["matching"], size);
+        assert_eq!(page["good"], size);
+        assert_eq!(page["next"], size - 3);
+        assert_eq!(page["rows"][0][4], (u64::MAX - 6).to_string());
+        assert_eq!(page["rows"][3][4], (u64::MAX - 3).to_string());
+        let next = Page {
+            offset: (size - 3) as u32,
+            ..query
+        };
+        let last = next.read(&app, SID).unwrap();
+        assert!(last["next"].is_null());
+        assert_eq!(last["rows"][2][4], u64::MAX.to_string());
+        assert_eq!(last["rows"][2][0], "1");
+        assert_eq!(last["rows"][2][9], "Давление");
+        assert!(serde_json::to_vec(&last).unwrap().len() < MAX_RESPONSE);
+        let empty = Page {
+            offset: u32::MAX,
+            ..next
+        }
+        .read(&app, SID)
+        .unwrap();
+        assert!(empty["next"].is_null());
+        assert_eq!(empty["rows"], json!([]));
+    }
+    assert!(app.dispatched_for_test().is_empty());
+}
+
+#[test]
+fn monitor_filters_current_guards_and_rejects_replaced_keys() {
+    let mut app = desktop();
+    let a = app.seed_row(SID, "x", "Насос", Value::I64(5));
+    app.seed_row(SID, "b", "Насос", Value::U64(7));
+    app.seed_row(SID, "c", "Valve", Value::Bool(true));
+    let rows = app.rows_mut_for_test();
+    rows[0].quality = RowQuality::Server(Quality::from_da(0x44));
+    rows[0].data_type = Some("Int64".into());
+    rows[1].da_awaiting_sample = true;
+    rows[1].paused = true;
+    let query = Page {
+        quality: Some("issues"),
+        filter: Some("насОС"),
+        sort: Some("key"),
+        desc: true,
+        limit: 10,
+        ..Page::default()
+    };
+    let page = query.read(&app, SID).unwrap();
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["matching"], 2);
+    assert_eq!(page["good"], 1);
+    assert_eq!(page["uncertain"], 1);
+    assert_eq!(page["waiting"], 1);
+    assert_eq!(page["rows"][0][2], "waiting");
+    assert!(page["rows"][0][4].is_null());
+    assert_eq!(page["rows"][0][8], true);
+    assert_eq!(page["rows"][0][12], true);
+    assert_eq!(page["rows"][1][10], "Int64");
+    assert_eq!(page["rows"][1][11], "UNCERTAIN - LAST_USABLE");
+    let keys = [u64::from(a.get())];
+    let selected = Page {
+        keys: &keys,
+        limit: 1,
+        ..Page::default()
+    };
+    assert_eq!(selected.read(&app, SID).unwrap()["total"], 1);
+    app.rows_mut_for_test().remove(0);
+    app.seed_row(SID, "x", "Насос", Value::I64(9));
+    assert_eq!(selected.read(&app, SID), Err("watch_changed"));
+    app.sessions[0].state = SessionState::Disconnected;
+    let stopped = Page {
+        quality: Some("stale"),
+        limit: 10,
+        ..Page::default()
+    }
+    .read(&app, SID)
+    .unwrap();
+    assert_eq!(stopped["state"], "disconnected");
+    assert_eq!(stopped["bad"], 3);
+    assert_eq!(stopped["matching"], 3);
+}
+
+#[test]
+fn monitor_hostile_fields_shorten_the_page_and_keep_the_cursor_contiguous() {
+    let mut app = desktop();
+    for i in 0..MAX_LIMIT {
+        app.seed_row(
+            SID,
+            &format!("{}-{i}", "\0".repeat(2000)),
+            &"\0".repeat(512),
+            Value::Str("\0".repeat(256)),
+        );
+    }
+    let mut page = Page {
+        limit: MAX_LIMIT,
+        ..Page::default()
+    };
+    let mut seen = 0;
+    loop {
+        let out = page.read(&app, SID).unwrap();
+        assert!(serde_json::to_vec(&out).unwrap().len() < MAX_RESPONSE);
+        let rows = out["rows"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        for row in rows {
+            assert_eq!(row[0], (seen + 1).to_string());
+            seen += 1;
+        }
+        let Some(next) = out["next"].as_u64() else {
+            break;
+        };
+        assert_eq!(next, seen);
+        page.offset = next as u32;
+    }
+    assert_eq!(seen, u64::from(MAX_LIMIT));
+}
