@@ -1359,55 +1359,47 @@ impl App {
             }
             EventKind::Servers { host, servers } => {
                 self.release_da_discovery_route(&host);
-                if self.dialogs.connect.open {
-                    if self.dialogs.connect.da_auto_pending > 0 {
-                        // A ProgID only identifies a server within a computer.
-                        // The host must survive discovery and row selection.
-                        for server in servers {
-                            let duplicate = self
-                                .dialogs
-                                .connect
-                                .da_servers
-                                .iter()
-                                .any(|hit| hit.server.id == server.id && hit.host == host);
-                            if !duplicate {
-                                self.dialogs.connect.da_servers.push(super::dialogs::DaHit {
-                                    server,
-                                    host: host.clone(),
-                                });
-                            }
+                let d = &mut self.dialogs.connect;
+                if !d.open {
+                    return;
+                }
+                let combined = d.da_auto_pending > 0;
+                if combined {
+                    // A ProgID only identifies a server within a computer.
+                    for server in servers {
+                        if !d
+                            .da_servers
+                            .iter()
+                            .any(|hit| hit.server.id == server.id && hit.host == host)
+                        {
+                            d.da_servers.push(super::dialogs::DaHit {
+                                server,
+                                host: host.clone(),
+                            });
                         }
-                        self.dialogs.connect.da_auto_pending =
-                            self.dialogs.connect.da_auto_pending.saturating_sub(1);
-                        if self.dialogs.connect.da_auto_pending == 0 {
-                            self.dialogs.connect.da_pending = false;
-                        }
-                        if self.dialogs.connect.da_selected.is_none() {
-                            self.dialogs.connect.da_selected =
-                                self.dialogs.connect.da_servers.first().cloned();
-                        }
-                        self.journal.info_l(
-                            Tr::ServersFoundDa,
-                            &[&self.dialogs.connect.da_servers.len().to_string()],
-                        );
-                        return;
                     }
-                    self.dialogs.connect.da_pending = false;
-                    self.dialogs.connect.da_host.clone_from(&host);
-                    self.dialogs.connect.da_servers = servers
+                    d.da_auto_pending = d.da_auto_pending.saturating_sub(1);
+                } else {
+                    d.da_servers = servers
                         .into_iter()
                         .map(|server| super::dialogs::DaHit {
                             server,
                             host: host.clone(),
                         })
                         .collect();
-                    self.dialogs.connect.da_selected =
-                        self.dialogs.connect.da_servers.first().cloned();
-                    self.journal.info_l(
-                        Tr::ServersFoundDa,
-                        &[&self.dialogs.connect.da_servers.len().to_string()],
-                    );
                 }
+                d.da_pending = d.da_auto_pending > 0;
+                // Discovery owns the list, never the address or ProgID. A
+                // manual edit or a history choice may have overtaken the reply.
+                let requested = if combined { "" } else { host.as_str() };
+                if d.da_host.trim() == requested
+                    && d.da_manual.is_empty()
+                    && d.da_selected.is_none()
+                {
+                    d.da_selected = d.da_servers.first().cloned();
+                }
+                self.journal
+                    .info_l(Tr::ServersFoundDa, &[&d.da_servers.len()]);
             }
             EventKind::Log { message } => self.journal.info(backend_text(lang, &message)),
             EventKind::Error { operation, message } => {

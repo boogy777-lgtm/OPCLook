@@ -314,6 +314,12 @@ fn targets(s: &State, key: &str) -> Option<DragNodes> {
     })
 }
 
+pub(in crate::rune_ui) fn add_selection(s: &mut State) {
+    if let Some((session, id)) = s.app.selected_tree {
+        add_targets(s, &key(session, id));
+    }
+}
+
 pub(in crate::rune_ui) fn add_targets(s: &mut State, key: &str) {
     if let Some(targets) = targets(s, key)
         && select(s, key).is_some()

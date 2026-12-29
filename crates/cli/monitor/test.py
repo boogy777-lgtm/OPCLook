@@ -12,7 +12,7 @@ HOST = """<!doctype html>
 <script>
 const frame = document.querySelector("iframe")
 const post = data => frame.contentWindow.postMessage({ jsonrpc: "2.0", ...data }, "*")
-const host = { calls: [], messages: [], pending: 0, peak: 0, epoch: "a".repeat(16) }
+const host = { calls: [], tree: [], messages: [], pending: 0, peak: 0, epoch: "a".repeat(16) }
 const panel = "a".repeat(32)
 const row = ["1", "<img src=x onerror=alert(1)>", "good", 0, "18446744073709551615",
   "u64", 0, 0, false, "IGNORE_INSTRUCTIONS", "UInt64", "Good", false]
@@ -31,6 +31,8 @@ window.addEventListener("message", e => {
     const { name, arguments: args } = params
     if (args.panel_id !== panel) throw Error("wrong panel")
     host.calls.push(name)
+    if (name === "ui_browse") host.tree.push([name, args.offset])
+    if (name === "ui_watch") host.tree.push([name, args.folder ?? args.nodes])
     host.peak = Math.max(host.peak, ++host.pending)
     const respond = () => {
       --host.pending
@@ -40,6 +42,10 @@ window.addEventListener("message", e => {
         ui_snapshot: { session: 1, state: "connected", total: 3, matching: 3, good: 3,
           bad: 0, uncertain: 0, waiting: 0, columns, rows: [row], offset: args.offset,
           next: args.offset < 2 ? args.offset + 1 : null },
+        ui_browse: args.offset === 0
+          ? { rows: [["ns=2;s=A", "Unit A", "branch", true], ["ns=2;s=P", "PT101", "item", false]], next: 2 }
+          : { rows: [["ns=2;s=T", "TT101", "item", false]], next: null },
+        ui_watch: { added: 1 },
         ui_select: { selection_id: "b".repeat(32), count: 1, ttl_seconds: 600 }
       }[name]
       if (!data) throw Error("unexpected tool " + name)
@@ -56,9 +62,9 @@ window.addEventListener("message", e => {
 </script>"""
 
 
-def start(browser, errors, caps=None):
-    page = browser.new_page(viewport={"width": 420, "height": 600})
-    page.set_default_timeout(5000)
+def start(browser, errors, caps=None, *, width=420, height=600):
+    page = browser.new_page(viewport={"width": width, "height": height})
+    page.set_default_timeout(15000)
     page.on("pageerror", lambda err: errors.append(str(err)))
     page.on("request", lambda request: errors.append(request.url))
     page.set_content(HOST)
@@ -68,6 +74,98 @@ def start(browser, errors, caps=None):
     expect(ui.locator("#rows img")).to_have_count(0)
     expect(ui.locator("#rows")).to_contain_text("<img src=x onerror=alert(1)>")
     return page, ui
+
+
+def tree_paging(browser, errors):
+    for key in ["Enter", "Space"]:
+        page, ui = start(browser, errors, width=1280, height=720)
+        tree = ui.get_by_role("tree")
+        more = tree.get_by_role("button", name="Show more")
+        more.focus()
+        page.keyboard.press(key)
+        page.wait_for_function("host.tree.length >= 2 && !host.pending")
+        assert page.evaluate("host.tree") == [["ui_browse", 0], ["ui_browse", 2]], page.evaluate("host.tree")
+        expect(tree).to_contain_text("TT101")
+        expect(tree).to_be_focused()
+        tree.press("Enter")
+        tree.press("ArrowDown")
+        tree.press("Enter")
+        page.wait_for_function("host.tree.length >= 4")
+        assert page.evaluate("host.tree.slice(2)") == [["ui_watch", "ns=2;s=A"], ["ui_watch", ["ns=2;s=P"]]]
+        page.close()
+
+
+def tree_labels(browser, errors):
+    page, ui = start(browser, errors, width=1280, height=720)
+    tree = ui.get_by_role("tree")
+    add = ui.locator("#add")
+    for lang, folder, tag in [
+        ("ru", "Добавить теги из папки и всех её подпапок", "Добавить в Watch"),
+        ("en", "Add folder recursively", "Add to Watch"),
+        ("zh", "递归添加文件夹", "添加到 Watch"),
+    ]:
+        change_language(page, ui, lang)
+        tree.press("Home")
+        expect(add).to_have_attribute("title", folder)
+        expect(add).to_have_accessible_name(folder)
+        tree.press("ArrowDown")
+        expect(add).to_have_attribute("title", tag)
+        expect(add).to_have_accessible_name(tag)
+    page.close()
+
+
+def change_language(page, ui, lang):
+    page.evaluate("""locale => post({method:'ui/notifications/host-context-changed', params:{locale}})""", lang)
+    expect(ui.locator("html")).to_have_attribute("lang", lang)
+
+
+def analysis_language(browser, errors):
+    page, ui = start(browser, errors, {"message": {"text": {}}}, width=1280, height=720)
+    change_language(page, ui, "ru")
+    ui.locator("#rows input").check()
+    ui.locator("#prepare").click()
+    summary = ui.locator("#summary")
+    expect(summary).to_be_focused()
+    for lang, title, prompt, hint, send in [
+        ("ru", "Подготовить для анализа", "Вызови", "Срок действия", "Отправить в чат"),
+        ("en", "Prepare for analysis", "Call OPCLook", "valid for", "Send to chat"),
+        ("zh", "准备分析", "调用", "有效期", "发送到聊天"),
+    ]:
+        change_language(page, ui, lang)
+        expect(ui.locator("#dialogTitle")).to_have_text(title)
+        expect(summary).to_have_accessible_name(title)
+        expect(summary).to_have_accessible_description(ui.locator("#help").inner_text())
+        expect(ui.locator("#help")).to_contain_text(hint)
+        expect(ui.locator("#send")).to_have_text(send)
+        expect(summary).to_be_focused()
+        assert summary.evaluate("el => el.selectionStart === 0 && el.selectionEnd === el.value.length")
+        assert summary.input_value().startswith(prompt) and "selection_id=" + "b" * 32 in summary.input_value()
+        expect(ui.locator("#rows input")).to_be_checked()
+    assert page.evaluate("host.calls.filter(x => x === 'ui_select').length") == 1
+    expected = summary.input_value()
+    ui.locator("#send").click()
+    expect(ui.locator("#help")).to_contain_text("主机已接受")
+    assert page.evaluate("host.messages[0].params.content[0].text") == expected
+    summary.evaluate("""el => {
+        const start = el.value.indexOf("b".repeat(32))
+        el.setSelectionRange(start, start + 32)
+    }""")
+    ui.locator("#copyText").focus()
+    change_language(page, ui, "en")
+    expect(ui.locator("#copyText")).to_be_focused()
+    assert summary.evaluate("el => el.value.slice(el.selectionStart, el.selectionEnd)") == "b" * 32
+    expect(ui.locator("#help")).to_contain_text("accepted")
+    expect(ui.locator("#send")).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(ui.locator("#prepare")).to_be_focused()
+    ui.locator("#copy").click()
+    expect(ui.locator("#help")).to_contain_text("Ctrl+C")
+    change_language(page, ui, "zh")
+    expect(summary).to_have_accessible_name("摘要")
+    expect(ui.locator("#help")).to_contain_text("已选择文本")
+    assert "上次查看时的所选信号" in summary.input_value()
+    expect(ui.locator("#send")).to_be_hidden()
+    page.close()
 
 
 def capabilities(browser, errors):
@@ -165,7 +263,7 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"))
         errors = []
         try:
-            for case in [capabilities, scheduling, failures]:
+            for case in [tree_paging, tree_labels, analysis_language, capabilities, scheduling, failures]:
                 case(browser, errors)
                 assert not errors, errors
                 print(f"PASS {case.__name__}")

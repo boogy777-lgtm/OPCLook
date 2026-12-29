@@ -14,12 +14,12 @@ const counters = ["total", ...Object.keys(quality)]
 const selected = new Map()
 const pageSize = 100
 const previousOffsets = []
-let panel, current, page, inspected, sessions = []
+let panel, current, page, inspected, textDialog, sessions = []
 let offset = 0, filter = "", condition = "", sort = "key", descending = false
 let generation = 0, query = 0, timer, searchTimer, handshakeTimer
 let reselect = false, paused = false, blocked = false, disposed = false, onscreen = false
 let running = false, refresh = false, discover = false, action
-const tree = createTree({ $, t, call, enqueue, notice, setRefresh: () => { refresh = true } })
+const tree = createTree({ $, t, label, call, enqueue, notice, setRefresh: () => { refresh = true } })
 
 function label(el, key) {
   el.title = t(key)
@@ -41,6 +41,7 @@ function applyHost(ctx) {
   status()
   tree.render()
   render()
+  if ($("dialog").open) renderDialog()
 }
 
 function notice(text = "", error = false) {
@@ -458,30 +459,49 @@ function inspect() {
   if (hint || row.detail) element(box, "span", [row.detail, hint && t(hint)].filter(Boolean).join(" · "), hint ? "issue" : "")
 }
 
-function openText(title, body, help, isPrompt) {
-  $("dialogTitle").textContent = title
-  $("summary").value = body
-  $("help").textContent = help
+function renderDialog() {
+  const { selection, summary, direct, feedback } = textDialog
+  $("dialogTitle").textContent = t(selection ? "Prepare" : "Summary")
+  $("send").textContent = t(direct ? "Send" : "Context")
+  $("help").textContent = feedback ? t(feedback) : selection
+    ? t("Paste", selection.count, Math.floor(selection.ttl_seconds / 60)) : ""
+  const box = $("summary")
+  const body = selection ? t("Prompt", selection.selection_id) : summary()
+  if (box.value === body) return
+  // Preserve select-all and any highlighted reference without moving focus.
+  const { value, selectionStart: start, selectionEnd: end, selectionDirection } = box
+  const part = value.slice(start, end)
+  const at = part ? body.indexOf(part) : -1
+  box.value = body
+  if (!start && end === value.length) box.setSelectionRange(0, body.length, selectionDirection)
+  else if (at >= 0) box.setSelectionRange(at, at + part.length, selectionDirection)
+  else box.setSelectionRange(start, end, selectionDirection)
+}
+
+function openText({ selection, summary }) {
   const caps = app.getHostCapabilities()
   const send = $("send")
   const direct = !!caps?.message?.text
-  send.hidden = !isPrompt || (!direct && !caps?.updateModelContext?.text)
+  const dialog = { selection, summary, direct }
+  textDialog = dialog
+  renderDialog()
+  send.hidden = !selection || (!direct && !caps?.updateModelContext?.text)
   send.disabled = false
-  send.textContent = t(direct ? "Send" : "Context")
   send.onclick = send.hidden ? null : async () => {
     send.disabled = true
     try {
       // Only a local, fixed prompt and the validated opaque reference can enter the chat.
-      const content = [{ type: "text", text: body }]
+      const content = [{ type: "text", text: t("Prompt", selection.selection_id) }]
       const result = direct
         ? await app.sendMessage({ role: "user", content }, { timeout: 15000 })
         : await app.updateModelContext({ content }, { timeout: 15000 })
       if (result.isError) throw new Failure("not_accepted")
-      $("help").textContent = t("Sent")
+      dialog.feedback = "Sent"
     } catch {
-      $("help").textContent = t("SendFailed")
-      $("summary").select()
+      dialog.feedback = "SendFailed"
+      if (textDialog === dialog) $("summary").select()
     }
+    if (textDialog === dialog) renderDialog()
   }
   clearTimeout(timer)
   $("dialog").showModal()
@@ -489,21 +509,25 @@ function openText(title, body, help, isPrompt) {
 }
 
 async function copyText() {
+  const dialog = textDialog
   const box = $("summary")
   box.select()
   try {
     await navigator.clipboard.writeText(box.value)
-    $("help").textContent = t("Copied")
+    dialog.feedback = "Copied"
   } catch {
     // OpenCode denies clipboard write in sandbox. Keep selectable text for Ctrl+C.
+    if (textDialog !== dialog) return
     box.focus()
     box.select()
-    $("help").textContent = t("Manual")
+    dialog.feedback = "Manual"
   }
+  if (textDialog === dialog) renderDialog()
 }
 $("copyText").onclick = copyText
 $("dismiss").onclick = () => $("dialog").close()
 $("dialog").onclose = () => {
+  textDialog = null
   $("summary").value = ""
   $("send").onclick = null
   if (refresh || action || discover) pump()
@@ -512,19 +536,14 @@ $("dialog").onclose = () => {
 $("copy").onclick = () => {
   if (!page) return
   const stats = counters.map(k => k + "=" + page[k]).join(" ")
-  const lines = ["OPCLook · OPC " + current.protocol.toUpperCase() + " #" + current.session + " · " + page.updated, stats]
-  if (selected.size) {
-    lines.push(t("Cached"))
-    for (const row of selected.values()) {
-      // JSON quoting keeps tag data from forging extra summary lines.
-      lines.push(JSON.stringify({
-        node: row.node, name: row.name, value: row.value, type: type(row),
-        quality: row.quality, code: code(row), stale: row.stale, paused: row.paused,
-        timestamp: row.timestamp, received_at: row.received_at
-      }))
-    }
-  }
-  openText(t("Summary"), lines.join("\n"), "", false)
+  const heading = "OPCLook · OPC " + current.protocol.toUpperCase() + " #" + current.session + " · " + page.updated
+  // Capture the data once. Only the heading above the quoted rows changes language.
+  const rows = Array.from(selected.values(), row => JSON.stringify({
+    node: row.node, name: row.name, value: row.value, type: type(row),
+    quality: row.quality, code: code(row), stale: row.stale, paused: row.paused,
+    timestamp: row.timestamp, received_at: row.received_at
+  }))
+  openText({ summary: () => [heading, stats, ...(rows.length ? [t("Cached"), ...rows] : [])].join("\n") })
   copyText()
 }
 $("prepare").onclick = () => {
@@ -533,8 +552,7 @@ $("prepare").onclick = () => {
   enqueue(async () => {
     const data = await call("ui_select", { keys })
     if (typeof data.selection_id !== "string" || !/^[0-9a-f]{32}$/.test(data.selection_id) || data.count !== keys.length) throw new Failure("invalid_selection")
-    openText(t("Prepare"), t("Prompt", data.selection_id),
-      t("Paste", data.count, Math.floor(data.ttl_seconds / 60)), true)
+    openText({ selection: data })
   })
 }
 

@@ -2174,6 +2174,10 @@ fn no_confirmation_dispatches_a_write_to_each_explicitly_selected_tag() {
     app.select_all_rows();
     app.open_write_dialog(Vec::new());
     app.apply_write();
+    assert!(app.dialogs.write.open);
+    assert!(app.dispatched_for_test().is_empty());
+    app.dialogs.write.text = "37".into();
+    app.apply_write();
     assert!(app.dialogs.confirm.is_none());
     assert!(!app.dialogs.write.open);
     let writes: Vec<_> = app

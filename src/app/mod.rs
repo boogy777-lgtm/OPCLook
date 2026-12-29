@@ -68,6 +68,8 @@ pub struct App {
     read_observations:
         std::sync::Arc<std::sync::Mutex<opclook_contract::read_observer::ReadObservations>>,
     pub settings: Settings,
+    /// The current in-memory settings could not be written to disk.
+    pub(crate) settings_save_error: Option<String>,
     /// Lazily populated adapter inventory + current network lease.
     pub network: NetworkState,
     pub sessions: Vec<SessionView>,
@@ -307,9 +309,9 @@ impl App {
             return;
         }
         self.settings.set_lang(lang);
-        self.persist_settings();
-        let msg = crate::i18n::fmt(lang, Tr::OptionsSaved, &[]);
-        self.status = msg;
+        self.status = self
+            .persist_settings()
+            .unwrap_or_else(|| tr(lang, Tr::OptionsSaved).to_owned());
     }
 
     fn new_inner(settings: Settings) -> Self {
@@ -330,6 +332,7 @@ impl App {
             engine,
             read_observations,
             settings,
+            settings_save_error: None,
             network: NetworkState::default(),
             sessions: Vec::new(),
             rows: Vec::new(),
@@ -380,10 +383,15 @@ impl App {
 
     /// Save and report errors immediately, including errors from UI actions.
     pub fn persist_settings(&mut self) -> Option<String> {
-        self.settings
-            .save()
+        let result = self.settings.save();
+        self.record_settings_save(result);
+        self.settings_save_error.clone()
+    }
+
+    fn record_settings_save(&mut self, result: Result<(), crate::settings::SettingsNotice>) {
+        self.settings_save_error = result
             .err()
-            .map(|notice| self.report_settings_notice(notice))
+            .map(|notice| self.report_settings_notice(notice));
     }
 
     pub(super) fn report_settings_notice(
@@ -668,9 +676,7 @@ impl App {
             let result = self
                 .settings
                 .save_network_selection(AdapterSelection::None, None);
-            if let Err(notice) = result {
-                self.report_settings_notice(notice);
-            }
+            self.record_settings_save(result);
             self.network.resolve(AdapterSelection::None, None);
             self.journal.info_l(Tr::NetworkSelectionCleared, &[]);
             return;
@@ -684,9 +690,7 @@ impl App {
                 let result = self
                     .settings
                     .save_network_selection(resolution.selection.clone(), resolution.local_ip);
-                if let Err(notice) = result {
-                    self.report_settings_notice(notice);
-                }
+                self.record_settings_save(result);
                 self.network
                     .resolve(resolution.selection.clone(), resolution.local_ip);
                 let details = format!(
@@ -1388,9 +1392,18 @@ impl App {
 
     pub fn apply_options(&mut self) {
         let draft = clamp_options(self.dialogs.options.draft.clone());
+        let current = &self.settings.view.options;
+        let reconfigure = current.update_interval_secs != draft.update_interval_secs
+            || current.ua_deadband != draft.ua_deadband;
         self.settings.view.options = draft;
-        self.persist_settings();
-        self.dialogs.options.open = false;
+        if self.persist_settings().is_none() {
+            self.dialogs.options.open = false;
+            self.journal.info_l(Tr::OptionsSaved, &[]);
+        }
+        // Retry only the disk write unless the operator edited the draft again.
+        if !reconfigure {
+            return;
+        }
         // Reconfigure UA push subscriptions so a newly created subscription
         // honors the updated interval / deadband. Only already-connected
         // sessions have a worker-side subscription to configure; a disconnected
@@ -1421,7 +1434,6 @@ impl App {
                 },
             );
         }
-        self.journal.info_l(Tr::OptionsSaved, &[]);
     }
 
     pub fn save_script(&mut self) {

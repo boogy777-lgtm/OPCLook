@@ -49,6 +49,17 @@ impl App {
         }
     }
 
+    /// Read-only views cannot rebuild the index. Never trust a position
+    /// after a removal or reorder without checking the original identity.
+    pub(crate) fn row_by_key(&self, key: ItemKey) -> Option<&Row> {
+        self.row_index
+            .positions
+            .get(&key)
+            .and_then(|&position| self.rows.get(position))
+            .filter(|row| row.key == key)
+            .or_else(|| self.rows.iter().find(|row| row.key == key))
+    }
+
     /// Position of the row with `key` in `rows`.
     pub(super) fn row_position(&mut self, key: ItemKey) -> Option<usize> {
         self.ensure_row_index();

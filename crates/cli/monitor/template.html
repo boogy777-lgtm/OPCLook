@@ -122,7 +122,7 @@
   </footer>
   <dialog id="dialog" aria-labelledby="dialogTitle">
     <div class="tools"><strong id="dialogTitle"></strong><button id="dismiss" data-label="Close">×</button></div>
-    <textarea id="summary" rows="5" readonly spellcheck="false"></textarea>
+    <textarea id="summary" aria-labelledby="dialogTitle" aria-describedby="help" rows="5" readonly spellcheck="false"></textarea>
     <p id="help" role="status"></p>
     <div class="actions">
       <button id="copyText" data-text="Copy"></button>

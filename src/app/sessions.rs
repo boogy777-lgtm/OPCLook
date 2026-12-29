@@ -636,6 +636,7 @@ impl App {
             return false;
         }
         self.settings = settings;
+        self.settings_save_error = None;
         if let Some(view) = self.session_mut(session) {
             view.pending_acquisition = Some(candidate.acquisition);
         }

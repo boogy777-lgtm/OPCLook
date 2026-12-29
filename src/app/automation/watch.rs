@@ -136,7 +136,7 @@ pub(super) fn inspect(
 
 fn waiting(row: &Row, protocol: Protocol) -> bool {
     row.pending
-        || (row.da_awaiting_sample && !row.paused && !row.da_unknown)
+        || row.awaiting_da_sample()
         || matches!(row.quality, RowQuality::Waiting(_) | RowQuality::NoData(_))
         || matches!(&row.quality, RowQuality::Server(q) if q.waiting_for_initial_data(protocol))
 }

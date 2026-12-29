@@ -184,8 +184,7 @@ impl Action {
             Script => panels::toggle_script(app),
             Import => panels::load_tree_csv(app),
             Export => panels::save_tree_csv(app),
-            Add => app.add_selected_tree(),
-            AddChildren => app.add_selected_children(),
+            Add | AddChildren => super::grid::add_selection(s),
             Cancel => {
                 if let Some(session) = app.active_session {
                     app.cancel_add_children(session)

@@ -51,7 +51,7 @@ impl State {
             context: None,
             inspector: None,
             dialogs: Default::default(),
-            panels: Default::default(),
+            panels: panels::PanelState::new(),
             filters: Default::default(),
             sidebar: None,
             workspace: None,
@@ -349,13 +349,39 @@ fn status(s: &State, k: &Kit) -> El {
         .child(label(count))
 }
 
+fn desktop_kit(dark: bool) -> Kit {
+    fn build(dark: bool) -> Kit {
+        use rune_kit_core::{TableStyle, legible_on_all, over};
+        let mut kit = Kit::neutral(dark);
+        let selection = TableStyle::from_kit(&kit).selected;
+        let c = &mut kit.c;
+        let fills = [c.bg_base, over(selection, c.bg_base), c.page];
+        for ink in [
+            &mut c.success.fg,
+            &mut c.warning.fg,
+            &mut c.danger.fg,
+            &mut c.text_muted,
+        ] {
+            *ink = legible_on_all(*ink, &fills, 4.5);
+        }
+        c.text_faint = legible_on_all(c.text_faint, &[c.bg_base, c.page], 4.5);
+        kit
+    }
+    // Resolve palette contrast once per theme, outside the per-cell path.
+    thread_local! {
+        static LIGHT: Kit = build(false);
+        static DARK: Kit = build(true);
+    }
+    (if dark { &DARK } else { &LIGHT }).with(Clone::clone)
+}
+
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = match s.app.settings.view.options.theme {
         Theme::System => cx.system_dark(),
         Theme::Dark => true,
         Theme::Light => false,
     };
-    let kit = Kit::neutral(dark);
+    let kit = desktop_kit(dark);
     let k = &kit;
     let mut root = col()
         .key("opclook")

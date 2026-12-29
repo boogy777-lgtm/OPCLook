@@ -154,20 +154,27 @@ impl Form<'_> {
 
     fn action(&self, label: Tr, enabled: bool, action: impl Fn(&mut App) + 'static) -> El {
         let variant = match label {
-            Tr::Write | Tr::Yes => ButtonVariant::Danger,
-            Tr::Cancel | Tr::Close | Tr::No => ButtonVariant::Ghost,
+            Tr::Cancel | Tr::Close => ButtonVariant::Ghost,
             Tr::Connect | Tr::Add | Tr::Save => ButtonVariant::Submit,
             _ => ButtonVariant::Neutral,
         };
+        self.action_variant(label, variant, enabled, action)
+    }
+
+    fn action_variant(
+        &self,
+        label: Tr,
+        variant: ButtonVariant,
+        enabled: bool,
+        action: impl Fn(&mut App) + 'static,
+    ) -> El {
+        let danger = variant == ButtonVariant::Danger;
         Button::new(tr(self.lang, label))
             .disabled(!enabled)
             .variant(variant)
-            .press_on_return(!matches!(label, Tr::Yes | Tr::Write))
+            .press_on_return(!danger)
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                if enabled
-                    && !tx.key_repeat()
-                    && (!matches!(label, Tr::Write | Tr::Yes) || tx.mods().is_empty())
-                {
+                if enabled && !tx.key_repeat() && (!danger || tx.mods().is_empty()) {
                     s.dialogs.popup = None;
                     action(&mut s.app);
                     sync(s);
@@ -266,6 +273,15 @@ impl Form<'_> {
                     sync(s);
                 }
             });
+        }
+        let d = &self.s.app.dialogs.connect;
+        let error = match key {
+            "ua-port" if d.invalid_direct_port() => Some(Tr::PortInvalid),
+            "ua-lds" if !d.lds_host_valid() => Some(Tr::LdsHostInvalid),
+            _ => None,
+        };
+        if let Some(error) = error {
+            input = input.invalid(true).description(tr(self.lang, error));
         }
         if key == PASSWORD {
             input = input.secure();

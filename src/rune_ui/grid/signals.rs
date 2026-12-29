@@ -190,13 +190,15 @@ fn signal(app: &App, row: &Row, id: ColumnId, kit: &Kit) -> Cell {
         )
         .label(label);
     }
-    if row.paused || row.pause_pending {
+    if row.paused || row.pause_pending || row.awaiting_da_sample() {
         let marker = tr(
             app.lang(),
             if row.pause_pending {
                 Tr::DaChanging
-            } else {
+            } else if row.paused {
                 Tr::DaPaused
+            } else {
+                Tr::DaWaitingSample
             },
         );
         match id {
@@ -216,6 +218,41 @@ fn signal(app: &App, row: &Row, id: ColumnId, kit: &Kit) -> Cell {
                         .help(&row.item_id),
                 )
                 .label(&row.item_id);
+            }
+            ColumnId::Value => {
+                // Keep the sample right-aligned. The label is independent of
+                // quality, the colour preference and the optional name/status.
+                let value = row.value_text();
+                let label = format!("{marker} · {value}");
+                return Cell::el(
+                    rune::row()
+                        .w_full()
+                        .center_y()
+                        .gap(4.)
+                        .child(
+                            text(marker)
+                                .font(kit.ty.small_medium)
+                                .color(kit.c.text_base),
+                        )
+                        .child(rune::el().grow(1.))
+                        .child(
+                            text(value)
+                                .font(kit.ty.mono)
+                                .color(kit.c.text_muted)
+                                .shrink()
+                                .truncate(),
+                        )
+                        .help(&label),
+                )
+                .label(label);
+            }
+            ColumnId::Quality => {
+                let quality = row.quality.text();
+                let label = format!("{marker} · {quality}");
+                if !app.settings.view.columns.is_visible(ColumnId::Value) {
+                    return Cell::text(&label).label(label).muted();
+                }
+                return Cell::text(quality).label(label).muted();
             }
             _ => {}
         }
