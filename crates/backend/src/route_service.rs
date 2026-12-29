@@ -1,5 +1,5 @@
 //! Bounded route preparation and lease ownership off the frontend thread.
-use crate::constants::DA_ROUTE_REFRESH;
+use crate::constants::{DA_ROUTE_REFRESH, WORKER_SHUTDOWN_TIMEOUT};
 use crate::da_route::{DaRouteManager, PreparedRoutes};
 use crate::net::AdapterInfo;
 use crate::route_resolver::{ResolveTicket, ResolverPool};
@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const CAPACITY: usize = 32;
+/// Bound the wait for cancellations and completed DNS requests when no job arrives.
+const ROUTE_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
 struct State {
     cancelled: AtomicBool,
     result: Mutex<Option<Result<(), DaRouteError>>>,
@@ -142,7 +145,7 @@ impl Drop for RouteService {
         self.stop.store(true, Ordering::Release);
         // A helper call is bounded; do not wait indefinitely for a resolver or
         // platform operation. On timeout the service thread is detached.
-        let _ = self.done.recv_timeout(Duration::from_secs(10));
+        let _ = self.done.recv_timeout(WORKER_SHUTDOWN_TIMEOUT);
     }
 }
 fn run(
@@ -156,7 +159,7 @@ fn run(
     let mut held: Vec<Held> = Vec::new();
     let mut refresh = Instant::now();
     while !stop.load(Ordering::Acquire) {
-        match rx.recv_timeout(Duration::from_millis(20)) {
+        match rx.recv_timeout(ROUTE_POLL_INTERVAL) {
             Ok(job) => {
                 if !job.state.cancelled.load(Ordering::Acquire) {
                     match resolver.submit(job.host.clone(), job.deadline) {

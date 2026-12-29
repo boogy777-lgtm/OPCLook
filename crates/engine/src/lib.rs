@@ -367,7 +367,9 @@ impl SessionRuntime {
             ua_history_uncertain: false,
             recovery_blocked: HashSet::new(),
             read_in_flight: false,
-            last_poll: now.checked_sub(Duration::from_secs(10)).unwrap_or(now),
+            last_poll: now
+                .checked_sub(constants::POLL_INITIAL_BACKDATE)
+                .unwrap_or(now),
             last_test: now,
             items: HashMap::new(),
             da_paused: HashSet::new(),
@@ -2384,7 +2386,9 @@ impl<C> Engine<C> {
                     view.ua_schedule.clear();
                     view.read_in_flight = false;
                     let now = Instant::now();
-                    view.last_poll = now.checked_sub(Duration::from_secs(5)).unwrap_or(now);
+                    view.last_poll = now
+                        .checked_sub(constants::POLL_CONNECTED_BACKDATE)
+                        .unwrap_or(now);
                     view.last_test = now;
                 }
                 EventKind::Disconnected { .. } if view.state != SessionState::Connecting => {
@@ -2444,7 +2448,7 @@ impl<C> Engine<C> {
                         }
                     }
                     view.last_poll = Instant::now()
-                        .checked_sub(Duration::from_secs(3600))
+                        .checked_sub(constants::POLL_ONLY_BACKDATE)
                         .unwrap_or_else(Instant::now);
                 }
                 _ => {}
@@ -3060,6 +3064,34 @@ mod tests {
         engine.test_skip_dispatch = true;
         engine.sessions.insert(sid(1), view);
         engine
+    }
+
+    #[test]
+    fn poll_only_reschedules_at_the_largest_supported_interval() {
+        let now = Instant::now();
+        let mut engine = cached_poll_engine(now);
+        let view = engine.sessions.get_mut(&sid(1)).unwrap();
+        view.endpoint.acquisition = None;
+        view.subscription = SubscriptionState::Active;
+        view.last_poll = now;
+        let interval = Duration::from_millis(opclook_contract::model::ACQUISITION_INTERVAL_MAX_MS);
+        assert!(engine.due(now, interval, None).is_empty());
+        engine
+            .accept(&Event {
+                owner: owner(1),
+                origin: Origin::Session(rid(77)),
+                kind: EventKind::PollOnly { keys: vec![key(1)] },
+            })
+            .unwrap();
+        let poll_at = engine.session(sid(1)).unwrap().last_poll + interval;
+        // A recently booted host may not represent an Instant one hour ago.
+        if now.checked_sub(interval).is_some() {
+            assert!(poll_at <= Instant::now());
+        }
+        assert!(matches!(
+            engine.due(poll_at, interval, None).as_slice(),
+            [Due::Read { keys, .. }] if keys.as_slice() == [key(1)]
+        ));
     }
 
     #[test]

@@ -44,6 +44,25 @@ fn deadline() -> Instant {
 }
 
 #[test]
+fn session_list_reports_truncation_only_if_another_visible_session_exists() {
+    let (mut app, _) = desktop();
+    for i in 2..=MAX_LISTED_SESSIONS + 1 {
+        app.seed_session(
+            SessionId::new(i as u64).unwrap(),
+            EndpointSpec::da("host", "Demo"),
+        );
+    }
+    let list = session_list(&app, None);
+    assert_eq!(
+        list["sessions"].as_array().unwrap().len(),
+        MAX_LISTED_SESSIONS
+    );
+    assert_eq!(list["truncated"], true);
+    app.sessions.last_mut().unwrap().visible = false;
+    assert_eq!(session_list(&app, None)["truncated"], false);
+}
+
+#[test]
 fn rejects_stale_and_conflicting_calls_before_dispatch() {
     let (mut app, tx) = desktop();
     let op = || Operation::Watch {

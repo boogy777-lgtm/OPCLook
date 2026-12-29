@@ -25,6 +25,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// One pipe attempt and its retry pause both fit inside DA_HELPER_START_TIMEOUT.
+const PIPE_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+const HELPER_RETRY_INTERVAL: Duration = Duration::from_millis(25);
+const _: () = assert!(
+    PIPE_CONNECT_TIMEOUT.as_millis() + HELPER_RETRY_INTERVAL.as_millis()
+        <= DA_HELPER_START_TIMEOUT.as_millis()
+);
+#[cfg(windows)]
+const PIPE_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Classify the existing route state.
 ///
 /// `best_luid` is what `GetBestRoute2` reports for the target. `host_luid` is
@@ -358,7 +368,7 @@ impl HelperClient {
             let result = transport.runtime.block_on(pipe_exchange(
                 &mut transport.pipe,
                 &message,
-                Duration::from_secs(3),
+                PIPE_EXCHANGE_TIMEOUT,
             ));
             if result.is_err() {
                 // Dropping both the pipe and its runtime drains cancelled I/O;
@@ -695,7 +705,7 @@ impl DaRouteManager {
                     }
                 },
                 HelperState::Launched { pipe, process, .. } => {
-                    match HelperClient::connect(&pipe, process.pid, Duration::from_millis(250)) {
+                    match HelperClient::connect(&pipe, process.pid, PIPE_CONNECT_TIMEOUT) {
                         Ok(client) => HelperState::Connected(client),
                         Err(error @ HelperIpcError::Io(_)) => HelperState::Launched {
                             pipe,
@@ -723,7 +733,7 @@ impl DaRouteManager {
                     _ => DaRouteError::HelperStarting,
                 });
             }
-            std::thread::sleep(Duration::from_millis(25));
+            std::thread::sleep(HELPER_RETRY_INTERVAL);
         }
     }
 }

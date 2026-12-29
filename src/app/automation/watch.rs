@@ -8,6 +8,7 @@ use serde_json::{Value as Json, json};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+const SCALAR_TEXT_BYTES: usize = 256;
 const INITIAL_WAIT: Duration = Duration::from_secs(1);
 
 enum Targets {
@@ -183,8 +184,8 @@ fn scalar(value: &Value) -> (&'static str, Json) {
         Value::F64(v) if v.is_nan() => ("f64", "NaN".into()),
         Value::F64(v) if v.is_sign_positive() => ("f64", "Infinity".into()),
         Value::F64(_) => ("f64", "-Infinity".into()),
-        Value::Str(v) if v.len() <= 256 => ("string", v.as_str().into()),
-        Value::NodeId(v) if v.len() <= 256 => ("node_id", v.as_str().into()),
+        Value::Str(v) if v.len() <= SCALAR_TEXT_BYTES => ("string", v.as_str().into()),
+        Value::NodeId(v) if v.len() <= SCALAR_TEXT_BYTES => ("node_id", v.as_str().into()),
         Value::DateTime(t) => ("datetime", t.timestamp_millis().into()),
         _ => ("omitted", Json::Null),
     }

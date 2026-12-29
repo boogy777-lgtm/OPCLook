@@ -17,6 +17,7 @@ fn mode_is_auto(value: &UaSecurityMode) -> bool {
     *value == UaSecurityMode::Auto
 }
 
+pub const ACQUISITION_INTERVAL_DEFAULT_MS: u64 = 1_000;
 pub const ACQUISITION_INTERVAL_MIN_MS: u64 = 1;
 pub const ACQUISITION_INTERVAL_MAX_MS: u64 = 3_600_000;
 fn deserialize_acquisition_interval<'de, D: serde::Deserializer<'de>>(
@@ -75,7 +76,7 @@ impl AcquisitionConfig {
     pub fn ua_default() -> Self {
         Self {
             update_mode: UpdateMode::Subscription,
-            interval_ms: 1000,
+            interval_ms: ACQUISITION_INTERVAL_DEFAULT_MS,
             read_after_write: true,
             poll_freshness: PollFreshness::FreshSource,
             da_read_method: DaReadMethod::Sync,
@@ -84,7 +85,7 @@ impl AcquisitionConfig {
     pub fn da_available() -> Self {
         Self {
             update_mode: UpdateMode::Poll,
-            interval_ms: 1000,
+            interval_ms: ACQUISITION_INTERVAL_DEFAULT_MS,
             read_after_write: false,
             poll_freshness: PollFreshness::CacheAllowed,
             da_read_method: DaReadMethod::Sync,

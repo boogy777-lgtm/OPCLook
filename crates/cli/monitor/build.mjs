@@ -19,11 +19,25 @@ for (const lang of ["ru", "en", "zh"]) {
     return [key.replace(/^Live/, ""), table.get(key)]
   }))
 }
+// The checked-in panel must use the same bounds as the validator and MCP schemas.
+const control = read("../../control/src/lib.rs")
+function bound(name) {
+  const match = control.match(new RegExp(`^pub const ${name}: (?:usize|u16|u32) = ([\\d_]+);$`, "m"))
+  const value = Number(match?.[1].replaceAll("_", ""))
+  if (!Number.isSafeInteger(value) || value <= 0) throw Error("Invalid control limit: " + name)
+  return value
+}
 const result = await build({
   entryPoints: ["app.js"], bundle: true, minify: true, write: false,
   platform: "browser", target: "es2022", metafile: true, charset: "utf8",
   // The SDK's debug stream includes full RPC payloads. Keep telemetry out of logs.
-  drop: ["console"], define: { TRANSLATIONS: JSON.stringify(translations) }
+  drop: ["console"], define: {
+    TRANSLATIONS: JSON.stringify(translations),
+    MONITOR_VERSION: JSON.stringify(JSON.parse(read("package.json")).version),
+    DEFAULT_TIMEOUT_MS: String(bound("DEFAULT_TIMEOUT_MS")),
+    PAGE_SIZE: String(bound("MAX_LIMIT")),
+    MAX_SELECTION: String(bound("MAX_SELECTION"))
+  }
 })
 
 // Include license notices in the offline document, only for code in the emitted bundle.
@@ -47,6 +61,8 @@ const notices = [...licenses].map(([text, names]) => names.join(", ") + "\n" + t
 if (/<\/script/i.test(script + notices)) throw Error("Inline script boundary")
 const html = read("template.html")
   .replace("{{HASH}}", hash)
+  // Keep the entire search term inside the IPC budget even with four-byte UTF-8.
+  .replace("{{FILTER_LENGTH}}", String(Math.floor(bound("MAX_FILTER_BYTES") / 4)))
   .replace("{{CSS}}", () => read("styles.css"))
   .replace("{{LICENSES}}", () => notices)
   .replace("{{BUNDLE}}", () => script)

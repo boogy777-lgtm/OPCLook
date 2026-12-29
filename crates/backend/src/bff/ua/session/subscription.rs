@@ -8,7 +8,18 @@ use super::{
     is_filter_refusal, is_too_many_monitored, is_too_many_operations, monitoring_parameters, send,
     timeout_drain, ua_data_value_typed,
 };
+use crate::bff::model::{ACQUISITION_INTERVAL_MAX_MS, ACQUISITION_INTERVAL_MIN_MS};
 use crate::constants::UA_SAMPLING_INTERVAL_MS;
+
+/// Explicit profiles keep the interval captured at Connect. Legacy sessions
+/// follow live GUI settings with their original lower bound.
+fn requested_interval_ms(profile: Option<u64>, legacy_ms: u64) -> u64 {
+    const LEGACY_MIN_MS: u64 = 100;
+    match profile {
+        Some(ms) => ms.clamp(ACQUISITION_INTERVAL_MIN_MS, ACQUISITION_INTERVAL_MAX_MS),
+        None => legacy_ms.clamp(LEGACY_MIN_MS, ACQUISITION_INTERVAL_MAX_MS),
+    }
+}
 
 // A service-level transport/session error may beat the event-loop Lost event.
 // It leaves Create's remote outcome ambiguous, unlike an ordinary refusal.
@@ -230,11 +241,11 @@ impl UaSession {
                 service: crate::bff::model::UaService::CreateSubscription,
             });
         }
-        let interval_ms = if self.explicit_acquisition {
-            self.publishing_interval_ms.clamp(1, 3_600_000)
-        } else {
-            self.publishing_interval_ms.clamp(100, 3_600_000)
-        };
+        let interval_ms = requested_interval_ms(
+            self.explicit_acquisition
+                .then_some(self.publishing_interval_ms),
+            self.publishing_interval_ms,
+        );
         let interval = Duration::from_millis(interval_ms);
         let Some(generation) = self.notification_generation.checked_add(1) else {
             let service = crate::bff::model::UaService::CreateSubscription;
@@ -392,11 +403,11 @@ impl UaSession {
         publishing_interval_ms: u64,
         deadband: f64,
     ) -> Vec<BackendMsg> {
-        let interval_ms = if self.explicit_acquisition {
-            self.publishing_interval_ms.clamp(1, 3_600_000)
-        } else {
-            publishing_interval_ms.clamp(100, 3_600_000)
-        };
+        let interval_ms = requested_interval_ms(
+            self.explicit_acquisition
+                .then_some(self.publishing_interval_ms),
+            publishing_interval_ms,
+        );
         let deadband = if deadband.is_finite() {
             deadband.max(0.0)
         } else {
@@ -936,6 +947,23 @@ impl UaSession {
 #[cfg(test)]
 mod add_scope_tests {
     use super::*;
+
+    #[test]
+    fn explicit_interval_wins_and_legacy_keeps_its_floor() {
+        assert_eq!(
+            requested_interval_ms(Some(0), 500),
+            ACQUISITION_INTERVAL_MIN_MS
+        );
+        assert_eq!(requested_interval_ms(Some(25), 500), 25);
+        assert_eq!(requested_interval_ms(None, 25), 100);
+        assert_eq!(requested_interval_ms(None, 500), 500);
+        for profile in [None, Some(u64::MAX)] {
+            assert_eq!(
+                requested_interval_ms(profile, u64::MAX),
+                ACQUISITION_INTERVAL_MAX_MS
+            );
+        }
+    }
 
     #[test]
     fn only_ambiguous_create_errors_quarantine() {

@@ -2,7 +2,7 @@ import { App } from "@modelcontextprotocol/ext-apps"
 import { createTree } from "./tree.js"
 
 const $ = id => document.getElementById(id)
-const app = new App({ name: "opclook-monitor", version: "0.1.0" }, {}, {
+const app = new App({ name: "opclook-monitor", version: MONITOR_VERSION }, {}, {
   autoResize: false, webMcpBridge: false, strict: true
 })
 const labels = TRANSLATIONS
@@ -12,7 +12,8 @@ const quality = { good: "Good", bad: "FilterBad", uncertain: "FilterUncertain", 
 const state = { connected: "Connected", disconnected: "NoLink", connecting: "Connecting", recovering: "Recovering" }
 const counters = ["total", ...Object.keys(quality)]
 const selected = new Map()
-const pageSize = 100
+const hostTimeout = 15000
+const toolTimeout = 22000
 const previousOffsets = []
 let panel, current, page, inspected, textDialog, sessions = []
 let offset = 0, filter = "", condition = "", sort = "key", descending = false
@@ -116,7 +117,7 @@ async function list() {
     status()
   }
   if (!sessions.length) notice(t("Sessions"))
-  else if (result.truncated) notice(t("SessionsCut"))
+  else if (result.truncated) notice(t("SessionsCut", sessions.length))
 }
 
 class Failure extends Error {}
@@ -128,7 +129,7 @@ async function call(name, args = {}) {
   try {
     result = await app.callServerTool({
       name, arguments: { panel_id: panel, ...target, ...args }
-    }, { timeout: 22000, resetTimeoutOnProgress: false })
+    }, { timeout: toolTimeout, resetTimeoutOnProgress: false })
   } catch (error) {
     if (version !== generation || disposed) throw new Failure("cancelled")
     throw new Failure(error.code === -32001 || /timed out|timeout/i.test(error.message) ? "timeout" : "host")
@@ -286,7 +287,7 @@ function order(key) {
 document.querySelectorAll("[data-sort]").forEach(el => { el.onclick = () => order(el.dataset.sort) })
 $("sort").onchange = () => order($("sort").value)
 $("direction").onclick = () => order(sort)
-$("previous").onclick = () => queryPage(previousOffsets.pop() ?? Math.max(0, offset - pageSize))
+$("previous").onclick = () => queryPage(previousOffsets.pop() ?? Math.max(0, offset - PAGE_SIZE))
 $("next").onclick = () => {
   if (page?.next == null || page.offset !== offset) return
   // The byte limit can end a page before the row count limit.
@@ -298,13 +299,13 @@ $("next").onclick = () => {
 async function snapshot() {
   const version = query
   const data = await call("ui_snapshot", {
-    limit: pageSize, offset,
+    limit: PAGE_SIZE, offset,
     ...(filter && { filter }), ...(condition && { quality: condition }),
     ...(sort !== "key" && { sort }), ...(descending && { desc: true })
   })
   if (version !== query) return
   if (offset > 0 && !data.rows.length) return queryPage()
-  if (data.rows.length > pageSize || !Array.isArray(data.columns)) throw new Failure("invalid_snapshot")
+  if (data.rows.length > PAGE_SIZE || !Array.isArray(data.columns)) throw new Failure("invalid_snapshot")
   current.state = data.state
   const rows = data.rows.map(values => {
     const row = Object.fromEntries(data.columns.map((key, i) => [key, values[i]]))
@@ -355,7 +356,7 @@ function toggle(row, additive) {
     inspected = Array.from(selected.keys()).at(-1)
   } else {
     if (!additive) selected.clear()
-    if (selected.size >= 12) { render(); return notice(t("Limit"), true) }
+    if (selected.size >= MAX_SELECTION) { render(); return notice(t("Limit", MAX_SELECTION), true) }
     selected.set(row.key, row)
     inspected = row.key
   }
@@ -367,7 +368,7 @@ $("clear").onclick = () => {
   render()
 }
 
-// Server-side windowing bounds this DOM to 100 rows even on 10,000+ tag sessions.
+// Server-side windowing bounds this DOM to one page even on large sessions.
 // Preserve focused controls and selection by immutable row key across polls.
 function makeRow(key) {
   const tr = document.createElement("tr")
@@ -493,8 +494,8 @@ function openText({ selection, summary }) {
       // Only a local, fixed prompt and the validated opaque reference can enter the chat.
       const content = [{ type: "text", text: t("Prompt", selection.selection_id) }]
       const result = direct
-        ? await app.sendMessage({ role: "user", content }, { timeout: 15000 })
-        : await app.updateModelContext({ content }, { timeout: 15000 })
+        ? await app.sendMessage({ role: "user", content }, { timeout: hostTimeout })
+        : await app.updateModelContext({ content }, { timeout: hostTimeout })
       if (result.isError) throw new Failure("not_accepted")
       dialog.feedback = "Sent"
     } catch {
@@ -548,7 +549,7 @@ $("copy").onclick = () => {
 }
 $("prepare").onclick = () => {
   const keys = [...selected.keys()]
-  if (!keys.length || keys.length > 12) return
+  if (!keys.length || keys.length > MAX_SELECTION) return
   enqueue(async () => {
     const data = await call("ui_select", { keys })
     if (typeof data.selection_id !== "string" || !/^[0-9a-f]{32}$/.test(data.selection_id) || data.count !== keys.length) throw new Failure("invalid_selection")
@@ -587,10 +588,10 @@ applyHost({})
 async function start() {
   try {
     if (window.parent === window) throw new Failure("invalid_panel")
-    await app.connect(undefined, { timeout: 15000 })
+    await app.connect(undefined, { timeout: hostTimeout })
     applyHost(app.getHostContext())
     await app.sendSizeChanged({ height: 600 })
-    if (!panel) handshakeTimer = setTimeout(() => failed(new Failure("invalid_panel")), 15000)
+    if (!panel) handshakeTimer = setTimeout(() => failed(new Failure("invalid_panel")), hostTimeout)
   } catch (error) {
     failed(error instanceof Failure ? error : new Failure("host"))
   }

@@ -1,11 +1,27 @@
 //! Discovery only. No schema construction or JSON trees on the call path.
-use opclook_control::{DEFAULT_LIMIT, MAX_LIMIT, MAX_NODES};
+use opclook_control::{
+    DEFAULT_LIMIT, DEFAULT_TIMEOUT_MS, MAX_ADAPTER_BYTES, MAX_FILTER_BYTES, MAX_LIMIT,
+    MAX_NODE_BYTES, MAX_NODES, MAX_TIMEOUT_MS, MAX_URL_BYTES, MIN_TIMEOUT_MS,
+};
 use serde_json::{Value, json};
+
+fn timeout_schema() -> Value {
+    json!({"type":"integer","minimum":MIN_TIMEOUT_MS,"maximum":MAX_TIMEOUT_MS})
+}
+
+// JSON Schema counts code points, but the control request is limited in
+// UTF-8 bytes. Expose both the upper bound and the exact wire requirement.
+fn text_schema(max_bytes: usize) -> Value {
+    json!({"type":"string","minLength":1,"maxLength":max_bytes,
+        "description":format!("At most {max_bytes} UTF-8 bytes.")})
+}
 
 pub fn tools() -> Value {
     let session = json!({"type":"integer", "minimum":1});
-    let text = json!({"type":"string", "minLength":1, "maxLength":2048});
-    let adapter = json!({"type":"string", "maxLength":38, "description":"GUI adapter GUID"});
+    let node = text_schema(MAX_NODE_BYTES);
+    let url = text_schema(MAX_URL_BYTES);
+    let adapter = json!({"type":"string","maxLength":MAX_ADAPTER_BYTES,
+        "description":"GUI adapter GUID"});
     let ip = json!({"type":"string", "description":"Address on that adapter"});
     let limit = json!({"type":"integer", "minimum":0, "maximum":MAX_LIMIT, "default":DEFAULT_LIMIT,
         "description":"Maximum rows, 0 for totals only"});
@@ -15,8 +31,8 @@ pub fn tools() -> Value {
                     mut properties: Value,
                     required: &[&str],
                     read_only: bool| {
-        properties["timeout_ms"] =
-            json!({"type":"integer", "minimum":1000, "maximum":60000, "default":15000});
+        properties["timeout_ms"] = timeout_schema();
+        properties["timeout_ms"]["default"] = DEFAULT_TIMEOUT_MS.into();
         tools.push(json!({
             "name": name,
             "description": description,
@@ -46,21 +62,21 @@ pub fn tools() -> Value {
     tool(
         "connect",
         "Connect OPC UA in the GUI and optionally watch a folder recursively. Use adapter and ip together, or the GUI selection.",
-        json!({"url":text,"adapter":adapter,"ip":ip,"folder":text}),
+        json!({"url":url,"adapter":adapter,"ip":ip,"folder":node}),
         &["url"],
         false,
     );
     tool(
         "browse",
         "List children of a GUI session node, or roots.",
-        json!({"session":session,"node":text,"limit":limit}),
+        json!({"session":session,"node":node,"limit":limit}),
         &["session"],
         true,
     );
     tool(
         "inspect",
         "Summarize GUI watch values. Set issues to true for exceptions.",
-        json!({"session":session,"filter":{"type":"string","maxLength":256},
+        json!({"session":session,"filter":text_schema(MAX_FILTER_BYTES),
             "issues":{"type":"boolean"},"limit":limit}),
         &["session"],
         true,
@@ -69,7 +85,7 @@ pub fn tools() -> Value {
         "watch",
         "Add nodes or one recursive folder to the GUI watch list and return first values.",
         json!({"session":session,"nodes":{"type":"array","minItems":1,"maxItems":MAX_NODES,
-            "items":text},"folder":text,"limit":limit}),
+            "items":node},"folder":node,"limit":limit}),
         &["session"],
         false,
     );
@@ -90,7 +106,7 @@ pub fn monitor_tools(uri: &str) -> Value {
     let id = json!({"type":"string","pattern":"^[0-9a-f]{32}$"});
     let session = json!({"type":"integer","minimum":1,"maximum":MAX_UI_SESSION});
     let epoch = json!({"type":"string","pattern":"^[0-9a-f]{16}$"});
-    let node = json!({"type":"string","minLength":1,"maxLength":2048});
+    let node = text_schema(MAX_NODE_BYTES);
     let offset = json!({"type":"integer","minimum":0,"maximum":u32::MAX});
     let limit = json!({"type":"integer","minimum":0,"maximum":MAX_LIMIT});
     let mut add = |name: &str, description: &str, mut properties: Value, required: &[&str]| {
@@ -98,7 +114,7 @@ pub fn monitor_tools(uri: &str) -> Value {
         let mut fields = required.to_vec();
         let ui = if private {
             properties["panel_id"] = id.clone();
-            properties["timeout_ms"] = json!({"type":"integer","minimum":1000,"maximum":60000});
+            properties["timeout_ms"] = timeout_schema();
             fields.push("panel_id");
             json!({"visibility":["app"]})
         } else if name == "open_monitor" {
@@ -143,7 +159,7 @@ pub fn monitor_tools(uri: &str) -> Value {
         "ui_snapshot",
         "Read one filtered page of GUI cache.",
         json!({"session":session,"epoch":epoch,"offset":offset,"limit":limit,
-        "filter":{"type":"string","maxLength":256},
+        "filter":text_schema(MAX_FILTER_BYTES),
         "quality":{"type":"string","enum":["issues","good","bad","uncertain","waiting","stale"]},
         "sort":{"type":"string","enum":["key","name","node","quality","timestamp","received_at","value","type"]},
         "desc":{"type":"boolean"}}),

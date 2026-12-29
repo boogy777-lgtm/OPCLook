@@ -7,12 +7,10 @@
 const WHITELIST: &[&str] = &["да", "нет", "是", "否"];
 
 /// Return true if `text` (the inner content of a string literal) contains a
-/// Cyrillic script character.
-fn has_cyrillic(text: &str) -> bool {
-    text.chars().any(|c| {
-        // Cyrillic U+0400..=U+052F (incl. extended), plus combining marks.
-        matches!(c as u32, 0x0400..=0x052F)
-    })
+/// Cyrillic or Han character.
+fn has_cyrillic_or_han(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c as u32, 0x0400..=0x052f | 0x3400..=0x4dbf | 0x4e00..=0x9fff))
 }
 
 /// A minimal scanner over a Rust source slice that skips `//` and `/*...*/`
@@ -203,7 +201,7 @@ fn production_string_literals(src: &str) -> Vec<String> {
                 loop {
                     match scan.peek() {
                         Some('\\') => {
-                            // Keep escapes verbatim (we only detect raw Cyrillic);
+                            // Keep escapes verbatim (we only detect raw Cyrillic or Han);
                             // push both chars so the literal is still well-formed.
                             content.push('\\');
                             scan.i += 1;
@@ -235,7 +233,7 @@ fn production_string_literals(src: &str) -> Vec<String> {
 fn assert_no_hardcoded_ui_strings(source: &str, path: &str) {
     let mut failures: Vec<String> = Vec::new();
     for literal in production_string_literals(source) {
-        if !has_cyrillic(&literal) {
+        if !has_cyrillic_or_han(&literal) {
             continue;
         }
         if WHITELIST.contains(&literal.as_str()) {
@@ -245,13 +243,13 @@ fn assert_no_hardcoded_ui_strings(source: &str, path: &str) {
     }
     assert!(
         failures.is_empty(),
-        "{path}: production string literal(s) contain hardcoded Cyrillic UI text: {failures:?} \
+        "{path}: production string literal(s) contain hardcoded Cyrillic or Han UI text: {failures:?} \
          (route them through the `Tr` dictionary in crates/locale/src/lib.rs)",
     );
 }
 
 #[test]
-fn desktop_modules_have_no_hardcoded_cyrillic_ui_strings() {
+fn desktop_modules_have_no_hardcoded_cyrillic_or_han_ui_strings() {
     for directory in ["src/rune_ui", "src/app"] {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(directory);
         let mut files = Vec::new();
@@ -292,7 +290,7 @@ fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 /// application localizes them; a Russian literal in production backend code
 /// would show Russian text in the English and Chinese interface.
 #[test]
-fn backend_has_no_hardcoded_cyrillic_strings() {
+fn backend_has_no_hardcoded_cyrillic_or_han_strings() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/backend/src/bff");
     let mut files = Vec::new();
     rust_files(&root, &mut files);
@@ -306,6 +304,7 @@ fn backend_has_no_hardcoded_cyrillic_strings() {
         contract.is_file(),
         "contract model was not found: {contract:?}"
     );
+    rust_files(&contract.with_extension(""), &mut files);
     files.push(contract);
     let mut failures: Vec<String> = Vec::new();
     for path in files {
@@ -322,16 +321,24 @@ fn backend_has_no_hardcoded_cyrillic_strings() {
             continue;
         };
         for literal in production_string_literals(&source) {
-            if has_cyrillic(&literal) && !BACKEND_WHITELIST.contains(&literal.as_str()) {
+            if has_cyrillic_or_han(&literal) && !BACKEND_WHITELIST.contains(&literal.as_str()) {
                 failures.push(format!("{}: {literal:?}", path.display()));
             }
         }
     }
     assert!(
         failures.is_empty(),
-        "hardcoded Cyrillic in backend string literals (use a `BackendMsg` variant and \
+        "hardcoded Cyrillic or Han in backend string literals (use a `BackendMsg` variant and \
          localize it in `i18n::backend_text`): {failures:#?}"
     );
+}
+
+#[test]
+fn scanner_detects_cyrillic_and_han_ui_copy_but_accepts_boolean_aliases() {
+    assert!(has_cyrillic_or_han("Сервер"));
+    assert!(has_cyrillic_or_han("服务器"));
+    assert!(!has_cyrillic_or_han("opc.tcp://host"));
+    assert_no_hardcoded_ui_strings(r#""да" | "нет" | "是" | "否""#, "aliases");
 }
 
 /// The scanner itself: it must see production literals and skip test items.

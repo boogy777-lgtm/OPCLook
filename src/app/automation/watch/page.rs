@@ -1,9 +1,14 @@
 //! One projection for inspect, watch and the interactive page. No subscription,
 //! reads, mutable GUI selection, or retained data on the IPC thread.
-use super::super::{Outcome, short, state_name};
+use super::super::{NAME_BYTES, Outcome, short, state_name};
 use super::*;
 use opclook_contract::model::MAX_ITEM_KEYS_PER_CONNECTION;
+use opclook_control::MAX_NODE_BYTES;
 use std::cmp::Ordering;
+
+const TYPE_BYTES: usize = 96;
+const QUALITY_BYTES: usize = 256;
+const PAGE_ENVELOPE_BYTES: usize = 4096;
 
 #[derive(Default)]
 pub(in super::super) struct Page<'a> {
@@ -74,7 +79,7 @@ impl Sample<'_> {
 
     fn columns(&self, ui: bool, budget: &mut usize, omitted: &mut usize) -> Option<Json> {
         let row = self.row;
-        let node = (row.item_id.len() <= 2048).then_some(row.item_id.as_str());
+        let node = (row.item_id.len() <= MAX_NODE_BYTES).then_some(row.item_id.as_str());
         let code = match &row.quality {
             RowQuality::Server(q) if !self.stale && !row.pending => Some(q.code),
             _ => None,
@@ -86,9 +91,9 @@ impl Sample<'_> {
         };
         let mut cost =
             192 + node.map_or(0, json_text_budget) + value.as_str().map_or(0, json_text_budget);
-        let name = short(&row.display_name, 256);
-        let data_type = row.data_type.as_deref().map(|t| short(t, 96));
-        let detail = short(row.quality.text(), 256);
+        let name = short(&row.display_name, NAME_BYTES);
+        let data_type = row.data_type.as_deref().map(|t| short(t, TYPE_BYTES));
+        let detail = short(row.quality.text(), QUALITY_BYTES);
         if ui {
             cost += 32
                 + json_text_budget(name)
@@ -131,14 +136,14 @@ impl Sample<'_> {
         let a = self.row;
         let b = rhs.row;
         match sort {
-            "node" => short(&a.item_id, 2048).cmp(short(&b.item_id, 2048)),
-            "name" => short(&a.display_name, 256).cmp(short(&b.display_name, 256)),
+            "node" => short(&a.item_id, MAX_NODE_BYTES).cmp(short(&b.item_id, MAX_NODE_BYTES)),
+            "name" => short(&a.display_name, NAME_BYTES).cmp(short(&b.display_name, NAME_BYTES)),
             "quality" => self.quality.cmp(rhs.quality),
             "type" => a
                 .data_type
                 .as_deref()
-                .map(|s| short(s, 96))
-                .cmp(&b.data_type.as_deref().map(|s| short(s, 96))),
+                .map(|s| short(s, TYPE_BYTES))
+                .cmp(&b.data_type.as_deref().map(|s| short(s, TYPE_BYTES))),
             "timestamp" => a.timestamp.cmp(&b.timestamp),
             "received_at" => a.times.received_at.cmp(&b.times.received_at),
             "value" if self.available() && rhs.available() => value_cmp(&a.value, &b.value),
@@ -168,7 +173,9 @@ fn value_cmp(a: &Value, b: &Value) -> Ordering {
         (F64(a), F64(b)) => a.total_cmp(b),
         (Bool(a), Bool(b)) => a.cmp(b),
         (DateTime(a), DateTime(b)) => a.cmp(b),
-        (Str(a) | NodeId(a), Str(b) | NodeId(b)) => short(a, 256).cmp(short(b, 256)),
+        (Str(a) | NodeId(a), Str(b) | NodeId(b)) => {
+            short(a, SCALAR_TEXT_BYTES).cmp(short(b, SCALAR_TEXT_BYTES))
+        }
         _ => rank(a).cmp(&rank(b)),
     }
 }
@@ -222,8 +229,12 @@ impl Page<'_> {
             };
             if !accepted
                 || search.as_deref().is_some_and(|part| {
-                    !short(&row.item_id, 2048).to_lowercase().contains(part)
-                        && !short(&row.display_name, 256).to_lowercase().contains(part)
+                    !short(&row.item_id, MAX_NODE_BYTES)
+                        .to_lowercase()
+                        .contains(part)
+                        && !short(&row.display_name, NAME_BYTES)
+                            .to_lowercase()
+                            .contains(part)
                 })
             {
                 continue;
@@ -265,7 +276,7 @@ impl Page<'_> {
             samples.as_mut_slice()
         };
         let mut rows = Vec::with_capacity(visible.len());
-        let mut budget = MAX_RESPONSE.saturating_sub(4096);
+        let mut budget = MAX_RESPONSE.saturating_sub(PAGE_ENVELOPE_BYTES);
         let mut omitted = 0usize;
         for sample in visible {
             let Some(row) = sample.columns(ui, &mut budget, &mut omitted) else {

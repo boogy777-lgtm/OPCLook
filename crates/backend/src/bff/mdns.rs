@@ -36,6 +36,8 @@ pub(crate) const OPCUA_SERVICE_TYPE: &str = "_opcua-tcp._tcp.local";
 
 /// Time reserved inside [`MDNS_WINDOW`] for SRV/TXT resolution after browsing.
 const MDNS_RESOLVE_RESERVE: Duration = Duration::from_secs(1);
+/// Poll cancellation even when no discovery callbacks arrive.
+const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// One resolved DNS-SD service instance.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,7 +249,7 @@ fn next_callback<T>(
         if remaining.is_zero() {
             break;
         }
-        match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+        match rx.recv_timeout(remaining.min(CANCEL_POLL_INTERVAL)) {
             Ok(event) => return Some(event),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,

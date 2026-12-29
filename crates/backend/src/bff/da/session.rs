@@ -16,6 +16,16 @@ mod properties;
 // Keep native item definitions and SDK result arrays bounded, independently
 // of the size of one logical AddItems command (CSV, restore, tree, etc.).
 const ITEM_BATCH: usize = 256;
+/// Maximum UTF-8 bytes retained per DA vendor, property or diagnostic string.
+const MAX_TEXT_BYTES: usize = 2048;
+
+fn truncate_diagnostic(text: &mut String) {
+    if text.len() > MAX_TEXT_BYTES {
+        text.truncate(text.floor_char_boundary(MAX_TEXT_BYTES));
+        text.shrink_to_fit();
+    }
+}
+
 type ValidationResults = Vec<(usize, Result<(u16, u32), BackendMsg>)>;
 type ItemResults = Vec<(ItemKey, Result<(), BackendMsg>)>;
 type AddResults = Vec<(ItemKey, Result<ItemInfo, BackendMsg>)>;
@@ -54,10 +64,7 @@ fn snapshot(
     subscribed: bool,
 ) -> DaSnapshot {
     let mut vendor = status.vendor_info;
-    if vendor.len() > 2048 {
-        vendor.truncate(vendor.floor_char_boundary(2048));
-        vendor.shrink_to_fit();
-    }
+    truncate_diagnostic(&mut vendor);
     DaSnapshot {
         requested_ms,
         revised_ms,

@@ -38,7 +38,8 @@ window.addEventListener("message", e => {
       --host.pending
       if (host.fail) return post({ id, error: { code: host.fail, message: "injected" } })
       const data = {
-        ui_sessions: { sessions: [{ session: 1, epoch: host.epoch, protocol: "ua", state: "connected" }] },
+        ui_sessions: { truncated: host.truncated, sessions: Array.from({length: host.truncated ? 2 : 1},
+          (_, i) => ({ session: i + 1, epoch: host.epoch, protocol: "ua", state: "connected" })) },
         ui_snapshot: { session: 1, state: "connected", total: 3, matching: 3, good: 3,
           bad: 0, uncertain: 0, waiting: 0, columns, rows: [row], offset: args.offset,
           next: args.offset < 2 ? args.offset + 1 : null },
@@ -199,6 +200,14 @@ def capabilities(browser, errors):
         page.close()
 
 
+def session_count(browser, errors):
+    page, ui = start(browser, errors)
+    page.evaluate("host.truncated = true")
+    ui.locator("#refresh").click()
+    expect(ui.locator("#notice")).to_contain_text("Showing the first 2 sessions.")
+    page.close()
+
+
 def scheduling(browser, errors):
     page, ui = start(browser, errors)
     # Test pages shortened by the IPC byte limit, not only full 100-row pages.
@@ -263,7 +272,7 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"))
         errors = []
         try:
-            for case in [tree_paging, tree_labels, analysis_language, capabilities, scheduling, failures]:
+            for case in [tree_paging, tree_labels, analysis_language, capabilities, session_count, scheduling, failures]:
                 case(browser, errors)
                 assert not errors, errors
                 print(f"PASS {case.__name__}")

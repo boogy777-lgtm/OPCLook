@@ -101,7 +101,7 @@ impl Default for Journal {
     fn default() -> Self {
         Self {
             entries: VecDeque::new(),
-            max_entries: 5000,
+            max_entries: crate::constants::JOURNAL_CAPACITY,
             filter: Filter::default(),
             front: 0,
             matched: VecDeque::new(),

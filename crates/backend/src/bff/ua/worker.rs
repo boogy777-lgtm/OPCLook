@@ -24,7 +24,7 @@ use super::scanner::{ScanRegistry, abort_all_scans, cancel_scan, start_scan_task
 use super::session::{UaSession, connect};
 use crate::bff::model::{
     BackendMsg, Command, CommandKind, EndpointSpec, Event, EventKind, Operation, Owner, SessionId,
-    UaNetworkInfo, UaServerInfo,
+    UaItemMetadata, UaNetworkInfo, UaServerInfo,
 };
 use crate::constants::{UA_HOST_RUNTIME_THREADS, UA_SESSION_BACKLOG_LIMIT};
 use std::collections::{HashMap, VecDeque};
@@ -35,6 +35,9 @@ use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
+
+const METADATA_PER_EVENT: usize = 256;
+const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 pub(super) fn spawn(event_tx: Sender<Event>) -> crate::bff::WorkerHandle {
     let (cmd_tx, cmd_rx): (UnboundedSender<Command>, UnboundedReceiver<Command>) =
@@ -608,7 +611,7 @@ impl Host {
                 Some(message) = internal_rx.recv() => {
                     self.settle_during_shutdown(message, &mut pending);
                 }
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                _ = tokio::time::sleep(SHUTDOWN_POLL_INTERVAL) => {}
             }
         }
         // Whatever a late connect handed over after the last check.
@@ -1026,23 +1029,7 @@ impl Actor {
                 .await
                 {
                     InitialLoad::Finished(Ok((known, total, revision, facts))) => {
-                        if let Some(connection) = self.session.connection_id {
-                            for chunk in facts.chunks(256) {
-                                send(
-                                    &self.event_tx,
-                                    Event {
-                                        origin: crate::bff::model::Origin::UaSession {
-                                            connection,
-                                            revision,
-                                        },
-                                        owner: self.id.into(),
-                                        kind: EventKind::UaItemMetadata {
-                                            facts: chunk.to_vec(),
-                                        },
-                                    },
-                                );
-                            }
-                        }
+                        self.send_metadata(revision, &facts);
                         self.send_scoped(
                             revision,
                             EventKind::UaRecovery {
@@ -1107,6 +1094,21 @@ impl Actor {
         message: BackendMsg,
     ) {
         send_error(&self.event_tx, request_id, self.id, operation, message);
+    }
+
+    /// Initial registration and recovery deliver the same bounded frontend events.
+    fn send_metadata(&self, revision: u64, facts: &[UaItemMetadata]) {
+        if self.session.connection_id.is_none() {
+            return;
+        }
+        for chunk in facts.chunks(METADATA_PER_EVENT) {
+            self.send_scoped(
+                revision,
+                EventKind::UaItemMetadata {
+                    facts: chunk.to_vec(),
+                },
+            );
+        }
     }
 
     fn send_scoped(&self, revision: u64, kind: EventKind) {
@@ -1261,25 +1263,10 @@ impl Actor {
                     .collect();
                 metadata.retain(|fact| accepted.contains(&fact.key));
                 self.send_event(request_id, EventKind::AddItems { results });
-                if let (Some(revision), Some(connection)) = (revision, self.session.connection_id)
+                if let Some(revision) = revision
                     && self.session.identity_is_current(revision)
-                    && !metadata.is_empty()
                 {
-                    for chunk in metadata.chunks(256) {
-                        send(
-                            &self.event_tx,
-                            Event {
-                                owner: self.id.into(),
-                                origin: crate::bff::model::Origin::UaSession {
-                                    connection,
-                                    revision,
-                                },
-                                kind: EventKind::UaItemMetadata {
-                                    facts: chunk.to_vec(),
-                                },
-                            },
-                        );
-                    }
+                    self.send_metadata(revision, &metadata);
                 }
                 if self.session.timed_out {
                     return self

@@ -454,7 +454,7 @@ fn join_until(mut handles: Vec<JoinHandle<()>>, deadline: Instant, panicked: &mu
         if Instant::now() >= deadline {
             return handles.len();
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(crate::constants::THREAD_JOIN_POLL);
     }
 }
 

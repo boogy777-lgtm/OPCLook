@@ -6,9 +6,10 @@ use crate::bff::model::{
     BrowseNode, Event, EventKind, ItemInfo, ItemKey, NodeKind, Operation, Origin, Owner, Protocol,
     RequestId, ScanEnd, SessionId,
 };
+use crate::constants::{POLL_CONNECTED_BACKDATE, POLL_ONLY_BACKDATE};
 use crate::i18n::{Tr, backend_text, fmt, tr};
 use chrono::Utc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 impl App {
     pub(super) fn session_backend_text(
@@ -477,7 +478,7 @@ impl App {
                             .unwrap_or_else(crate::settings::default_session_timeout);
                     }
                     let now = Instant::now();
-                    view.last_poll = now.checked_sub(Duration::from_secs(5)).unwrap_or(now);
+                    view.last_poll = now.checked_sub(POLL_CONNECTED_BACKDATE).unwrap_or(now);
                     view.last_test = now;
                 } else {
                     return;
@@ -1053,7 +1054,7 @@ impl App {
                 }
                 if let Some(view) = self.session_mut(session) {
                     view.last_poll = Instant::now()
-                        .checked_sub(Duration::from_secs(3600))
+                        .checked_sub(POLL_ONLY_BACKDATE)
                         .unwrap_or_else(Instant::now);
                 }
             }

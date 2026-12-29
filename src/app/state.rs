@@ -3,10 +3,11 @@ use crate::bff::model::{
     BrowseNode, EndpointSpec, ItemKey, NodeClassFilter, Protocol, Quality, QualityKind, RequestId,
     SessionId, SubscriptionState, Value, VarType,
 };
+use crate::constants::POLL_INITIAL_BACKDATE;
 use crate::i18n::{Lang, Tr, tr};
 use chrono::{DateTime, Local, Utc};
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub use opclook_engine::{ReconnectState, SessionState};
 
@@ -195,7 +196,7 @@ impl SessionView {
             root_loaded: false,
             root_loading: false,
             read_in_flight: false,
-            last_poll: now.checked_sub(Duration::from_secs(10)).unwrap_or(now),
+            last_poll: now.checked_sub(POLL_INITIAL_BACKDATE).unwrap_or(now),
             last_test: now,
             reconnect: ReconnectState::Idle,
         }

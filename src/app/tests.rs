@@ -3522,6 +3522,29 @@ fn visible_tree_cache_updates_on_toggle() {
 }
 
 #[test]
+fn legacy_subscription_uses_the_same_period_on_connect_and_settings_change() {
+    let mut app = App::new_test();
+    app.seed_session(SessionId::FIRST, EndpointSpec::ua("opc.tcp://host"));
+    app.record_dispatches_for_test();
+    app.dialogs.options.draft.update_interval_secs = 7;
+    app.dialogs.options.draft.ua_deadband = 0.25;
+    app.apply_options();
+    app.configure_ua_subscription(SessionId::FIRST);
+    let periods: Vec<_> = app
+        .dispatched_for_test()
+        .into_iter()
+        .filter_map(|cmd| match cmd.kind {
+            CommandKind::ConfigureUaSubscription {
+                publishing_interval_ms,
+                deadband,
+            } => Some((publishing_interval_ms, deadband)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(periods, [(7_000, 0.25); 2]);
+}
+
+#[test]
 fn explicit_profiles_do_not_reconfigure_when_global_options_change() {
     use crate::bff::model::AcquisitionConfig;
     let mut app = App::new_test();

@@ -1,9 +1,14 @@
 //! Both front ends construct the same restricted set of GUI requests.
-use opclook_control::{DEFAULT_LIMIT, Operation, Request, Source, VERSION};
+use opclook_control::{
+    DEFAULT_LIMIT, DEFAULT_TIMEOUT_MS, MAX_LIMIT, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, Operation,
+    Request, Source, VERSION,
+};
 use serde::Deserialize;
 use std::net::IpAddr;
 
-pub const HELP: &str = "\
+pub fn help() -> String {
+    format!(
+        "\
 opclook-cli — read-only local client for a running OPCLook GUI
 
 Usage: opclook-cli [--timeout-ms N] COMMAND
@@ -20,9 +25,11 @@ Usage: opclook-cli [--timeout-ms N] COMMAND
 
 network refreshes the GUI adapter list. connect opens an OPC UA session.
 watch and read add items to the GUI and return their first values.
-Default timeout 15000 ms (1000..60000). Limit 0..100 (default 20, 0 for totals).
+Default timeout {DEFAULT_TIMEOUT_MS} ms ({MIN_TIMEOUT_MS}..{MAX_TIMEOUT_MS}). Limit 0..{MAX_LIMIT} (default {DEFAULT_LIMIT}, 0 for totals).
 Output is JSON. Exit 3 means the GUI is not running. No automatic startup.
-";
+"
+    )
+}
 
 type Parsed<T> = Result<T, &'static str>;
 
@@ -51,7 +58,7 @@ impl Args {
         source: Source,
         client: Option<String>,
     ) -> Parsed<Request> {
-        let timeout_ms = self.timeout_ms.take().unwrap_or(15_000);
+        let timeout_ms = self.timeout_ms.take().unwrap_or(DEFAULT_TIMEOUT_MS);
         let op = match name {
             "ping" => Operation::Ping,
             "sessions" => Operation::Sessions,

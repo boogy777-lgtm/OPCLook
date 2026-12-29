@@ -1,6 +1,7 @@
 //! On-demand reads on the existing session thread. The UI owns the result cache.
 use super::{
-    BackendMsg, DaClient, DaProperty, ItemError, VarType, da_convert, item_error, sdk_failure,
+    BackendMsg, DaClient, DaProperty, ItemError, MAX_TEXT_BYTES, VarType, da_convert, item_error,
+    sdk_failure, truncate_diagnostic,
 };
 use opc_classic_types::{ErrorCode, Result as NativeResult, Value as Native};
 use opc_da_bindings::client::{PropertyDescription, PropertyValue};
@@ -9,7 +10,7 @@ const IDS: [u32; 13] = [
     6, 100, 101, 103, 102, 105, 104, 106, 107, 307, 308, 309, 310,
 ];
 const MAX_AVAILABLE: usize = 4096;
-const MAX_TEXT: usize = 2048;
+const MAX_ERROR_LOOKUPS: usize = 4;
 
 fn scalar(vt: u16) -> bool {
     use VarType as T;
@@ -38,7 +39,7 @@ fn scalar(vt: u16) -> bool {
 }
 
 fn bounded(text: String) -> Result<String, BackendMsg> {
-    if text.len() > MAX_TEXT {
+    if text.len() > MAX_TEXT_BYTES {
         return Err(BackendMsg::DaPropertyLimit);
     }
     Ok(text)
@@ -67,16 +68,13 @@ fn explanations(
             server,
         } = &mut msg
         {
-            if detail.len() > MAX_TEXT {
-                detail.truncate(detail.floor_char_boundary(MAX_TEXT));
-                detail.shrink_to_fit();
-            }
+            truncate_diagnostic(detail);
             if let Some((_, text)) = cache.iter().find(|(seen, _)| *seen == *code) {
                 *server = text.clone();
-            } else if cache.len() < 4 {
+            } else if cache.len() < MAX_ERROR_LOOKUPS {
                 *server = lookup(ErrorCode::from_raw(*code))
                     .ok()
-                    .filter(|s| !s.trim().is_empty() && s.len() <= MAX_TEXT);
+                    .filter(|s| !s.trim().is_empty() && s.len() <= MAX_TEXT_BYTES);
                 cache.push((*code, server.clone()));
             }
         }
@@ -197,6 +195,20 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_truncates_at_utf8_boundary_but_property_value_is_rejected() {
+        let prefix = "x".repeat(MAX_TEXT_BYTES - 1);
+        let mut text = format!("{prefix}測");
+        assert!(matches!(
+            bounded(text.clone()),
+            Err(BackendMsg::DaPropertyLimit)
+        ));
+        truncate_diagnostic(&mut text);
+        assert_eq!(text, prefix);
+        text.push('x');
+        assert_eq!(bounded(text.clone()).unwrap(), text);
+    }
+
+    #[test]
     fn one_bounded_read_preserves_zero_partial_failure_and_unsupported_type() {
         let mut calls = 0;
         let rows = collect(
@@ -259,7 +271,7 @@ mod tests {
         let rows = collect(
             vec![property(6, 3), property(100, 8)],
             |_| Ok(vec![]),
-            |_| Ok(vec![Ok("x".repeat(MAX_TEXT + 1)), Ok("units".into())]),
+            |_| Ok(vec![Ok("x".repeat(MAX_TEXT_BYTES + 1)), Ok("units".into())]),
             |e| e,
         )
         .unwrap();

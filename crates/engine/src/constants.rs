@@ -18,6 +18,16 @@ pub const RECONNECT_MAX_DELAY: std::time::Duration = std::time::Duration::from_s
 const _: () = assert!(RECONNECT_BASE_DELAY.as_secs() > 0);
 const _: () = assert!(RECONNECT_BASE_DELAY.as_secs() <= RECONNECT_MAX_DELAY.as_secs());
 
+// The GUI and Engine both carry a last-poll timestamp. Backdate that timestamp
+// by the same amount in both layers so syncing a view cannot postpone a read.
+/// Credit given to a newly constructed session, before the first connection.
+pub const POLL_INITIAL_BACKDATE: std::time::Duration = std::time::Duration::from_secs(10);
+/// Credit after Connected, including a successful reconnect.
+pub const POLL_CONNECTED_BACKDATE: std::time::Duration = std::time::Duration::from_secs(5);
+/// A new polling fallback should be due even at the largest supported interval.
+pub const POLL_ONLY_BACKDATE: std::time::Duration =
+    std::time::Duration::from_millis(opclook_contract::model::ACQUISITION_INTERVAL_MAX_MS);
+
 // ---------------------------------------------------------------------------
 // Option ranges and defaults (seconds unless noted)
 // ---------------------------------------------------------------------------

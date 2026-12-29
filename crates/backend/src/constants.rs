@@ -10,10 +10,7 @@
 // OPC UA endpoint defaults
 // ---------------------------------------------------------------------------
 
-/// Default host for local OPC UA discovery.
-pub const DEFAULT_UA_HOST: &str = "127.0.0.1";
-/// Default OPC UA TCP port.
-pub const DEFAULT_UA_PORT: u16 = 4840;
+pub use opclook_contract::ua_url::{DEFAULT_UA_HOST, DEFAULT_UA_PORT, DISCOVERY_URLS};
 /// How long a single server-search step gets to respond.
 pub const UA_SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Upper bound for a `connect()` call (channel + session setup).
@@ -31,10 +28,6 @@ pub const GRACEFUL_CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::fro
 /// finish, so the library normally closes the temporary channel itself before
 /// the future is dropped.
 pub const DISCOVERY_GUARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
-/// Standard LDS discovery endpoints queried by `FindServersOnNetwork`. Both are
-/// spellings of this machine's own LDS: the numeric one goes first (no name
-/// resolution, no IPv6 detour) and `localhost` is only tried when it is unreachable.
-pub const DISCOVERY_URLS: [&str; 2] = ["opc.tcp://127.0.0.1:4840", "opc.tcp://localhost:4840"];
 
 // ---------------------------------------------------------------------------
 // UA sessions / network discovery
@@ -103,3 +96,9 @@ const _: () = assert!(DA_ROUTE_REFRESH.as_secs() < DA_ROUTE_LIFETIME.as_secs());
 pub const DA_HELPER_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 pub const DA_HELPER_PROTOCOL_VERSION: u32 = opclook_contract::helper_ipc::PROTOCOL_VERSION;
 pub const DA_HELPER_EXE_ENV: &str = "OPCLOOK_HELPER_EXE";
+
+/// Each independent backend service gets a bounded join. The gateway shares
+/// this budget between DA and UA rather than applying it twice.
+pub(crate) const WORKER_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Recheck thread completion at this cadence during a bounded join.
+pub(crate) const THREAD_JOIN_POLL: std::time::Duration = std::time::Duration::from_millis(5);
