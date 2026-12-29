@@ -14,8 +14,11 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use super::State;
-use crate::app::{App, UaIdentity};
-use crate::constants::{ITEM_SPACING, WINDOW_MARGIN};
+use crate::app::{App, ConnectDialog, UaIdentity};
+use crate::constants::{
+    DEFAULT_UA_PORT, ITEM_SPACING, OPERATION_TIMEOUT_DEFAULT_SECS, TEST_INTERVAL_DEFAULT_SECS,
+    WINDOW_MARGIN,
+};
 use crate::i18n::{Lang, Tr, fmt, tr};
 
 struct EditBuffer {
@@ -119,6 +122,15 @@ fn footer() -> El {
         .justify_end()
 }
 
+fn number_caption(lang: Lang, label: Tr, range: &RangeInclusive<f64>) -> String {
+    let recommended = match label {
+        Tr::OpTimeoutLabel => OPERATION_TIMEOUT_DEFAULT_SECS,
+        Tr::TestIntervalLabel => TEST_INTERVAL_DEFAULT_SECS,
+        _ => return tr(lang, label).to_owned(),
+    };
+    fmt(lang, label, &[range.start(), range.end(), &recommended])
+}
+
 impl Form<'_> {
     fn dialog(&self, key: &'static str, title: impl Into<String>, close: fn(&mut App)) -> Dialog {
         Dialog::new(key, title)
@@ -198,12 +210,12 @@ impl Form<'_> {
             .build(self.k)
     }
 
-    fn labeled(&self, label: Tr, control: El) -> El {
+    fn labeled(&self, label: impl Into<String>, control: El) -> El {
         col()
             .w_full()
             .gap(ITEM_SPACING.1)
             .child(
-                text(tr(self.lang, label))
+                text(label.into())
                     .font(self.k.ty.small_medium)
                     .color(self.k.c.text_muted)
                     .wrap(),
@@ -246,7 +258,11 @@ impl Form<'_> {
         };
         let mut input = TextInput::new(edit)
             .label(tr(self.lang, label))
-            .placeholder(hint.map(|t| tr(self.lang, t)).unwrap_or_default())
+            .placeholder(match hint {
+                Some(Tr::UaPortHint) => fmt(self.lang, Tr::UaPortHint, &[&DEFAULT_UA_PORT]),
+                Some(t) => tr(self.lang, t).to_owned(),
+                None => String::new(),
+            })
             .width(None)
             .on_edit_opt(move |s: &mut State| {
                 let d = &s.app.dialogs;
@@ -276,12 +292,12 @@ impl Form<'_> {
         }
         let d = &self.s.app.dialogs.connect;
         let error = match key {
-            "ua-port" if d.invalid_direct_port() => Some(Tr::PortInvalid),
-            "ua-lds" if !d.lds_host_valid() => Some(Tr::LdsHostInvalid),
+            "ua-port" if d.invalid_direct_port() => Some(ConnectDialog::port_error(self.lang)),
+            "ua-lds" if !d.lds_host_valid() => Some(tr(self.lang, Tr::LdsHostInvalid).to_owned()),
             _ => None,
         };
         if let Some(error) = error {
-            input = input.invalid(true).description(tr(self.lang, error));
+            input = input.invalid(true).description(error);
         }
         if key == PASSWORD {
             input = input.secure();
@@ -295,7 +311,7 @@ impl Form<'_> {
             // no KeyEvent, so inspect the actual modifiers on the input first.
             field = field.on_key_preview(super::ignore_modified_enter);
         }
-        self.labeled(label, field)
+        self.labeled(tr(self.lang, label), field)
     }
 
     fn number(
@@ -314,8 +330,9 @@ impl Form<'_> {
                 &initial
             }
         };
+        let caption = number_caption(self.lang, label, &range);
         let mut field = NumberField::new(edit)
-            .label(tr(self.lang, label))
+            .label(caption.clone())
             .locale(self.lang.as_str())
             .range(range)
             .controlled_value(Some(value))
@@ -344,7 +361,7 @@ impl Form<'_> {
         } else {
             field = field.integer();
         }
-        self.labeled(label, field.build(self.k).key(key))
+        self.labeled(caption, field.build(self.k).key(key))
     }
 
     /// Keep the typed snapshot that produced this menu. An asynchronous
@@ -406,7 +423,7 @@ impl Form<'_> {
             }
         })
         .build(self.k, &mut self.popups);
-        self.labeled(label, select)
+        self.labeled(tr(self.lang, label), select)
     }
 }
 
@@ -421,6 +438,20 @@ mod tests {
             .w_full()
             .h_full()
             .children(view(s, cx, &Kit::neutral(false)))
+    }
+
+    #[test]
+    fn settings_captions_follow_the_field_bounds_in_every_language() {
+        for lang in Lang::ALL {
+            for (key, recommended) in [
+                (Tr::OpTimeoutLabel, OPERATION_TIMEOUT_DEFAULT_SECS),
+                (Tr::TestIntervalLabel, TEST_INTERVAL_DEFAULT_SECS),
+            ] {
+                let caption = number_caption(lang, key, &(17.0..=217.0));
+                assert!(caption.contains("17–217"), "{caption}");
+                assert!(caption.contains(&recommended.to_string()), "{caption}");
+            }
+        }
     }
 
     #[test]

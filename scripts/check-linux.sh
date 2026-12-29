@@ -13,6 +13,15 @@ fi
 export CARGO_BUILD_TARGET="$target"
 
 cargo fmt --all -- --check
+# Cargo embeds the checked-in panel. Reject stale limits or translations in
+# GitHub Actions without requiring Node.js for a local desktop build.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    (
+        cd crates/cli/monitor
+        npm ci --ignore-scripts --no-fund --no-audit
+        npm run check
+    )
+fi
 python3 docs/testing/test-ua-sdk-source.py
 metadata="$(mktemp)"
 trap 'rm -f -- "$metadata"' EXIT

@@ -81,7 +81,8 @@ pub struct UaRevisedSubscription {
 impl UaRevisedSubscription {
     /// Validate the SDK-normalized values without overflowing the UA ratio.
     pub fn from_sdk(publishing_ms: u64, lifetime: u32, keepalive: u32) -> Self {
-        let valid = (1..=super::ACQUISITION_INTERVAL_MAX_MS).contains(&publishing_ms)
+        let valid = (super::ACQUISITION_INTERVAL_MIN_MS..=super::ACQUISITION_INTERVAL_MAX_MS)
+            .contains(&publishing_ms)
             && keepalive > 0
             && keepalive
                 .checked_mul(3)

@@ -102,7 +102,7 @@ impl Form<'_> {
                 |app| &app.dialogs.connect.ua_lds_host,
                 |app, v| app.dialogs.connect.ua_lds_host = v,
             )
-            .help(tr(lang, Tr::LdsHostTip));
+            .help(fmt(lang, Tr::LdsHostTip, &[&DEFAULT_UA_PORT]));
         // A combined search stays on the first button even when only LDS is pending.
         let direct = !d.ua_search_host.trim().is_empty();
         let invalid_port = d.invalid_direct_port();
@@ -140,7 +140,7 @@ impl Form<'_> {
         );
         if invalid_port {
             body = body.child(
-                self.error(tr(lang, Tr::PortInvalid))
+                self.error(&ConnectDialog::port_error(lang))
                     .key("ua-port-error")
                     .role("alert"),
             );

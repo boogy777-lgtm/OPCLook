@@ -27,7 +27,7 @@ export function createTree({ $, t, label, call, enqueue, notice, setRefresh }) {
 
   async function load(parent, offset = 0) {
     if (loaded >= maxNodes || parent.level >= maxDepth) return notice(t("TreeLimit"), true)
-    const limit = Math.min(maxNodes - loaded, 100)
+    const limit = Math.min(maxNodes - loaded, PAGE_SIZE)
     pending = parent
     render()
     try {

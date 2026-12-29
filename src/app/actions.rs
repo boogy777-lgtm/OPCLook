@@ -167,7 +167,7 @@ impl App {
         match id {
             ActionId::Browse => {
                 let node_id = &self.dialogs.palette.browse_node;
-                if node_id.len() > 16 * 1024
+                if node_id.len() > crate::constants::MAX_LOCAL_ITEM_ID_BYTES
                     || node_id == crate::bff::model::BrowseNode::VIEWS_ROOT_ID
                 {
                     return Some(Tr::PaletteBrowseUnknown);

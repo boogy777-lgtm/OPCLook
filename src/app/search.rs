@@ -4,13 +4,22 @@ use crate::bff::net::NetworkBinding;
 use crate::constants::{DEFAULT_UA_HOST, DEFAULT_UA_PORT};
 use crate::i18n::{Tr, fmt, tr};
 use crate::net::{NetworkLease, SubnetSpec};
+use std::num::NonZeroU16;
 
 impl ConnectDialog {
     pub(crate) fn ua_port(&self) -> Option<u16> {
         match self.ua_search_port.trim() {
             "" => Some(DEFAULT_UA_PORT),
-            text => text.parse::<u16>().ok().filter(|port| *port > 0),
+            text => text.parse::<NonZeroU16>().ok().map(NonZeroU16::get),
         }
+    }
+
+    pub(crate) fn port_error(lang: Lang) -> String {
+        fmt(
+            lang,
+            Tr::PortInvalid,
+            &[&DEFAULT_UA_PORT, &NonZeroU16::MIN, &NonZeroU16::MAX],
+        )
     }
 
     pub(crate) fn invalid_direct_port(&self) -> bool {
@@ -156,7 +165,7 @@ impl App {
             return;
         }
         let Some(port) = self.dialogs.connect.ua_port() else {
-            self.dialogs.connect.error = Some(tr(self.lang(), Tr::PortInvalid).to_owned());
+            self.dialogs.connect.error = Some(ConnectDialog::port_error(self.lang()));
             return;
         };
         let Some(bind) = self.search_binding(&host) else {
@@ -274,7 +283,7 @@ impl App {
         let lang = self.lang();
         let url = self.dialogs.connect.ua_url.trim().to_string();
         if url.parse::<crate::bff::model::UaUrl>().is_err() {
-            self.dialogs.connect.error = Some(tr(lang, Tr::HintUaUrl).to_string());
+            self.dialogs.connect.error = Some(fmt(lang, Tr::HintUaUrl, &[&DEFAULT_UA_PORT]));
             return false;
         }
         self.dialogs.connect.error = None;

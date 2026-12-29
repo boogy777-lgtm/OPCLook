@@ -1,8 +1,8 @@
 use super::*;
 use crate::bff::model::{CommandKind, EndpointSpec, Protocol, SessionId};
-use crate::constants::RECONNECT_MAX_ATTEMPTS;
 #[cfg(test)]
-use crate::constants::{RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY};
+use crate::constants::RECONNECT_BASE_DELAY;
+use crate::constants::{DEFAULT_UA_PORT, RECONNECT_MAX_ATTEMPTS, RECONNECT_MAX_DELAY};
 use crate::i18n::{Tr, fmt, tr};
 #[cfg(test)]
 use std::time::Duration;
@@ -94,7 +94,7 @@ impl App {
                 .parse::<crate::bff::model::UaUrl>()
                 .is_err()
         {
-            let message = tr(self.lang(), Tr::HintUaUrl).to_string();
+            let message = fmt(self.lang(), Tr::HintUaUrl, &[&DEFAULT_UA_PORT]);
             self.status.clone_from(&message);
             self.journal.error(message.clone());
             if self.dialogs.connect.open {
@@ -486,7 +486,8 @@ impl App {
             if let Some(view) = self.session_mut(session) {
                 view.reconnect = ReconnectState::Exhausted;
             }
-            self.journal.warn_l(Tr::AttemptsExhausted20, &[]);
+            self.journal
+                .warn_l(Tr::ReconnectAttemptsExhausted, &[&RECONNECT_MAX_ATTEMPTS]);
             return;
         }
         if !self.engine.has_request_capacity() {
@@ -786,7 +787,7 @@ impl App {
         let lang = self.lang();
         let cap = RECONNECT_MAX_ATTEMPTS;
         if matches!(view.reconnect, ReconnectState::Exhausted) {
-            return Some(tr(lang, Tr::AttemptsExhausted).to_string());
+            return Some(fmt(lang, Tr::AttemptsExhausted, &[&cap]));
         }
         let aware =
             view.state == SessionState::Disconnected && self.settings.view.options.auto_reconnect;
@@ -799,7 +800,7 @@ impl App {
                 let secs = at
                     .saturating_duration_since(Instant::now())
                     .as_secs()
-                    .min(3600);
+                    .min(RECONNECT_MAX_DELAY.as_secs());
                 Some(fmt(
                     lang,
                     Tr::ReconnectBackoff,

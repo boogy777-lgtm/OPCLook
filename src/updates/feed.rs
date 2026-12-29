@@ -9,7 +9,10 @@ use serde::Deserialize;
 use std::io::{self, Read, Write};
 use std::time::Duration;
 
-const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+use super::PROJECT;
+
+const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_METADATA: u64 = 1024 * 1024;
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
 
@@ -77,7 +80,7 @@ fn get(
     http: &dyn Transport,
     url: String,
     accept: &str,
-    seconds: u64,
+    timeout: Duration,
 ) -> Result<HttpResponse, Failure> {
     let response = http
         .get(&HttpRequest {
@@ -89,7 +92,7 @@ fn get(
                 ),
                 ("Accept".into(), accept.into()),
             ],
-            timeout: Some(Duration::from_secs(seconds)),
+            timeout: Some(timeout),
         })
         .map_err(|_| Failure::Network)?;
     if response.status != 200 {
@@ -103,11 +106,11 @@ pub(crate) fn check(
     current: &str,
     package: Package,
 ) -> Result<Option<Release>, Failure> {
-    let slug = REPOSITORY
+    let slug = PROJECT
         .strip_prefix("https://github.com/")
         .ok_or(Failure::Invalid)?;
     let url = format!("https://api.github.com/repos/{slug}/releases/latest");
-    let response = get(http, url, "application/vnd.github+json", 15)?;
+    let response = get(http, url, "application/vnd.github+json", CHECK_TIMEOUT)?;
     let mut bytes = Vec::new();
     response
         .body
@@ -170,11 +173,11 @@ pub(crate) fn download(
 ) -> Result<(), Failure> {
     // Never use a URL supplied in JSON, even for an exact filename match.
     let url = format!(
-        "{REPOSITORY}/releases/download/v{}/{}",
+        "{PROJECT}/releases/download/v{}/{}",
         release.version,
         release.filename()
     );
-    let response = get(http, url, "application/octet-stream", 300)?;
+    let response = get(http, url, "application/octet-stream", DOWNLOAD_TIMEOUT)?;
     let mut stream =
         VerifiedBodyReader::with_progress(response.body, release.size, release.checksum, progress);
     // Keep transport, verification, and local-disk errors distinct for the GUI.
@@ -247,7 +250,12 @@ mod tests {
                     .iter()
                     .any(|(k, v)| k == "User-Agent" && v.starts_with("OPCLook/"))
             );
-            assert!(req.timeout.is_some_and(|t| !t.is_zero()));
+            let timeout = if self.0 == LATEST {
+                CHECK_TIMEOUT
+            } else {
+                DOWNLOAD_TIMEOUT
+            };
+            assert_eq!(req.timeout, Some(timeout));
             if self.1 == 0 {
                 return Err(TransportError::Network("offline".into()));
             }

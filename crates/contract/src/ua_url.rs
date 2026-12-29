@@ -2,6 +2,21 @@
 use std::net::{IpAddr, Ipv6Addr};
 use std::str::FromStr;
 
+// Keep the numeric parser default and both static LDS URLs identical without
+// allocating or formatting a URL for each discovery request.
+macro_rules! local_discovery {
+    ($host:literal, $port:literal) => {
+        pub const DEFAULT_UA_HOST: &str = $host;
+        pub const DEFAULT_UA_PORT: u16 = $port;
+        /// Try the numeric loopback before the hostname to avoid DNS delays.
+        pub const DISCOVERY_URLS: [&str; 2] = [
+            concat!("opc.tcp://", $host, ":", $port),
+            concat!("opc.tcp://localhost:", $port),
+        ];
+    };
+}
+local_discovery!("127.0.0.1", 4840);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UaUrl {
     original: String,
@@ -85,7 +100,7 @@ impl FromStr for UaUrl {
                 value.parse::<u16>().map_err(|_| InvalidUaUrl)?
             }
             Some(_) => return Err(InvalidUaUrl),
-            None => 4840,
+            None => DEFAULT_UA_PORT,
         };
         if port == 0 {
             return Err(InvalidUaUrl);

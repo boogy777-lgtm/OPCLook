@@ -69,7 +69,6 @@ pub(crate) fn resolve_csv_session(app: &App, server: &str) -> CsvServer {
 }
 
 const BATCH: usize = 256;
-const ITEM_BYTES: usize = 16 * 1024;
 const MAX_DETAIL: usize = 512;
 
 #[derive(Clone, Debug)]
@@ -211,7 +210,9 @@ impl App {
                 *slot = Check::Unavailable(Tr::CsvDaOnly);
                 continue;
             };
-            if row.item_id.len() > ITEM_BYTES || row.item_id.contains('\0') {
+            if row.item_id.len() > crate::constants::MAX_LOCAL_ITEM_ID_BYTES
+                || row.item_id.contains('\0')
+            {
                 *slot = Check::Unavailable(Tr::ActionPayloadInvalid);
                 continue;
             }

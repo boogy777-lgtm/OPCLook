@@ -86,7 +86,7 @@ fn probe(source: Source, rpc: &mut impl FnMut(&Request) -> Bytes) -> Bytes {
         source,
         op: Operation::Ping,
         client: None,
-        timeout_ms: 1_000,
+        timeout_ms: opclook_control::MIN_TIMEOUT_MS,
     })
 }
 
@@ -113,7 +113,7 @@ fn run(
     if let Ok([command]) = arguments.as_deref() {
         match command.as_str() {
             "--help" => {
-                write!(out, "{}", args::HELP)?;
+                out.write_all(args::help().as_bytes())?;
                 return Ok(0);
             }
             "--version" => {

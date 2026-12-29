@@ -1408,7 +1408,7 @@ impl App {
         // honors the updated interval / deadband. Only already-connected
         // sessions have a worker-side subscription to configure; a disconnected
         // UA session gets fresh config on its next Connected.
-        let ua_session_ids: Vec<(SessionId, Protocol)> = self
+        let ua_session_ids: Vec<SessionId> = self
             .sessions
             .iter()
             .filter(|s| {
@@ -1416,23 +1416,11 @@ impl App {
                     && s.state == SessionState::Connected
                     && s.endpoint().acquisition.is_none()
             })
-            .map(|s| (s.id, s.protocol()))
+            .map(|s| s.id)
             .collect();
-        for (session, protocol) in ua_session_ids {
-            self.send(
-                session,
-                protocol,
-                CommandKind::ConfigureUaSubscription {
-                    publishing_interval_ms: self
-                        .settings
-                        .view
-                        .options
-                        .update_interval_secs
-                        .max(1)
-                        .saturating_mul(1000),
-                    deadband: self.settings.view.options.ua_deadband,
-                },
-            );
+        let interval_ms = self.settings.view.options.update_interval_ms();
+        for session in ua_session_ids {
+            self.send_ua_subscription(session, interval_ms);
         }
     }
 

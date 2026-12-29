@@ -12,21 +12,17 @@ impl App {
     pub(super) fn configure_ua_subscription(&mut self, session: SessionId) {
         let profile = self
             .session(session)
-            .and_then(|view| view.endpoint().acquisition.clone());
-        if profile
-            .as_ref()
-            .is_some_and(|c| c.update_mode == crate::bff::model::UpdateMode::Poll)
-        {
+            .and_then(|view| view.endpoint().acquisition.as_ref());
+        if profile.is_some_and(|c| c.update_mode == crate::bff::model::UpdateMode::Poll) {
             return;
         }
-        let interval_ms = profile.map(|c| c.interval_ms).unwrap_or_else(|| {
-            self.settings
-                .view
-                .options
-                .update_interval_secs
-                .max(1)
-                .saturating_mul(1000)
-        });
+        let interval_ms = profile
+            .map(|c| c.interval_ms)
+            .unwrap_or_else(|| self.settings.view.options.update_interval_ms());
+        self.send_ua_subscription(session, interval_ms);
+    }
+
+    pub(super) fn send_ua_subscription(&mut self, session: SessionId, interval_ms: u64) {
         let deadband = self.settings.view.options.ua_deadband;
         self.send(
             session,
@@ -51,8 +47,16 @@ impl App {
     pub(super) fn tick_at(&mut self, now: Instant) -> bool {
         let mut changed = self.expire_pending_requests(now);
         let options = &self.settings.view.options;
-        let interval = Duration::from_secs(options.update_interval_secs.max(1));
-        let test_interval = Duration::from_secs(options.test_interval_secs.max(1));
+        let interval = Duration::from_secs(
+            options
+                .update_interval_secs
+                .max(crate::constants::UPDATE_INTERVAL_MIN_SECS),
+        );
+        let test_interval = Duration::from_secs(
+            options
+                .test_interval_secs
+                .max(crate::constants::TEST_INTERVAL_MIN_SECS),
+        );
         self.engine.set_auto_reconnect(options.auto_reconnect);
 
         let test_interval =

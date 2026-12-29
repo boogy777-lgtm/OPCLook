@@ -541,7 +541,7 @@ translation_keys! {
     EmptySearchHint,
     /// UA-only placeholder for the host field (empty = this computer + local network).
     UaHostHint,
-    /// UA-only placeholder for the port field (empty defaults to 4840).
+    /// UA-only placeholder for the default port when the field is empty.
     UaPortHint,
     /// Label of the optional "LDS host" field of the UA search.
     LdsHostLabel,
@@ -743,6 +743,7 @@ translation_keys! {
     ScriptNotImpl,
 
     // ---- CSV import dialog ----
+    CsvFileFormat,
     LoadTreeDialog,
     ImportStopped,
     ImportDone,
@@ -755,7 +756,7 @@ translation_keys! {
     DisconnectingFrom,
     Reconnecting,
     ConnectedInfo,
-    AttemptsExhausted20,
+    ReconnectAttemptsExhausted,
     AutoReconnectAtt,
     ReconnectRestoring,
     AutoReconnectStoppedByUser,
@@ -1147,7 +1148,7 @@ fn ru(key: Tr) -> &'static str {
         LiveSeconds => "{0} с",
         LiveRecovering => "Восстановление",
         LiveSessions => "В OPCLook откройте сессию UA или DA и обновите панель.",
-        LiveSessionsCut => "Показаны первые 100 сессий.",
+        LiveSessionsCut => "Показаны первые {0} сессий.",
         LiveLoading => "Загрузка…",
         LiveTreeHelp => {
             "Стрелки для навигации. Enter или двойной щелчок добавит тег или всю папку."
@@ -1165,7 +1166,7 @@ fn ru(key: Tr) -> &'static str {
         LiveHidden => {
             "Часть значений или идентификаторов не помещается в ответ. Проверьте их в OPCLook."
         }
-        LiveLimit => "Для анализа выберите до 12 сигналов.",
+        LiveLimit => "Для анализа выберите до {0} сигналов.",
         LiveSort => "Сортировка",
         LiveSelected => "Выбрано {0}",
         LivePrepare => "Подготовить для анализа",
@@ -1678,11 +1679,11 @@ fn ru(key: Tr) -> &'static str {
         Search => "Поиск",
         EmptySearchHint => "Пусто — поиск на этом компьютере и в локальной сети",
         UaHostHint => "IP или имя узла",
-        UaPortHint => "4840",
+        UaPortHint => "{0}",
         LdsHostLabel => "Сервер обнаружения (LDS)",
         LdsHostHint => "необязательно, хост[:порт]",
         LdsHostTip => {
-            "Сервер обнаружения (LDS), у которого «Поиск через LDS/mDNS» спрашивает список серверов. Порт по умолчанию 4840. Пусто — только этот компьютер и mDNS."
+            "Сервер обнаружения (LDS), у которого «Поиск через LDS/mDNS» спрашивает список серверов. Порт по умолчанию {0}. Пусто — только этот компьютер и mDNS."
         }
         LdsHostInvalid => {
             "LDS-хост: ожидается имя или адрес, при необходимости с портом (хост:порт)"
@@ -1694,7 +1695,7 @@ fn ru(key: Tr) -> &'static str {
         ProgIdLabel => "ProgID сервера",
         HintProgId => "Например, Alpha.Server",
         SettingsInMemory => "Изменения применены только в памяти. {0}",
-        HintUaUrl => "opc.tcp://host:4840",
+        HintUaUrl => "opc.tcp://host:{0}",
         Recent => "Недавние",
         Cancel => "Отмена",
         SecPolicyLabel => "Политика безопасности",
@@ -1727,7 +1728,7 @@ fn ru(key: Tr) -> &'static str {
         ClientCertSubjectLabel => "Сертификат клиента:",
         NoClientCert => "не создан (появится после первого подключения)",
         SessionTimeoutInfo => {
-            "Запрашиваемый таймаут сессии, мс (5000–3600000). Сервер может пересмотреть значение."
+            "Запрашиваемый таймаут сессии, мс ({0}–{1}). Сервер может пересмотреть значение."
         }
         UaUserNameRequired => "Укажите имя пользователя для выбранной идентичности.",
 
@@ -1797,8 +1798,8 @@ fn ru(key: Tr) -> &'static str {
         ShowColorsCheck => "Отображать сигналы различными цветами",
         ConfirmWriteCheck => "Запрашивать подтверждение изменения сигнала",
         AdvancedTitle => "Расширенные",
-        OpTimeoutLabel => "Таймаут операций (1–1800 с). Рекомендуется 60 с.",
-        TestIntervalLabel => "Интервал тестирования связи (1–1800 с). Рекомендуется 60 с.",
+        OpTimeoutLabel => "Таймаут операций ({0}–{1} с). Рекомендуется {2} с.",
+        TestIntervalLabel => "Интервал тестирования связи ({0}–{1} с). Рекомендуется {2} с.",
         DeadbandLabel => "Мёртвая зона (абс.)",
         DeadbandHint => {
             "OPC UA: изменение значения присылается, только если оно сменилось сильнее зоны (0 = выкл)."
@@ -1903,6 +1904,7 @@ fn ru(key: Tr) -> &'static str {
         ScriptNotImpl => "Интерпретатор скриптов не реализован в этой версии.",
 
         // ---- CSV dialog ----
+        CsvFileFormat => "CSV",
         LoadTreeDialog => "Загрузка дерева сигналов",
         ImportStopped => "Импорт остановлен пользователем.",
         ImportDone => "Готово. Загружено сигналов: {0}",
@@ -1915,11 +1917,11 @@ fn ru(key: Tr) -> &'static str {
         DisconnectingFrom => "Отключение от {0}",
         Reconnecting => "переподключение...",
         ConnectedInfo => "{0}: {1}",
-        AttemptsExhausted20 => "Попытки исчерпаны (20): автовосстановление остановлено",
+        ReconnectAttemptsExhausted => "Попытки исчерпаны ({0}): автовосстановление остановлено",
         AutoReconnectAtt => "Автовосстановление (попытка {0})...",
         ReconnectRestoring => "Восстановление соединения...",
         AutoReconnectStoppedByUser => "Автовосстановление связи остановлено пользователем",
-        AttemptsExhausted => "Попытки исчерпаны (20)",
+        AttemptsExhausted => "Попытки исчерпаны ({0})",
         ReconnectBackoff => "Повторное подключение {0}/{1} через {2} с",
         ReconnectStopped => "Повторное подключение {0}/{1} — автовосстановление остановлено",
         AttemptsExhaustedFor => {
@@ -2012,11 +2014,11 @@ fn ru(key: Tr) -> &'static str {
         NotNumber => "\"{0}\" не является числом",
         NotBool => "\"{0}\" не является логическим значением",
         WriteInputTooLarge => {
-            "Значение превышает 1 МиБ или расчётный размер пакета превышает 16 МиБ"
+            "Значение превышает {0} МиБ или расчётный размер пакета превышает {1} МиБ"
         }
         NotDatetime => "не удалось разобрать дату/время \"{0}\"",
         ValueNotServer => "не указан сервер",
-        PortInvalid => "Укажите порт от 1 до 65535 или оставьте поле пустым (4840).",
+        PortInvalid => "Укажите порт от {1} до {2} или оставьте поле пустым ({0}).",
         HostInvalid => "укажите адрес сервера",
         NoServerSelected => "не выбран сервер",
         NameRequired => "укажите имя сигнала",
@@ -2160,7 +2162,7 @@ fn en(key: Tr) -> &'static str {
         LiveSeconds => "{0} s",
         LiveRecovering => "Recovering",
         LiveSessions => "Open a UA or DA session in OPCLook and refresh the panel.",
-        LiveSessionsCut => "Showing the first 100 sessions.",
+        LiveSessionsCut => "Showing the first {0} sessions.",
         LiveLoading => "Loading…",
         LiveTreeHelp => {
             "Use arrows to navigate. Enter or double-click adds a tag or an entire folder."
@@ -2176,7 +2178,7 @@ fn en(key: Tr) -> &'static str {
         LivePrevious => "Previous page",
         LiveNext => "Next page",
         LiveHidden => "Some values or IDs exceed the response limits. Check them in OPCLook.",
-        LiveLimit => "Select up to 12 signals for analysis.",
+        LiveLimit => "Select up to {0} signals for analysis.",
         LiveSort => "Sort by",
         LiveSelected => "Selected {0}",
         LivePrepare => "Prepare for analysis",
@@ -2681,11 +2683,11 @@ fn en(key: Tr) -> &'static str {
         Search => "Search",
         EmptySearchHint => "Empty — search this computer and the local network",
         UaHostHint => "IP or host name",
-        UaPortHint => "4840",
+        UaPortHint => "{0}",
         LdsHostLabel => "LDS host",
         LdsHostHint => "optional, host[:port]",
         LdsHostTip => {
-            "Discovery server (LDS) that \"Search via LDS/mDNS\" asks for the server list. The port defaults to 4840. Empty: this computer and mDNS only."
+            "Discovery server (LDS) that \"Search via LDS/mDNS\" asks for the server list. The port defaults to {0}. Empty: this computer and mDNS only."
         }
         LdsHostInvalid => {
             "LDS host: expected a name or address, optionally with a port (host:port)"
@@ -2697,7 +2699,7 @@ fn en(key: Tr) -> &'static str {
         ProgIdLabel => "Server ProgID",
         HintProgId => "e.g. Alpha.Server",
         SettingsInMemory => "Changes are in memory only. {0}",
-        HintUaUrl => "opc.tcp://host:4840",
+        HintUaUrl => "opc.tcp://host:{0}",
         Recent => "Recent",
         Cancel => "Cancel",
         SecPolicyLabel => "Security policy",
@@ -2729,9 +2731,7 @@ fn en(key: Tr) -> &'static str {
         PkiPathLabel => "PKI store:",
         ClientCertSubjectLabel => "Client certificate:",
         NoClientCert => "not created (appears after the first connect)",
-        SessionTimeoutInfo => {
-            "Requested session timeout, ms (5000-3600000). The server may revise it."
-        }
+        SessionTimeoutInfo => "Requested session timeout, ms ({0}-{1}). The server may revise it.",
         UaUserNameRequired => "Enter a user name for the selected identity.",
 
         // ---- Add signal ----
@@ -2798,8 +2798,8 @@ fn en(key: Tr) -> &'static str {
         ShowColorsCheck => "Display signals in different colors",
         ConfirmWriteCheck => "Ask for confirmation when changing a signal",
         AdvancedTitle => "Advanced",
-        OpTimeoutLabel => "Operation timeout (1–1800 s). Recommended 60 s.",
-        TestIntervalLabel => "Link test interval (1–1800 s). Recommended 60 s.",
+        OpTimeoutLabel => "Operation timeout ({0}–{1} s). Recommended {2} s.",
+        TestIntervalLabel => "Link test interval ({0}–{1} s). Recommended {2} s.",
         DeadbandLabel => "Deadband (absolute)",
         DeadbandHint => "OPC UA: a value change is pushed only when it exceeds the zone (0 = off).",
 
@@ -2892,6 +2892,7 @@ fn en(key: Tr) -> &'static str {
         ScriptNotImpl => "The script interpreter is not implemented in this version.",
 
         // ---- CSV dialog ----
+        CsvFileFormat => "CSV",
         LoadTreeDialog => "Load signal tree",
         ImportStopped => "Import stopped by the user.",
         ImportDone => "Done. Signals loaded: {0}",
@@ -2904,11 +2905,11 @@ fn en(key: Tr) -> &'static str {
         DisconnectingFrom => "Disconnecting from {0}",
         Reconnecting => "reconnecting...",
         ConnectedInfo => "{0}: {1}",
-        AttemptsExhausted20 => "Attempts exhausted (20): auto-reconnect stopped",
+        ReconnectAttemptsExhausted => "Attempts exhausted ({0}): auto-reconnect stopped",
         AutoReconnectAtt => "Auto-reconnect (attempt {0})...",
         ReconnectRestoring => "Restoring connection...",
         AutoReconnectStoppedByUser => "Auto-reconnect stopped by the user",
-        AttemptsExhausted => "Attempts exhausted (20)",
+        AttemptsExhausted => "Attempts exhausted ({0})",
         ReconnectBackoff => "Reconnecting {0}/{1} in {2} s",
         ReconnectStopped => "Reconnecting {0}/{1} — auto-reconnect stopped",
         AttemptsExhaustedFor => "Attempts exhausted ({0}): auto-reconnect stopped for \"{1}\"",
@@ -2996,10 +2997,12 @@ fn en(key: Tr) -> &'static str {
         NotUnsigned => "\"{0}\" is not an unsigned integer",
         NotNumber => "\"{0}\" is not a number",
         NotBool => "\"{0}\" is not a boolean value",
-        WriteInputTooLarge => "The value exceeds 1 MiB or the estimated write batch exceeds 16 MiB",
+        WriteInputTooLarge => {
+            "The value exceeds {0} MiB or the estimated write batch exceeds {1} MiB"
+        }
         NotDatetime => "failed to parse date/time \"{0}\"",
         ValueNotServer => "no server specified",
-        PortInvalid => "Enter a port from 1 to 65535 or leave the field blank (4840).",
+        PortInvalid => "Enter a port from {1} to {2} or leave the field blank ({0}).",
         HostInvalid => "specify the server address",
         NoServerSelected => "no server selected",
         NameRequired => "specify the signal name",
@@ -3143,7 +3146,7 @@ fn zh(key: Tr) -> &'static str {
         LiveSeconds => "{0} 秒",
         LiveRecovering => "正在恢复",
         LiveSessions => "请在 OPCLook 中打开 UA 或 DA 会话并刷新面板。",
-        LiveSessionsCut => "仅显示前 100 个会话。",
+        LiveSessionsCut => "仅显示前 {0} 个会话。",
         LiveLoading => "加载中…",
         LiveTreeHelp => "用方向键导航，按 Enter 或双击可添加标签或整个文件夹。",
         LiveTreeLimit => "已达树节点上限。请刷新信号树并选择其他分支。",
@@ -3157,7 +3160,7 @@ fn zh(key: Tr) -> &'static str {
         LivePrevious => "上一页",
         LiveNext => "下一页",
         LiveHidden => "部分值或 ID 超出响应限制。请在 OPCLook 中查看。",
-        LiveLimit => "最多可选择 12 个信号进行分析。",
+        LiveLimit => "最多可选择 {0} 个信号进行分析。",
         LiveSort => "排序方式",
         LiveSelected => "已选择 {0}",
         LivePrepare => "准备分析",
@@ -3628,11 +3631,11 @@ fn zh(key: Tr) -> &'static str {
         Search => "搜索",
         EmptySearchHint => "留空 — 搜索此计算机和本地网络",
         UaHostHint => "IP 或主机名",
-        UaPortHint => "4840",
+        UaPortHint => "{0}",
         LdsHostLabel => "LDS 主机",
         LdsHostHint => "可选，主机[:端口]",
         LdsHostTip => {
-            "“通过 LDS/mDNS 搜索”向其查询服务器列表的发现服务器 (LDS)。端口默认为 4840。留空：仅查询本机和 mDNS。"
+            "“通过 LDS/mDNS 搜索”向其查询服务器列表的发现服务器 (LDS)。端口默认为 {0}。留空：仅查询本机和 mDNS。"
         }
         LdsHostInvalid => "LDS 主机：应为名称或地址，可带端口（主机:端口）",
         SearchingUaLds => "正在向 LDS {0} 搜索 OPC UA 服务器（及 mDNS）...",
@@ -3642,7 +3645,7 @@ fn zh(key: Tr) -> &'static str {
         ProgIdLabel => "服务器 ProgID",
         HintProgId => "例如 Alpha.Server",
         SettingsInMemory => "更改仅在内存中生效。{0}",
-        HintUaUrl => "opc.tcp://host:4840",
+        HintUaUrl => "opc.tcp://host:{0}",
         Recent => "最近使用",
         Cancel => "取消",
         SecPolicyLabel => "安全策略",
@@ -3672,7 +3675,7 @@ fn zh(key: Tr) -> &'static str {
         PkiPathLabel => "PKI 存储:",
         ClientCertSubjectLabel => "客户端证书:",
         NoClientCert => "未创建（首次连接后出现）",
-        SessionTimeoutInfo => "请求的会话超时，毫秒（5000-3600000）。服务器可能会修改该值。",
+        SessionTimeoutInfo => "请求的会话超时，毫秒（{0}-{1}）。服务器可能会修改该值。",
         UaUserNameRequired => "请输入所选身份对应的用户名。",
 
         // ---- Add signal ----
@@ -3735,8 +3738,8 @@ fn zh(key: Tr) -> &'static str {
         ShowColorsCheck => "以不同颜色显示信号",
         ConfirmWriteCheck => "更改信号时请求确认",
         AdvancedTitle => "高级",
-        OpTimeoutLabel => "操作超时 (1–1800 秒)。建议 60 秒。",
-        TestIntervalLabel => "链路测试间隔 (1–1800 秒)。建议 60 秒。",
+        OpTimeoutLabel => "操作超时 ({0}–{1} 秒)。建议 {2} 秒。",
+        TestIntervalLabel => "链路测试间隔 ({0}–{1} 秒)。建议 {2} 秒。",
         DeadbandLabel => "死区 (绝对值)",
         DeadbandHint => "OPC UA: 仅当数值变化超过死区时才推送更新 (0 = 关闭)。",
 
@@ -3823,6 +3826,7 @@ fn zh(key: Tr) -> &'static str {
         ScriptNotImpl => "此版本未实现脚本解释器。",
 
         // ---- CSV dialog ----
+        CsvFileFormat => "CSV",
         LoadTreeDialog => "加载信号树",
         ImportStopped => "用户已停止导入。",
         ImportDone => "完成。已加载信号: {0}",
@@ -3835,11 +3839,11 @@ fn zh(key: Tr) -> &'static str {
         DisconnectingFrom => "正在断开与 {0} 的连接",
         Reconnecting => "正在重新连接...",
         ConnectedInfo => "{0}: {1}",
-        AttemptsExhausted20 => "尝试次数已用尽 (20): 自动重连已停止",
+        ReconnectAttemptsExhausted => "尝试次数已用尽 ({0}): 自动重连已停止",
         AutoReconnectAtt => "自动重连 (尝试 {0})...",
         ReconnectRestoring => "正在恢复连接...",
         AutoReconnectStoppedByUser => "用户已停止自动重连",
-        AttemptsExhausted => "尝试次数已用尽 (20)",
+        AttemptsExhausted => "尝试次数已用尽 ({0})",
         ReconnectBackoff => "正在重新连接 {0}/{1}，{2} 秒后重试",
         ReconnectStopped => "正在重新连接 {0}/{1} — 自动重连已停止",
         AttemptsExhaustedFor => "尝试次数已用尽 ({0}): 已停止 \"{1}\" 的自动重连",
@@ -3925,10 +3929,10 @@ fn zh(key: Tr) -> &'static str {
         NotUnsigned => "\"{0}\" 不是无符号整数",
         NotNumber => "\"{0}\" 不是数字",
         NotBool => "\"{0}\" 不是布尔值",
-        WriteInputTooLarge => "值超过 1 MiB 或写入批次的估计大小超过 16 MiB",
+        WriteInputTooLarge => "值超过 {0} MiB 或写入批次的估计大小超过 {1} MiB",
         NotDatetime => "无法解析日期/时间 \"{0}\"",
         ValueNotServer => "未指定服务器",
-        PortInvalid => "请输入 1 到 65535 之间的端口，或留空以使用 4840。",
+        PortInvalid => "请输入 {1} 到 {2} 之间的端口，或留空以使用 {0}。",
         HostInvalid => "请指定服务器地址",
         NoServerSelected => "未选择服务器",
         NameRequired => "请指定信号名称",
@@ -6456,6 +6460,33 @@ mod tests {
         assert_eq!(tr(Lang::Zh, Tr::LangZh), "简体中文");
         assert_eq!(tr(Lang::En, Tr::MenuLanguage), "Language");
         assert_eq!(tr(Lang::Zh, Tr::MenuLanguage), "语言");
+    }
+
+    #[test]
+    fn limits_and_defaults_come_from_the_caller_in_every_language() {
+        for lang in Lang::ALL {
+            for (key, count) in [
+                (Tr::UaPortHint, 1),
+                (Tr::LdsHostTip, 1),
+                (Tr::HintUaUrl, 1),
+                (Tr::PortInvalid, 3),
+                (Tr::SessionTimeoutInfo, 2),
+                (Tr::OpTimeoutLabel, 3),
+                (Tr::TestIntervalLabel, 3),
+                (Tr::ReconnectAttemptsExhausted, 1),
+                (Tr::AttemptsExhausted, 1),
+                (Tr::WriteInputTooLarge, 2),
+                (Tr::LiveSessionsCut, 1),
+                (Tr::LiveLimit, 1),
+            ] {
+                let args: [&dyn std::fmt::Display; 3] = [&"@a", &"@b", &"@c"];
+                let text = fmt(lang, key, &args[..count]);
+                assert!(!text.contains(['{', '}', '?']), "{lang} {key:?}: {text}");
+                for arg in &args[..count] {
+                    assert!(text.contains(&arg.to_string()), "{lang} {key:?}: {text}");
+                }
+            }
+        }
     }
 
     #[test]

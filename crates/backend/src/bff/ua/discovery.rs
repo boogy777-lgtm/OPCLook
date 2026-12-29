@@ -11,6 +11,9 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+/// Extra time for the platform discovery task to return after its collection window.
+const MDNS_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
 /// What a discovery step found plus its diagnostics. The notes are journal lines
 /// (`EventKind::Log`): a release build has no console, so a step that failed or
 /// was skipped must say so here instead of printing to stderr.
@@ -539,7 +542,7 @@ pub(super) async fn search_network_servers(
     let mdns_result = async {
         // The worker owns a strict MDNS_WINDOW; this is only a hard guard for a
         // wedged blocking task and adds no UI-visible wait.
-        match tokio::time::timeout(MDNS_WINDOW + Duration::from_secs(2), mdns_task).await {
+        match tokio::time::timeout(MDNS_WINDOW + MDNS_SHUTDOWN_GRACE, mdns_task).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => mdns::MdnsOutcome {
                 services: Vec::new(),

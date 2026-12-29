@@ -9,6 +9,10 @@ use opclook_control::Operation;
 use serde_json::json;
 use std::net::IpAddr;
 
+const MAX_ADAPTERS: usize = 64;
+const MAX_IPS_PER_ADAPTER: usize = 32;
+const ADAPTER_NAME_BYTES: usize = 128;
+
 type Inventory = Result<Vec<AdapterInfo>, &'static str>;
 
 pub(super) fn read(op: &Operation) -> Inventory {
@@ -98,12 +102,20 @@ pub(super) fn refresh(
         .filter(|c| c.is_usable() && !c.id.is_unspecified() && !c.is_loopback);
     let list: Vec<_> = usable
         .by_ref()
-        .take(64)
+        .take(MAX_ADAPTERS)
         .map(|c| {
-            let addresses: Vec<_> = c.addresses.iter().take(32).map(|a| a.ip).collect();
-            json!({"id":c.id,"name":super::short(&c.name,128),"ips":addresses,
-        "more_ips":c.addresses.len()>32,"selected":selected==Some(c.id),
-        "ipv4_index":c.if_index,"ipv6_index":c.ipv6_if_index})
+            let addresses: Vec<_> = c
+                .addresses
+                .iter()
+                .take(MAX_IPS_PER_ADAPTER)
+                .map(|a| a.ip)
+                .collect();
+            json!({
+                "id": c.id, "name": super::short(&c.name, ADAPTER_NAME_BYTES),
+                "more_ips": c.addresses.len() > addresses.len(), "ips": addresses,
+                "selected": selected == Some(c.id),
+                "ipv4_index": c.if_index, "ipv6_index": c.ipv6_if_index
+            })
         })
         .collect();
     let truncated = usable.next().is_some();

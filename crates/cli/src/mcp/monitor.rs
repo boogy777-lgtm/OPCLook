@@ -1,7 +1,7 @@
 //! MCP Apps (SEP-1865). A view gets its handle through _meta, never via
 //! model-visible text/structuredContent. Visibility is only discovery policy.
 use super::*;
-use opclook_control::{MAX_SELECTION, Operation, VERSION, valid_client};
+use opclook_control::{DEFAULT_TIMEOUT_MS, MAX_SELECTION, Operation, VERSION, valid_client};
 use serde_json::{Map, Value};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ pub(super) const URI: &str = "ui://opclook/monitor";
 const MIME: &str = "text/html;profile=mcp-app";
 const UI: &str = "io.modelcontextprotocol/ui";
 const HTML: &str = include_str!("../../monitor/index.html");
+const CACHE_TIMEOUT_MS: u32 = 3_000;
 const SELECTION_TTL: Duration = Duration::from_secs(600);
 const MAX_SELECTION_BYTES: usize = 16 * 1024;
 const MAX_ENTRIES: usize = 32;
@@ -168,7 +169,7 @@ impl State {
                     v: VERSION,
                     source: Source::Mcp,
                     client,
-                    timeout_ms: 3000,
+                    timeout_ms: CACHE_TIMEOUT_MS,
                     op: Operation::UiSnapshot {
                         session: selection.session,
                         epoch: selection.epoch.clone(),
@@ -301,13 +302,8 @@ fn ui_request(
     client: Option<String>,
 ) -> Result<Request, &'static str> {
     let timeout_ms = match args.remove("timeout_ms") {
-        None => {
-            if name == "ui_snapshot" || name == "ui_sessions" {
-                3000
-            } else {
-                15000
-            }
-        }
+        None if matches!(name, "ui_snapshot" | "ui_sessions") => CACHE_TIMEOUT_MS,
+        None => DEFAULT_TIMEOUT_MS,
         Some(v) => v
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())

@@ -241,15 +241,9 @@ impl Facts<'_> {
             return body;
         };
         let profile = view.endpoint().acquisition.as_ref();
-        let interval = profile.map(|p| p.interval_ms).unwrap_or_else(|| {
-            s.app
-                .settings
-                .view
-                .options
-                .update_interval_secs
-                .max(1)
-                .saturating_mul(1000)
-        });
+        let interval = profile
+            .map(|p| p.interval_ms)
+            .unwrap_or_else(|| s.app.settings.view.options.update_interval_ms());
         let mode = match profile.map(|p| p.update_mode) {
             Some(UpdateMode::Poll) => Tr::AcquisitionPoll,
             Some(UpdateMode::Subscription) => Tr::AcquisitionSubscription,

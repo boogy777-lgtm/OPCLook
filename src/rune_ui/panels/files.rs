@@ -1,14 +1,22 @@
 use super::csv::{export_tree_csv_to_path, start_csv_import};
 use crate::app::App;
-use crate::i18n::{Tr, fmt, tr};
+use crate::i18n::{Lang, Tr, fmt, tr};
+
+fn script_dialog(lang: Lang) -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter(tr(lang, Tr::ScriptTab), &["stx", "txt"])
+}
+
+fn journal_dialog(lang: Lang) -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter(tr(lang, Tr::JournalTab), &["log", "txt"])
+}
+
+fn csv_dialog(lang: Lang) -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter(tr(lang, Tr::CsvFileFormat), &["csv"])
+}
 
 pub(super) fn save_script_file(app: &mut App) {
     let lang = app.lang();
-    if let Some(path) = rfd::FileDialog::new()
-        .add_filter(tr(lang, Tr::ScriptTab), &["stx", "txt"])
-        .set_file_name("script.stx")
-        .save_file()
-    {
+    if let Some(path) = script_dialog(lang).set_file_name("script.stx").save_file() {
         match std::fs::write(&path, &app.script_text) {
             Ok(()) => {
                 app.journal
@@ -26,10 +34,7 @@ pub(super) fn save_script_file(app: &mut App) {
 
 pub(super) fn load_script_file(app: &mut App) {
     let lang = app.lang();
-    if let Some(path) = rfd::FileDialog::new()
-        .add_filter(tr(lang, Tr::ScriptTab), &["stx", "txt"])
-        .pick_file()
-    {
+    if let Some(path) = script_dialog(lang).pick_file() {
         match std::fs::read_to_string(&path) {
             Ok(text) => {
                 app.script_text = text;
@@ -47,8 +52,7 @@ pub(super) fn load_script_file(app: &mut App) {
 
 pub(super) fn save_journal(app: &mut App) {
     let lang = app.lang();
-    if let Some(path) = rfd::FileDialog::new()
-        .add_filter(tr(lang, Tr::JournalTab), &["log", "txt"])
+    if let Some(path) = journal_dialog(lang)
         .set_file_name("opclook.log")
         .save_file()
     {
@@ -65,10 +69,7 @@ pub(super) fn save_journal(app: &mut App) {
 
 pub(super) fn load_journal(app: &mut App) {
     let lang = app.lang();
-    if let Some(path) = rfd::FileDialog::new()
-        .add_filter(tr(lang, Tr::JournalTab), &["log", "txt"])
-        .pick_file()
-    {
+    if let Some(path) = journal_dialog(lang).pick_file() {
         match app.journal.load(&path) {
             Ok(count) => app
                 .journal
@@ -82,11 +83,7 @@ pub(super) fn load_journal(app: &mut App) {
 
 pub(crate) fn save_tree_csv(app: &mut App) {
     let lang = app.lang();
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter("CSV", &["csv"])
-        .set_file_name("signals.csv")
-        .save_file()
-    else {
+    let Some(path) = csv_dialog(lang).set_file_name("signals.csv").save_file() else {
         return;
     };
     match export_tree_csv_to_path(app, &path) {
@@ -99,10 +96,7 @@ pub(crate) fn save_tree_csv(app: &mut App) {
     }
 }
 pub(crate) fn load_tree_csv(app: &mut App) {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter("CSV", &["csv"])
-        .pick_file()
-    else {
+    let Some(path) = csv_dialog(app.lang()).pick_file() else {
         return;
     };
     match std::fs::read_to_string(&path) {

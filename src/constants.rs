@@ -74,7 +74,14 @@ pub const TRUNCATE_SERVER_ROW: usize = 40;
 // ---------------------------------------------------------------------------
 
 /// Upper bound on nodes visited by a single recursive add-children job.
-pub const ADD_CHILDREN_CAP: usize = 5000;
+pub const ADD_CHILDREN_CAP: usize = MAX_BROWSE_NODES;
+
+/// Locally entered identifiers in CSV imports and the command palette.
+pub const MAX_LOCAL_ITEM_ID_BYTES: usize = 16 * 1024;
+/// Number of endpoints retained by the connection history.
+pub const RECENT_ENDPOINTS_LIMIT: usize = 12;
+/// Ring buffer capacity for the interactive journal.
+pub const JOURNAL_CAPACITY: usize = 5_000;
 
 #[cfg(test)]
 mod tests {
@@ -84,11 +91,17 @@ mod tests {
     fn ua_defaults_are_present_and_ascii() {
         assert_eq!(DEFAULT_UA_HOST, "127.0.0.1");
         assert_eq!(DEFAULT_UA_PORT, 4840);
-        for url in DISCOVERY_URLS {
-            assert!(
-                url.starts_with("opc.tcp://"),
-                "unexpected discovery URL: {url}"
-            );
+        let implicit: opclook_contract::ua_url::UaUrl =
+            format!("opc.tcp://{DEFAULT_UA_HOST}").parse().unwrap();
+        assert_eq!(implicit.port(), DEFAULT_UA_PORT);
+        for (url, host) in DISCOVERY_URLS
+            .into_iter()
+            .zip([DEFAULT_UA_HOST, "localhost"])
+        {
+            let endpoint: opclook_contract::ua_url::UaUrl = url.parse().unwrap();
+            assert!(endpoint.is_loopback() && endpoint.explicit_port());
+            assert_eq!(endpoint.host(), host);
+            assert_eq!(endpoint.port(), implicit.port());
         }
     }
 
@@ -145,7 +158,7 @@ mod tests {
 
     #[test]
     fn browse_caps_are_aligned() {
-        assert_eq!(ADD_CHILDREN_CAP, 5000);
+        assert_eq!(ADD_CHILDREN_CAP, MAX_BROWSE_NODES);
         assert_eq!(MAX_BROWSE_NODES, 5000);
         assert_eq!(BROWSE_MAX_REFERENCES_PER_NODE, 100);
         assert_eq!(READ_MAX_ITEMS_PER_CALL, 100);

@@ -174,7 +174,11 @@ impl Form<'_> {
                 f64::from(SESSION_TIMEOUT_MIN_MS)..=f64::from(SESSION_TIMEOUT_MAX_MS),
                 |app, v| app.dialogs.connect.ua_session_timeout = v as u32,
             )
-            .help(tr(lang, Tr::SessionTimeoutInfo));
+            .help(fmt(
+                lang,
+                Tr::SessionTimeoutInfo,
+                &[&SESSION_TIMEOUT_MIN_MS, &SESSION_TIMEOUT_MAX_MS],
+            ));
         fields = fields.child(line().child(identity.shrink()).child(timeout.shrink()));
         if d.ua_identity == UaIdentity::UserName {
             fields = fields.child(

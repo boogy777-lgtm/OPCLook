@@ -8,6 +8,15 @@ pub mod transport;
 pub const MAX_REQUEST: usize = 64 * 1024;
 pub const MAX_RESPONSE: usize = 256 * 1024;
 pub const VERSION: u8 = 1;
+pub const MIN_TIMEOUT_MS: u32 = 1_000;
+pub const DEFAULT_TIMEOUT_MS: u32 = 15_000;
+pub const MAX_TIMEOUT_MS: u32 = 60_000;
+// Text budgets are UTF-8 bytes on the wire, including for non-ASCII identifiers.
+pub const MAX_NODE_BYTES: usize = 2048;
+pub const MAX_URL_BYTES: usize = 2048;
+pub const MAX_FILTER_BYTES: usize = 256;
+pub const MAX_ADAPTER_BYTES: usize = 38;
+pub const MAX_LISTED_SESSIONS: usize = 100;
 pub const DEFAULT_LIMIT: u16 = 20;
 pub const MAX_LIMIT: u16 = 100;
 pub const MAX_NODES: usize = 128;
@@ -117,7 +126,9 @@ fn text(s: &str, max: usize) -> bool {
 // OPC DA encodes nested paths with U+001F. Keep it on the wire and
 // escape it in the journal, while rejecting newlines and other controls.
 fn node_id(s: &str) -> bool {
-    !s.trim().is_empty() && s.len() <= 2048 && !s.chars().any(|c| c.is_control() && c != '\u{1f}')
+    !s.trim().is_empty()
+        && s.len() <= MAX_NODE_BYTES
+        && !s.chars().any(|c| c.is_control() && c != '\u{1f}')
 }
 fn optional(s: &Option<String>, max: usize) -> bool {
     s.as_ref().is_none_or(|s| text(s, max))
@@ -142,7 +153,7 @@ impl Request {
         if self.v != VERSION {
             return Err("version_mismatch");
         }
-        if !(1000..=60000).contains(&self.timeout_ms) {
+        if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
             return Err("invalid_timeout");
         }
         if self.client.as_deref().is_some_and(|id| !valid_client(id)) {
@@ -171,7 +182,7 @@ impl Request {
                 ..
             } => {
                 *limit <= MAX_LIMIT
-                    && optional(filter, 256)
+                    && optional(filter, MAX_FILTER_BYTES)
                     && matches!(
                         quality.as_deref(),
                         None | Some("issues" | "good" | "bad" | "uncertain" | "waiting" | "stale")
@@ -205,7 +216,7 @@ impl Request {
             }
             Operation::Ping | Operation::Sessions => true,
             Operation::Network { adapter, ip } => {
-                optional(adapter, 38) && (ip.is_none() || adapter.is_some())
+                optional(adapter, MAX_ADAPTER_BYTES) && (ip.is_none() || adapter.is_some())
             }
             Operation::Connect {
                 url,
@@ -213,9 +224,9 @@ impl Request {
                 ip,
                 folder,
             } => {
-                text(url, 2048)
+                text(url, MAX_URL_BYTES)
                     && !url.contains(['@', '?', '#'])
-                    && optional(adapter, 38)
+                    && optional(adapter, MAX_ADAPTER_BYTES)
                     && adapter.is_some() == ip.is_some()
                     && folder.as_deref().is_none_or(node_id)
             }
@@ -235,7 +246,7 @@ impl Request {
                 filter,
                 limit,
                 ..
-            } => *session > 0 && *limit <= MAX_LIMIT && optional(filter, 256),
+            } => *session > 0 && *limit <= MAX_LIMIT && optional(filter, MAX_FILTER_BYTES),
             Operation::UiWatch {
                 session,
                 nodes,

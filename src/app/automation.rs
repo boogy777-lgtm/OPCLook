@@ -13,7 +13,7 @@ use crate::journal::{ControlEvent, ControlRequest};
 use host::Incoming;
 #[cfg(all(test, feature = "test-support"))]
 use opclook_control::Source;
-use opclook_control::{DEFAULT_LIMIT, Operation, transport};
+use opclook_control::{DEFAULT_LIMIT, MAX_LISTED_SESSIONS, MAX_NODE_BYTES, Operation, transport};
 use serde_json::{Value, json};
 use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
@@ -24,6 +24,12 @@ use watch::Watch;
 type Outcome = Result<Value, &'static str>;
 const MAX_PENDING: usize = 8;
 const PER_TICK: usize = 4;
+// UTF-8 previews in the GUI control protocol. The same prefix is used for
+// display, sorting and filtering, independent of the transport frame limit.
+const NAME_BYTES: usize = 256;
+const ADDRESS_BYTES: usize = 512;
+const HOST_BYTES: usize = 256;
+const BROWSE_ENVELOPE_BYTES: usize = 1024;
 
 pub(super) struct Control {
     // Drop calls and their reply senders before the listener joins its workers.
@@ -354,12 +360,14 @@ impl Control {
             {
                 *result = Some(match kind {
                     EventKind::Browse { children, .. } => {
-                        let mut budget = opclook_control::MAX_RESPONSE.saturating_sub(1024);
+                        let mut budget =
+                            opclook_control::MAX_RESPONSE.saturating_sub(BROWSE_ENVELOPE_BYTES);
                         let mut rows = Vec::with_capacity(children.len().min(usize::from(*limit)));
                         let start = offset.unwrap_or_default() as usize;
                         for n in children.iter().skip(start).take(usize::from(*limit)) {
-                            let name = short(&n.name, 256);
-                            let node = (n.node_id.len() <= 2048).then_some(n.node_id.as_str());
+                            let name = short(&n.name, NAME_BYTES);
+                            let node =
+                                (n.node_id.len() <= MAX_NODE_BYTES).then_some(n.node_id.as_str());
                             let cost = 32
                                 + watch::json_text_budget(name)
                                 + node.map_or(0, watch::json_text_budget);
@@ -497,7 +505,7 @@ fn state_name(app: &App, id: SessionId, state: SessionState) -> &'static str {
 fn session_list(app: &App, control: Option<&Control>) -> Value {
     let mut visible = app.sessions.iter().filter(|s| s.visible);
     let mut rows = Vec::new();
-    for session in visible.by_ref().take(100) {
+    for session in visible.by_ref().take(MAX_LISTED_SESSIONS) {
         let state = state_name(app, session.id, session.state);
         // Keep credentials, query strings, and security material out of IPC.
         let endpoint = session.endpoint();
@@ -513,7 +521,7 @@ fn session_list(app: &App, control: Option<&Control>) -> Value {
         };
         let mut row = json!({
             "session":session.id.get(),"protocol":protocol,
-            "address":short(address,512),"host":short(&endpoint.host,256),
+            "address":short(address,ADDRESS_BYTES),"host":short(&endpoint.host,HOST_BYTES),
             "ip":endpoint.ua_bind.as_ref().map(|b|b.local_ip),"state":state,
         });
         if let Some(control) = control

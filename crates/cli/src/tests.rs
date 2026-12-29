@@ -46,6 +46,41 @@ fn help_and_version_are_available_offline() {
 }
 
 #[test]
+fn cli_and_monitor_advertise_the_bounds_enforced_by_control() {
+    use opclook_control::{MAX_FILTER_BYTES, MAX_NODE_BYTES, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS};
+
+    let catalog = catalog::monitor_tools("ui://test");
+    let tools = catalog["tools"].as_array().unwrap();
+    let properties = |name: &str| {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        &tool["inputSchema"]["properties"]
+    };
+    let default = parse(&["ping"]).unwrap().timeout_ms;
+    assert_eq!(properties("ping")["timeout_ms"]["default"], default);
+    for name in ["inspect", "ui_snapshot"] {
+        let fields = properties(name);
+        assert_eq!(fields["filter"]["maxLength"], MAX_FILTER_BYTES);
+        assert!(
+            fields["filter"]["description"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{MAX_FILTER_BYTES} UTF-8 bytes"))
+        );
+        assert_eq!(fields["timeout_ms"]["minimum"], MIN_TIMEOUT_MS);
+        assert_eq!(fields["timeout_ms"]["maximum"], MAX_TIMEOUT_MS);
+    }
+    for name in ["browse", "ui_browse"] {
+        assert_eq!(properties(name)["node"]["maxLength"], MAX_NODE_BYTES);
+    }
+    for ms in [MIN_TIMEOUT_MS, MAX_TIMEOUT_MS] {
+        assert!(parse(&["--timeout-ms", &ms.to_string(), "ping"]).is_ok());
+    }
+    let filter = "я".repeat(MAX_FILTER_BYTES / 2);
+    assert!(parse(&["inspect", "1", "--filter", &filter]).is_ok());
+    assert!(parse(&["inspect", "1", "--filter", &(filter + "я")]).is_err());
+}
+
+#[test]
 fn no_gui_takes_precedence_even_for_obsolete_commands_and_mcp() {
     for args in [
         vec![],

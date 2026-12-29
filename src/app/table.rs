@@ -6,7 +6,7 @@ use crate::i18n::{Tr, fmt, tr};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 
 // Bound the copies constructed by the manual write dialog before parsing.
-const MAX_WRITE_TEXT_BYTES: usize = 1024 * 1024;
+const MAX_WRITE_TEXT_BYTES: usize = opclook_contract::actions::ACTION_MAX_BYTES;
 const MAX_WRITE_BATCH_BYTES: usize = 16 * 1024 * 1024;
 
 fn write_input_fits(text_bytes: usize, request_count: usize) -> bool {
@@ -411,7 +411,15 @@ impl App {
             return;
         }
         if !write_input_fits(self.dialogs.write.text.len(), self.dialogs.write.keys.len()) {
-            self.dialogs.write.error = Some(tr(self.lang(), Tr::WriteInputTooLarge).to_string());
+            const MIB: usize = 1024 * 1024;
+            self.dialogs.write.error = Some(fmt(
+                self.lang(),
+                Tr::WriteInputTooLarge,
+                &[
+                    &(MAX_WRITE_TEXT_BYTES / MIB),
+                    &(MAX_WRITE_BATCH_BYTES / MIB),
+                ],
+            ));
             self.dialogs.write.focus_pending = true;
             return;
         }

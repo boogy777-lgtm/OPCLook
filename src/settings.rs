@@ -61,6 +61,14 @@ pub struct Options {
 }
 
 impl Options {
+    /// Legacy sessions follow the global update period. Explicit profiles
+    /// already store milliseconds and never use this fallback.
+    pub(crate) fn update_interval_ms(&self) -> u64 {
+        self.update_interval_secs
+            .max(UPDATE_INTERVAL_MIN_SECS)
+            .saturating_mul(1_000)
+    }
+
     pub fn clamped(mut self) -> Self {
         self.update_interval_secs = self
             .update_interval_secs
@@ -418,7 +426,8 @@ impl Settings {
                 && e.host == endpoint.host)
         });
         self.recent_endpoints.insert(0, endpoint.clone());
-        self.recent_endpoints.truncate(12);
+        self.recent_endpoints
+            .truncate(crate::constants::RECENT_ENDPOINTS_LIMIT);
         match endpoint.protocol {
             crate::bff::model::Protocol::OpcDa => {
                 self.last_da_host.clone_from(&endpoint.host);

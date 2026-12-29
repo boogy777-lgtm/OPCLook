@@ -25,14 +25,11 @@ pub mod vt;
 
 pub use model::*;
 
+use crate::constants::{THREAD_JOIN_POLL, WORKER_SHUTDOWN_TIMEOUT};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
-
-/// Total budget for joining both workers during shutdown. Each worker gets the
-/// remaining time, so a stuck worker cannot block process exit indefinitely.
-const WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One backend worker: its command channel, join handle and a completion
 /// signal used to implement a bounded join on a plain `std::thread`.
@@ -84,7 +81,7 @@ impl WorkerHandle {
             if remaining.is_zero() {
                 return ShutdownOutcome::TimedOut;
             }
-            let wait = remaining.min(Duration::from_millis(5));
+            let wait = remaining.min(THREAD_JOIN_POLL);
             if signal_open {
                 match self.done.recv_timeout(wait) {
                     Ok(()) | Err(RecvTimeoutError::Disconnected) => signal_open = false,
