@@ -1573,7 +1573,9 @@ impl<C> Engine<C> {
         };
         if !matches!(
             &kind,
-            CommandKind::ScanUaNetwork { .. } | CommandKind::CancelUaScan { .. }
+            CommandKind::ScanUaNetwork { .. }
+                | CommandKind::CancelUaScan { .. }
+                | CommandKind::CancelDiscovery
         ) {
             self.requests.insert(
                 (owner, id),

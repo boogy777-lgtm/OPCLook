@@ -156,6 +156,122 @@ fn discovery_selects_a_security_variant_and_shows_only_its_url() {
     assert_eq!(d.error, None);
 }
 
+#[test]
+fn ua_search_button_stops_its_own_search_and_can_restart() {
+    use crate::bff::model::Owner;
+    for (host, start, other) in [
+        ("localhost", Tr::SearchUaSubnet, Tr::SearchLdsMdns),
+        ("", Tr::SearchUaSubnet, Tr::SearchLdsMdns),
+        ("", Tr::SearchLdsMdns, Tr::SearchUaSubnet),
+    ] {
+        let mut app = App::new_test();
+        app.settings.set_lang(Lang::Ru);
+        app.record_dispatches_for_test();
+        app.open_connect_dialog();
+        app.dialogs.connect.ua_search_host = host.into();
+        app.dialogs.connect.ua_lds_host = "localhost".into();
+        let mut rt = desktop(app, WINDOW);
+        for attempt in 0..2 {
+            rt.click_by_role("button", tr(Lang::Ru, start));
+            if attempt == 1
+                && let crate::app::UaSearch::Auto {
+                    pending: crate::app::AutoPending::Both { host, .. },
+                } = rt.state.app.dialogs.connect.ua_search
+            {
+                rt.state.app.on_event_for_test_with_request(
+                    Owner::Discovery,
+                    host,
+                    crate::bff::model::EventKind::UaServersFound {
+                        host: "localhost".into(),
+                        port: 4840,
+                        servers: vec![],
+                    },
+                );
+                rt.invalidate();
+            }
+            rt.frame(0.);
+            assert!(rt.state.app.dialogs.connect.ua_search.busy());
+            assert!(
+                rt.find_by_role("button", tr(Lang::Ru, other))
+                    .unwrap()
+                    .disabled
+            );
+            rt.click_by_role("button", tr(Lang::Ru, Tr::StopSearch));
+            rt.frame(0.);
+            assert!(!rt.state.app.dialogs.connect.ua_search.busy());
+            assert!(
+                rt.state
+                    .app
+                    .pending_request_ids_for_test(Owner::Discovery)
+                    .is_empty()
+            );
+            assert!(
+                !rt.find_by_role("button", tr(Lang::Ru, other))
+                    .unwrap()
+                    .disabled
+            );
+        }
+    }
+}
+
+#[test]
+fn subnet_search_button_keeps_accepted_servers_when_stopped() {
+    let mut app = App::new_test();
+    app.settings.set_lang(Lang::Ru);
+    app.open_connect_dialog();
+    begin_scan(&mut app);
+    show_scan_hit(&mut app, "opc.tcp://127.0.0.1:4840/Plant", "Controller");
+    let mut rt = desktop(app, WINDOW);
+    rt.click_by_role("button", tr(Lang::Ru, Tr::StopSearch));
+    let d = &rt.state.app.dialogs.connect;
+    assert!(!d.ua_search.busy());
+    assert_eq!(d.ua_search_results().len(), 1);
+    assert!(
+        !rt.find_by_role("button", tr(Lang::Ru, Tr::SearchUaSubnet))
+            .unwrap()
+            .disabled
+    );
+}
+
+#[test]
+fn da_search_button_stops_automatic_and_manual_search() {
+    use crate::bff::model::{EventKind, Owner, ServerEntry};
+    let mut app = App::new_test();
+    app.settings.set_lang(Lang::Ru);
+    app.record_dispatches_for_test();
+    app.open_connect_dialog();
+    app.select_connect_pane(crate::app::ConnectPane::Da);
+    let mut rt = desktop(app, WINDOW);
+    let old = rt.state.app.pending_request_ids_for_test(Owner::Discovery)[0];
+    rt.click_by_role("button", tr(Lang::Ru, Tr::StopSearch));
+    rt.frame(0.);
+    assert!(!rt.state.app.dialogs.connect.da_pending);
+    rt.state.app.dialogs.connect.da_host = "localhost".into();
+    rt.click_by_role("button", tr(Lang::Ru, Tr::SearchLan));
+    rt.frame(0.);
+    rt.state.app.on_event_for_test_with_request(
+        Owner::Discovery,
+        old,
+        EventKind::Servers {
+            host: "old".into(),
+            servers: vec![ServerEntry {
+                id: "Old.Server".into(),
+                description: String::new(),
+            }],
+        },
+    );
+    assert!(rt.state.app.dialogs.connect.da_pending);
+    assert!(rt.state.app.dialogs.connect.da_servers.is_empty());
+    rt.click_by_role("button", tr(Lang::Ru, Tr::StopSearch));
+    assert!(!rt.state.app.dialogs.connect.da_pending);
+    assert!(
+        rt.state
+            .app
+            .pending_request_ids_for_test(Owner::Discovery)
+            .is_empty()
+    );
+}
+
 fn begin_scan(app: &mut App) {
     use crate::app::UaSearch;
     use crate::bff::model::ScanId;
@@ -597,6 +713,22 @@ fn render_desktop_gallery() {
         crate::bff::model::UaSecurityPolicy::Basic256Sha256;
     connect.dialogs.connect.ua_security_mode = crate::bff::model::UaSecurityMode::SignAndEncrypt;
     render(connect, "OPCLook-Connect.png");
+    for (pane, file) in [
+        (ConnectPane::Ua, "OPCLook-Searching-LDS.png"),
+        (ConnectPane::Da, "OPCLook-Searching-DA.png"),
+    ] {
+        let mut app = App::new_test();
+        app.settings.set_lang(Lang::Ru);
+        app.settings.view.options.theme = Theme::Light;
+        app.record_dispatches_for_test();
+        app.open_connect_dialog();
+        app.select_connect_pane(pane);
+        if pane == ConnectPane::Ua {
+            app.dialogs.connect.ua_lds_host = "localhost".into();
+            app.search_ua_network();
+        }
+        render(app, file);
+    }
     for (file, theme) in [
         ("OPCLook-Searching.png", Theme::Dark),
         ("OPCLook-Discovery.png", Theme::Light),

@@ -495,14 +495,14 @@ pub(super) async fn search_network_servers(
     // would run on every interface.
     let mdns_enabled = lds.is_none() || binding.is_some();
     let mdns_binding = binding.cloned();
+    // Dropping a Tokio task does not stop a running blocking DNS-SD call.
+    let stop = tokio_util::sync::CancellationToken::new();
+    let _stop_on_drop = stop.clone().drop_guard();
     let mdns_task = tokio::task::spawn_blocking(move || {
         if mdns_enabled {
-            mdns::discover(mdns_binding.as_ref())
+            mdns::discover(mdns_binding.as_ref(), &stop)
         } else {
-            mdns::MdnsOutcome {
-                services: Vec::new(),
-                notes: Vec::new(),
-            }
+            mdns::MdnsOutcome::default()
         }
     });
 

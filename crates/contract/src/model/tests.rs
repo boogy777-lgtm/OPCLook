@@ -70,6 +70,10 @@ fn command_kind_maps_to_its_operation() {
     );
     assert_eq!(CommandKind::Test.operation(), Operation::Test);
     assert_eq!(
+        CommandKind::CancelDiscovery.operation(),
+        Operation::Discover
+    );
+    assert_eq!(
         CommandKind::ScanUaNetwork {
             scan_id: ScanId::FIRST,
             bind: crate::net::NetworkBinding::loopback(),

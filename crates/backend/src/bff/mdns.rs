@@ -28,7 +28,8 @@ use crate::bff::model::BackendMsg;
 use crate::bff::net::{NetworkBinding, endpoint_url_for};
 use crate::constants::MDNS_WINDOW;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
 /// DNS-SD service type used by OPC UA TCP endpoints.
 pub(crate) const OPCUA_SERVICE_TYPE: &str = "_opcua-tcp._tcp.local";
@@ -103,12 +104,12 @@ pub(crate) struct MdnsOutcome {
 
 /// Run a bounded mDNS discovery. Never panics; a failure is reported in
 /// [`MdnsOutcome::notes`] together with an empty service list.
-pub(crate) fn discover(binding: Option<&NetworkBinding>) -> MdnsOutcome {
+pub(crate) fn discover(binding: Option<&NetworkBinding>, stop: &CancellationToken) -> MdnsOutcome {
     #[cfg(windows)]
     {
         let interface = interface_index_for(binding);
         let mut notes = Vec::new();
-        match windows_impl::discover(interface, &mut notes) {
+        match windows_impl::discover(interface, stop, &mut notes) {
             Ok(services) => MdnsOutcome { services, notes },
             Err(error) => {
                 notes.push(BackendMsg::MdnsFailed {
@@ -123,7 +124,7 @@ pub(crate) fn discover(binding: Option<&NetworkBinding>) -> MdnsOutcome {
     }
     #[cfg(not(windows))]
     {
-        let _ = binding;
+        let _ = (binding, stop);
         MdnsOutcome {
             services: Vec::new(),
             notes: vec![BackendMsg::MdnsNotSupported],
@@ -234,6 +235,27 @@ pub(crate) fn dedupe_services(services: Vec<MdnService>) -> Vec<MdnService> {
     out
 }
 
+// Keep the blocking callback wait interruptible so Windows cleanup runs
+// promptly even on an interface with no DNS-SD replies.
+fn next_callback<T>(
+    rx: &std::sync::mpsc::Receiver<T>,
+    deadline: Instant,
+    stop: &CancellationToken,
+) -> Option<T> {
+    while !stop.is_cancelled() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(event) => return Some(event),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+        }
+    }
+    None
+}
+
 #[cfg(windows)]
 mod windows_impl {
     #![deny(clippy::undocumented_unsafe_blocks)]
@@ -242,9 +264,8 @@ mod windows_impl {
     use std::collections::{HashMap, HashSet};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+    use std::sync::mpsc::{self, Sender};
     use std::sync::{Arc, Mutex, OnceLock};
-    use std::time::Instant;
     use windows::Win32::Foundation::{DNS_REQUEST_PENDING, ERROR_SUCCESS};
     use windows::Win32::NetworkManagement::Dns::{
         DNS_QUERY_REQUEST_VERSION1, DNS_RECORDW, DNS_SERVICE_BROWSE_REQUEST,
@@ -467,6 +488,7 @@ mod windows_impl {
     fn browse(
         interface: u32,
         deadline: Instant,
+        stop: &CancellationToken,
         notes: &mut Vec<BackendMsg>,
     ) -> Result<Vec<String>, BackendMsg> {
         let Some(api) = dns_api() else {
@@ -500,23 +522,19 @@ mod windows_impl {
         let mut instances = Vec::new();
         let mut seen = HashSet::new();
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            match rx.recv_timeout(remaining) {
-                Ok(CallbackEvent::BrowseInstance(name)) => {
+            match next_callback(&rx, deadline, stop) {
+                Some(CallbackEvent::BrowseInstance(name)) => {
                     if seen.insert(name.clone()) {
                         instances.push(name);
                     }
                 }
-                Ok(CallbackEvent::BrowseDone(status)) => {
+                Some(CallbackEvent::BrowseDone(status)) => {
                     if status != 0 {
                         break;
                     }
                 }
-                Ok(_) => {}
-                Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => break,
+                Some(_) => {}
+                None => break,
             }
         }
 
@@ -541,6 +559,7 @@ mod windows_impl {
         instances: &[String],
         interface: u32,
         deadline: Instant,
+        stop: &CancellationToken,
         notes: &mut Vec<BackendMsg>,
     ) -> Result<Vec<ResolvedService>, BackendMsg> {
         let Some(api) = dns_api() else {
@@ -551,6 +570,9 @@ mod windows_impl {
         let (tx, rx) = mpsc::channel();
         let mut pending = Vec::new();
         for instance in instances {
+            if stop.is_cancelled() {
+                break;
+            }
             let id = register_callback(tx.clone());
             let mut query: Box<[u16]> = wide(instance).into_boxed_slice();
             let request = DNS_SERVICE_RESOLVE_REQUEST {
@@ -581,24 +603,20 @@ mod windows_impl {
         let mut resolved = Vec::new();
         let mut completed = HashSet::new();
         while completed.len() < pending.len() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            match rx.recv_timeout(remaining) {
-                Ok(CallbackEvent::Resolve { request, service }) => {
+            match next_callback(&rx, deadline, stop) {
+                Some(CallbackEvent::Resolve { request, service }) => {
                     if completed.insert(request) {
                         resolved.push(service);
                     }
                 }
-                Ok(CallbackEvent::ResolveDone { request, status }) => {
+                Some(CallbackEvent::ResolveDone { request, status }) => {
                     completed.insert(request);
                     if status != 0 {
                         notes.push(BackendMsg::MdnsResolveCompleted { code: status });
                     }
                 }
-                Ok(_) => {}
-                Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => break,
+                Some(_) => {}
+                None => break,
             }
         }
 
@@ -646,17 +664,21 @@ mod windows_impl {
 
     pub(super) fn discover(
         interface: u32,
+        stop: &CancellationToken,
         notes: &mut Vec<BackendMsg>,
     ) -> Result<Vec<MdnService>, BackendMsg> {
+        if stop.is_cancelled() {
+            return Ok(Vec::new());
+        }
         let overall_deadline = Instant::now() + MDNS_WINDOW;
         let browse_deadline = overall_deadline
             .checked_sub(MDNS_RESOLVE_RESERVE)
             .unwrap_or(overall_deadline);
-        let instances = browse(interface, browse_deadline, notes)?;
-        if instances.is_empty() {
+        let instances = browse(interface, browse_deadline, stop, notes)?;
+        if instances.is_empty() || stop.is_cancelled() {
             return Ok(Vec::new());
         }
-        let resolved = resolve(&instances, interface, overall_deadline, notes)?;
+        let resolved = resolve(&instances, interface, overall_deadline, stop, notes)?;
         let services: Vec<MdnService> = resolved
             .into_iter()
             .filter_map(service_from_resolved)
@@ -668,6 +690,20 @@ mod windows_impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_browse_leaves_late_callbacks_unread() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = CancellationToken::new();
+        let guard = stop.clone().drop_guard();
+        let deadline = Instant::now() + MDNS_WINDOW;
+        tx.send(1).unwrap();
+        assert_eq!(next_callback(&rx, deadline, &stop), Some(1));
+        drop(guard);
+        tx.send(2).unwrap();
+        assert_eq!(next_callback(&rx, deadline, &stop), None);
+        assert_eq!(rx.try_recv(), Ok(2));
+    }
 
     fn service(address: &str, port: u16, app_uri: &str) -> MdnService {
         MdnService {

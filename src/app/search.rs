@@ -32,14 +32,24 @@ impl App {
         }
     }
 
-    /// Start a direct DA host search, superseding previous DA discovery only.
-    /// Used by the Search button and host-field Enter.
-    pub fn restart_da_discovery(&mut self, host: String) {
-        self.engine
-            .discard_discovery_operation(crate::bff::model::Operation::Discover);
+    pub fn cancel_da_discovery(&mut self) {
+        if self.dialogs.connect.da_pending {
+            self.engine.discard_discovery_operation(Operation::Discover);
+            self.send(
+                Owner::Discovery,
+                Protocol::OpcDa,
+                CommandKind::CancelDiscovery,
+            );
+        }
         let d = &mut self.dialogs.connect;
         d.da_pending = false;
         d.da_auto_pending = 0;
+    }
+
+    /// Start a direct DA host search, superseding previous DA discovery only.
+    pub fn restart_da_discovery(&mut self, host: String) {
+        self.cancel_da_discovery();
+        let d = &mut self.dialogs.connect;
         d.da_servers.clear();
         d.da_selected = None;
         self.discover_da(host);
@@ -49,9 +59,7 @@ impl App {
     /// DA host from settings/history (best effort). Results are merged as the
     /// per-host `Servers` events arrive.
     pub fn discover_da_all(&mut self) {
-        // A new DA search supersedes only DA discovery, not UA requests.
-        self.engine
-            .discard_discovery_operation(crate::bff::model::Operation::Discover);
+        self.cancel_da_discovery();
         // Without an explicitly selected adapter only this computer is
         // discovered; remote search/connect is an explicit error instead of a
         // silent fallback to the default route.
@@ -78,22 +86,35 @@ impl App {
         }
     }
 
-    /// A new discovery owns fresh request IDs and cannot accept old replies.
-    fn begin_ua_search(&mut self) {
+    /// Keep accepted results. Retire request IDs before cancelling the worker
+    /// so already queued replies cannot finish a later search.
+    pub fn cancel_ua_search(&mut self) {
         let active = std::mem::replace(&mut self.dialogs.connect.ua_search, UaSearch::Idle);
-        for request in [active.host_request(), active.network_request()]
-            .into_iter()
-            .flatten()
-        {
-            self.engine.discard_pending(Owner::Discovery, request);
-        }
-        if let Some(scan_id) = active.scan_id() {
-            self.send(
-                Owner::Discovery,
-                Protocol::OpcUa,
-                CommandKind::CancelUaScan { scan_id },
-            );
-        }
+        let command = match active {
+            UaSearch::Idle => return,
+            UaSearch::ConfirmSubnet { .. } => {
+                self.dialogs.connect.ua_scan_error = None;
+                return;
+            }
+            UaSearch::Subnet { scan_id } => {
+                merge_ua_scan_servers(&mut self.dialogs.connect);
+                CommandKind::CancelUaScan { scan_id }
+            }
+            UaSearch::SingleHost { .. } | UaSearch::Network { .. } | UaSearch::Auto { .. } => {
+                for request in [active.host_request(), active.network_request()]
+                    .into_iter()
+                    .flatten()
+                {
+                    self.engine.discard_pending(Owner::Discovery, request);
+                }
+                CommandKind::CancelDiscovery
+            }
+        };
+        self.send(Owner::Discovery, Protocol::OpcUa, command);
+    }
+
+    fn begin_ua_search(&mut self) {
+        self.cancel_ua_search();
         // Every source replaces the previous search. The URL and security
         // controls belong to the user, not to the order in which replies arrive.
         let d = &mut self.dialogs.connect;
@@ -426,30 +447,6 @@ impl App {
         {
             self.dialogs.connect.ua_search = UaSearch::Idle;
             self.dialogs.connect.ua_scan_error = Some(self.status.clone());
-        }
-    }
-
-    /// Stop the running subnet scan, keeping the partial results already
-    /// received and dropping the spinner immediately.
-    pub fn cancel_ua_subnet_scan(&mut self) {
-        let pending_confirm = matches!(
-            self.dialogs.connect.ua_search,
-            UaSearch::ConfirmSubnet { .. }
-        );
-        let scan_id = self.dialogs.connect.ua_search.scan_id();
-        if self.dialogs.connect.ua_search.subnet_active() {
-            self.dialogs.connect.ua_search = UaSearch::Idle;
-        }
-        merge_ua_scan_servers(&mut self.dialogs.connect);
-        if pending_confirm {
-            self.dialogs.connect.ua_scan_error = None;
-        }
-        if let Some(scan_id) = scan_id {
-            self.send(
-                Owner::Discovery,
-                Protocol::OpcUa,
-                CommandKind::CancelUaScan { scan_id },
-            );
         }
     }
 }

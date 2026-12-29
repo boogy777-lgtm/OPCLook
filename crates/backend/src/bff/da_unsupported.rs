@@ -31,7 +31,10 @@ pub(crate) fn spawn(event_tx: Sender<Event>) -> super::WorkerHandle {
 
 fn reply(command: Command, tx: &Sender<Event>) {
     if matches!(route_of(&command.kind), Route::Ignored)
-        || matches!(command.kind, CommandKind::Disconnect)
+        || matches!(
+            command.kind,
+            CommandKind::Disconnect | CommandKind::CancelDiscovery
+        )
     {
         return;
     }

@@ -141,22 +141,15 @@ struct Host {
     /// next `Connected`.
     tails: HashMap<SessionId, JoinHandle<()>>,
     scans: ScanRegistry,
-    /// Fire-and-forget tasks (server searches).
+    /// Only the dialog's host and LDS/mDNS searches. Sessions and subnet
+    /// scans have separate lifetimes and must survive CancelDiscovery.
     tasks: JoinSet<()>,
     next_generation: u64,
 }
 
 async fn run_host(mut cmd_rx: UnboundedReceiver<Command>, event_tx: Sender<Event>) {
     let (internal_tx, mut internal_rx) = unbounded_channel::<Internal>();
-    let mut host = Host {
-        event_tx,
-        internal_tx,
-        slots: HashMap::new(),
-        tails: HashMap::new(),
-        scans: Arc::new(Mutex::new(HashMap::new())),
-        tasks: JoinSet::new(),
-        next_generation: 0,
-    };
+    let mut host = Host::new(event_tx, internal_tx);
     loop {
         tokio::select! {
             biased;
@@ -172,18 +165,22 @@ async fn run_host(mut cmd_rx: UnboundedReceiver<Command>, event_tx: Sender<Event
 }
 
 impl Host {
+    fn new(event_tx: Sender<Event>, internal_tx: UnboundedSender<Internal>) -> Self {
+        Self {
+            event_tx,
+            internal_tx,
+            slots: HashMap::new(),
+            tails: HashMap::new(),
+            scans: Arc::new(Mutex::new(HashMap::new())),
+            tasks: JoinSet::new(),
+            next_generation: 0,
+        }
+    }
+
     fn on_command(&mut self, command: Command) {
         let request_id = command.request_id;
         let owner = command.owner;
-        let is_discovery = matches!(
-            &command.kind,
-            CommandKind::Discover { .. }
-                | CommandKind::SearchUaServers { .. }
-                | CommandKind::SearchUaNetwork { .. }
-                | CommandKind::ScanUaNetwork { .. }
-                | CommandKind::CancelUaScan { .. }
-        );
-        if is_discovery != matches!(owner, Owner::Discovery) {
+        if command.kind.is_discovery() != matches!(owner, Owner::Discovery) {
             send_error(
                 &self.event_tx,
                 request_id,
@@ -215,6 +212,7 @@ impl Host {
                 Operation::Discover,
                 BackendMsg::UaNeedsServerUrl,
             ),
+            CommandKind::CancelDiscovery => self.tasks.abort_all(),
             CommandKind::SearchUaServers { host, port, bind } => {
                 let tx = self.event_tx.clone();
                 self.tasks.spawn(async move {
@@ -1387,6 +1385,7 @@ impl Actor {
             // Never routed to a session; answered by the host.
             CommandKind::Connect { .. }
             | CommandKind::Discover { .. }
+            | CommandKind::CancelDiscovery
             | CommandKind::SearchUaServers { .. }
             | CommandKind::SearchUaNetwork { .. }
             | CommandKind::ScanUaNetwork { .. }
@@ -1576,10 +1575,49 @@ mod initial_load_regression {
     }
 
     #[test]
+    fn stopping_discovery_aborts_both_ua_tasks_before_restart() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (events, rx) = std::sync::mpsc::channel();
+            let mut host = Host::new(events, unbounded_channel().0);
+            let dispatch = |kind| Command {
+                request_id: None,
+                owner: Owner::Discovery,
+                protocol: Protocol::OpcUa,
+                kind,
+            };
+            // No yield until Stop. Neither task can start network I/O.
+            host.on_command(dispatch(CommandKind::SearchUaServers {
+                host: "localhost".into(),
+                port: 4840,
+                bind: None,
+            }));
+            host.on_command(dispatch(CommandKind::SearchUaNetwork {
+                bind: None,
+                lds: None,
+            }));
+            host.on_command(dispatch(CommandKind::CancelDiscovery));
+            assert_eq!(host.tasks.len(), 2);
+            while let Some(joined) = host.tasks.join_next().await {
+                assert!(joined.unwrap_err().is_cancelled());
+            }
+            assert!(rx.try_recv().is_err());
+            host.tasks.spawn(async {});
+            assert!(host.tasks.join_next().await.unwrap().is_ok());
+        });
+    }
+
+    #[test]
     fn rejects_commands_with_mismatched_owner() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut worker = spawn(tx);
         for (owner, kind) in [
+            (
+                Owner::Session(SessionId::FIRST),
+                CommandKind::CancelDiscovery,
+            ),
             (
                 Owner::Discovery,
                 CommandKind::Connect {
