@@ -520,7 +520,6 @@ translation_keys! {
     UaStartSearch,
     UaChooseServer,
     UaManualUrl,
-    PollingServers,
     ListEmptyManual,
     SearchingUa,
     ListEmptyUrl,
@@ -933,7 +932,7 @@ translation_keys! {
     /// Progress line: checked / total / found.
     UaScanProgress,
     /// Stop button while the scan runs.
-    UaScanStop,
+    StopSearch,
     /// Confirmation prompt for a subnet above `SCAN_CONFIRM_THRESHOLD`.
     UaScanConfirmText,
     /// Backend refusal for an over-large subnet.
@@ -1648,7 +1647,6 @@ fn ru(key: Tr) -> &'static str {
         UaStartSearch => "Запустите поиск или введите URL ниже",
         UaChooseServer => "Выберите сервер",
         UaManualUrl => "Введите адрес подключения",
-        PollingServers => "Опрос OPC серверов...",
         ListEmptyManual => "Список пуст. Укажите ProgID вручную.",
         SearchingUa => "Поиск OPC UA серверов...",
         ListEmptyUrl => "Список пуст. Укажите URL вручную.",
@@ -2069,7 +2067,7 @@ fn ru(key: Tr) -> &'static str {
         SearchUaSubnet => "Поиск в сети",
         SearchingUaSubnet => "Поиск OPC UA серверов в подсети...",
         UaScanProgress => "Проверено {0} из {1}, найдено {2}",
-        UaScanStop => "Остановить",
+        StopSearch => "Остановить",
         UaScanConfirmText => {
             "Подсеть содержит {0} адресов — больше предела {1}. Сканировать только этот компьютер (loopback и локальный адрес)?"
         }
@@ -2639,7 +2637,6 @@ fn en(key: Tr) -> &'static str {
         UaStartSearch => "Start a search or enter a URL below",
         UaChooseServer => "Select a server",
         UaManualUrl => "Enter the connection URL",
-        PollingServers => "Polling OPC servers...",
         ListEmptyManual => "The list is empty. Specify a ProgID manually.",
         SearchingUa => "Searching for OPC UA servers...",
         ListEmptyUrl => "The list is empty. Specify a URL manually.",
@@ -3036,7 +3033,7 @@ fn en(key: Tr) -> &'static str {
         SearchUaSubnet => "Scan network",
         SearchingUaSubnet => "Scanning the subnet for OPC UA servers...",
         UaScanProgress => "Checked {0} of {1}, found {2}",
-        UaScanStop => "Stop",
+        StopSearch => "Stop",
         UaScanConfirmText => {
             "The subnet has {0} addresses, above the {1} limit. Scan only this computer (loopback and the local address)?"
         }
@@ -3574,7 +3571,6 @@ fn zh(key: Tr) -> &'static str {
         UaStartSearch => "开始搜索或在下方输入 URL",
         UaChooseServer => "选择服务器",
         UaManualUrl => "输入连接地址",
-        PollingServers => "正在轮询 OPC 服务器...",
         ListEmptyManual => "列表为空。请手动指定 ProgID。",
         SearchingUa => "正在搜索 OPC UA 服务器...",
         ListEmptyUrl => "列表为空。请手动指定 URL。",
@@ -3953,7 +3949,7 @@ fn zh(key: Tr) -> &'static str {
         SearchUaSubnet => "扫描网络",
         SearchingUaSubnet => "正在扫描子网中的 OPC UA 服务器...",
         UaScanProgress => "已检查 {0}/{1}，找到 {2}",
-        UaScanStop => "停止",
+        StopSearch => "停止",
         UaScanConfirmText => "子网包含 {0} 个地址，超过 {1} 的上限。仅扫描本机（环回和本地地址）？",
         UaScanTooLarge => "子网过大，无法扫描（{0} 个地址）。请缩小子网掩码。",
         UaScanFailed => "扫描失败：{0}",

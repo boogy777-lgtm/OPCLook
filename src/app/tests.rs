@@ -1033,6 +1033,61 @@ fn network_hit(url: &str) -> crate::bff::model::UaNetworkInfo {
 }
 
 #[test]
+fn stopping_discovery_keeps_partial_results_and_other_protocol_requests() {
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    let (host, network) = start_recorded_auto(&mut app);
+    app.discover_da_all();
+    let first = "opc.tcp://first.invalid:4840";
+    app.on_event_for_test_with_request(
+        Owner::Discovery,
+        host,
+        EventKind::UaServersFound {
+            host: "localhost".into(),
+            port: 4840,
+            servers: vec![network_hit(first).into()],
+        },
+    );
+    app.dialogs.connect.ua_url = first.into();
+    app.cancel_ua_search();
+    assert!(app.dialogs.connect.da_pending);
+    assert_eq!(app.pending_request_ids_for_test(Owner::Discovery).len(), 1);
+    assert!(!app.engine.has_pending(Owner::Discovery, network));
+    app.on_event_for_test(EventKind::UaDiscoveryProgress {
+        request: network,
+        servers: vec![network_hit("opc.tcp://late.invalid:4840").into()],
+    });
+    let d = &app.dialogs.connect;
+    assert_eq!(d.ua_search, UaSearch::Idle);
+    assert_eq!(d.ua_url, first);
+    assert_eq!(d.ua_discovered_endpoints.len(), 1);
+
+    let (_, current) = start_recorded_auto(&mut app);
+    app.cancel_da_discovery();
+    assert_eq!(app.pending_request_ids_for_test(Owner::Discovery).len(), 2);
+    assert_eq!(app.dialogs.connect.da_auto_pending, 0);
+    app.on_event_for_test_with_request(
+        Owner::Discovery,
+        network,
+        EventKind::UaNetworkFound {
+            servers: vec![network_hit(first)],
+        },
+    );
+    assert_eq!(
+        app.dialogs.connect.ua_search.network_request(),
+        Some(current)
+    );
+    assert!(app.dialogs.connect.ua_discovered_endpoints.is_empty());
+    let cancelled: Vec<_> = app
+        .dispatched_for_test()
+        .into_iter()
+        .filter(|cmd| matches!(cmd.kind, CommandKind::CancelDiscovery))
+        .map(|cmd| cmd.protocol)
+        .collect();
+    assert_eq!(cancelled, [Protocol::OpcUa, Protocol::OpcDa]);
+}
+
+#[test]
 fn network_progress_is_scoped_to_the_active_search_and_deduplicated() {
     let mut app = App::new_test();
     app.open_connect_dialog();

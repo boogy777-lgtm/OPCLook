@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex, mpsc::Sender};
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio_util::sync::CancellationToken;
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, CLSCTX_REMOTE_SERVER, CLSIDFromProgID, COSERVERINFO, CoCreateInstanceEx,
     MULTI_QI,
@@ -151,8 +152,15 @@ impl ClsidLookup for &NativeHost {
 }
 
 impl NativeHost {
-    fn discover(&self, host: &str) -> Result<Vec<ServerEntry>, BackendMsg> {
+    fn discover(
+        &self,
+        host: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ServerEntry>, BackendMsg> {
         let _apartment = ComApartment::mta().map_err(diagnostic)?;
+        if cancel.is_cancelled() {
+            return Ok(Vec::new());
+        }
         let list = server_list(host)?;
         let mut servers = BTreeMap::new();
         // OPCEnum intersects categories within a single call. Query each DA
@@ -162,11 +170,14 @@ impl NativeHost {
             CATID_OPCDAServer20::IID,
             CATID_OPCDAServer30::IID,
         ] {
+            if cancel.is_cancelled() {
+                break;
+            }
             let classes = list
                 .enum_classes(&[classic_guid(category)], &[])
                 .map_err(diagnostic)?;
             let mut scanned = 0;
-            loop {
+            while !cancel.is_cancelled() {
                 let batch = classes
                     .next_batch(BROWSE_MAX_REFERENCES_PER_NODE as usize)
                     .map_err(diagnostic)?;
@@ -178,7 +189,13 @@ impl NativeHost {
                     return Err(browse_limit());
                 }
                 for id in batch {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
                     let entry = list.class_details(&id).map_err(diagnostic)?;
+                    if cancel.is_cancelled() {
+                        break;
+                    }
                     let prog_id = if entry.prog_id.is_empty() {
                         entry.version_independent_prog_id
                     } else {
@@ -387,12 +404,16 @@ fn reply(events: &Sender<Event>, command: &Command, result: Result<EventKind, Ba
 }
 
 impl DaHost for NativeHost {
-    fn run_discovery(&self, command: Command, events: &Sender<Event>) {
+    fn run_discovery(&self, command: Command, events: &Sender<Event>, cancel: &CancellationToken) {
         if let CommandKind::Discover { host } = &command.kind {
+            let result = self.discover(host, cancel);
+            if cancel.is_cancelled() {
+                return;
+            }
             reply(
                 events,
                 &command,
-                self.discover(host).map(|servers| EventKind::Servers {
+                result.map(|servers| EventKind::Servers {
                     host: host.clone(),
                     servers,
                 }),

@@ -420,7 +420,7 @@ fn ua_subnet_scan_requires_confirmation_for_large_subnet() {
         assert_eq!(d.ua_search.confirmation_count(), None);
         assert_eq!(d.ua_search_results().len(), 0);
     }
-    app.cancel_ua_subnet_scan();
+    app.cancel_ua_search();
     assert!(!app.dialogs.connect.ua_search.scan_id().is_some());
     assert_eq!(app.dialogs.connect.ua_search.scan_id(), None);
 }
@@ -438,7 +438,7 @@ fn ua_subnet_scan_commands_are_not_pending_requests() {
         app.pending_request_ids_for_test(opclook::bff::model::Owner::Discovery),
         before
     );
-    app.cancel_ua_subnet_scan();
+    app.cancel_ua_search();
     assert_eq!(
         app.pending_request_ids_for_test(opclook::bff::model::Owner::Discovery),
         before

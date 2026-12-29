@@ -148,6 +148,9 @@ pub enum CommandKind {
         bind: Option<crate::net::NetworkBinding>,
         lds: Option<LdsTarget>,
     },
+    /// Stop the dialog's outstanding host/LDS or DA searches on this protocol.
+    /// Ordered before any restart on the same worker queue. No reply expected.
+    CancelDiscovery,
     /// Streaming N+1 subnet scan: loopback first, then the local address and the
     /// subnet hosts. Results arrive as `UaScan*` events with `Origin::Unsolicited`.
     ScanUaNetwork {
@@ -232,11 +235,18 @@ pub enum CommandKind {
 }
 
 impl CommandKind {
+    pub fn is_discovery(&self) -> bool {
+        matches!(
+            self.operation(),
+            Operation::Discover | Operation::SearchServers | Operation::SearchNetwork
+        )
+    }
+
     /// Operation identity of this command. Exhaustive so a new command cannot
     /// reach `App::send` without an error label for a failed dispatch.
     pub fn operation(&self) -> Operation {
         match self {
-            CommandKind::Discover { .. } => Operation::Discover,
+            CommandKind::Discover { .. } | CommandKind::CancelDiscovery => Operation::Discover,
             CommandKind::SearchUaServers { .. } => Operation::SearchServers,
             CommandKind::SearchUaNetwork { .. } => Operation::SearchNetwork,
             CommandKind::ScanUaNetwork { .. } => Operation::SearchNetwork,

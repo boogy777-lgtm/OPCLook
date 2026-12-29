@@ -415,9 +415,7 @@ fn connect(app: &mut App) {
     if protocol == Protocol::OpcUa {
         // A selected result can be used immediately. Validate it first so an
         // invalid identity or security setting never interrupts discovery.
-        if app.dialogs.connect.ua_search.scan_id().is_some() {
-            app.cancel_ua_subnet_scan();
-        }
+        app.cancel_ua_search();
         // Certificate trust is scoped to one endpoint, never a global setting.
         app.settings.ua.ua_security_policy = endpoint.ua_security_policy;
         app.settings.ua.ua_security_mode = endpoint.ua_security_mode;

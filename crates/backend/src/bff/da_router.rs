@@ -17,6 +17,7 @@ use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio_util::sync::CancellationToken;
 
 /// Upper bound on simultaneously running discovery threads. A discovery against
 /// an unreachable host can hang for minutes (DCOM timeout); the cap keeps the
@@ -38,6 +39,7 @@ pub const SESSION_JOIN_BUDGET: Duration = Duration::from_secs(5);
 pub enum Route {
     /// Runs on a discovery thread, independent of every session.
     Discover,
+    CancelDiscovery,
     /// Never forwarded: the router answers with this operation and text.
     Unsupported(Operation, BackendMsg),
     /// Silently ignored (UA-only commands that DA has no equivalent for).
@@ -55,6 +57,7 @@ pub enum Route {
 pub fn route_of(kind: &CommandKind) -> Route {
     match kind {
         CommandKind::Discover { .. } => Route::Discover,
+        CommandKind::CancelDiscovery => Route::CancelDiscovery,
         CommandKind::SearchUaServers { .. } => {
             Route::Unsupported(kind.operation(), BackendMsg::DaNoUaServerSearch)
         }
@@ -121,7 +124,7 @@ pub fn no_connection_reply(command: &Command) -> Option<Event> {
                 BackendMsg::NoConnection,
             ));
         }
-        CommandKind::Disconnect => return None,
+        CommandKind::Disconnect | CommandKind::CancelDiscovery => return None,
         other => match route_of(other) {
             Route::Ignored => return None,
             Route::Unsupported(operation, text) => {
@@ -156,9 +159,8 @@ pub trait DaHost: Send + Sync + 'static {
         events: &Sender<Event>,
     );
 
-    /// Body of a discovery thread: answers `command` (a `Discover`) with
-    /// exactly one event.
-    fn run_discovery(&self, command: Command, events: &Sender<Event>);
+    /// Answer once unless the discovery was cancelled between COM calls.
+    fn run_discovery(&self, command: Command, events: &Sender<Event>, cancel: &CancellationToken);
 }
 
 struct SessionHandle {
@@ -181,6 +183,7 @@ pub struct Router<H: DaHost> {
     /// down) or ended on their own; joined at shutdown.
     retired: Vec<JoinHandle<()>>,
     discoveries: Vec<JoinHandle<()>>,
+    discovery_cancel: CancellationToken,
     panicked: bool,
 }
 
@@ -192,6 +195,7 @@ impl<H: DaHost> Router<H> {
             sessions: HashMap::new(),
             retired: Vec::new(),
             discoveries: Vec::new(),
+            discovery_cancel: CancellationToken::new(),
             panicked: false,
         }
     }
@@ -238,16 +242,7 @@ impl<H: DaHost> Router<H> {
     pub fn dispatch(&mut self, command: Command) {
         self.reap();
         let route = route_of(&command.kind);
-        let is_discovery = matches!(
-            &command.kind,
-            CommandKind::Discover { .. }
-                | CommandKind::SearchUaServers { .. }
-                | CommandKind::SearchUaNetwork { .. }
-                | CommandKind::ScanUaNetwork { .. }
-                | CommandKind::CancelUaScan { .. }
-        );
-        let valid = is_discovery == matches!(command.owner, Owner::Discovery);
-        if !valid {
+        if command.kind.is_discovery() != matches!(command.owner, Owner::Discovery) {
             self.send(error_event(
                 &command,
                 command.kind.operation(),
@@ -274,6 +269,7 @@ impl<H: DaHost> Router<H> {
                 self.send(error_event(&command, operation, text));
             }
             Route::Discover => self.start_discovery(command),
+            Route::CancelDiscovery => std::mem::take(&mut self.discovery_cancel).cancel(),
             Route::Connect => self.start_session(command),
             Route::Disconnect => {
                 // Detach first: a following Connect for the same id gets a
@@ -383,11 +379,12 @@ impl<H: DaHost> Router<H> {
         let events = self.events.clone();
         let request_id = command.request_id;
         let owner = command.owner;
+        let cancel = self.discovery_cancel.clone();
         let spawned = std::thread::Builder::new()
             .name("opc-da-discover".to_string())
             .spawn(move || {
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    host.run_discovery(command, &events);
+                    host.run_discovery(command, &events, &cancel);
                 }));
                 if outcome.is_err() {
                     let _ = events.send(Event {
@@ -658,7 +655,12 @@ mod tests {
             }
         }
 
-        fn run_discovery(&self, command: Command, events: &Sender<Event>) {
+        fn run_discovery(
+            &self,
+            command: Command,
+            events: &Sender<Event>,
+            cancel: &CancellationToken,
+        ) {
             if let CommandKind::Discover { host } = &command.kind {
                 if host == "hang" {
                     let rx = self
@@ -673,6 +675,9 @@ mod tests {
                 if host == "panic" {
                     panic!("mock discovery panic");
                 }
+            }
+            if cancel.is_cancelled() {
+                return;
             }
             let _ = events.send(Event {
                 origin: command.request_id.into(),
@@ -1200,6 +1205,27 @@ mod tests {
         assert_eq!(got, [2, 3]);
         disc_release.send(()).unwrap();
         assert_eq!(event_id(&next(&rx)), 1);
+    }
+
+    #[test]
+    fn stopping_discovery_ignores_a_blocked_reply_and_allows_restart() {
+        let (host, _r, release) = MockHost::new();
+        let (mut router, rx) = router_with(host);
+        let discover = |id, host: &str| {
+            command(
+                id,
+                Owner::Discovery,
+                CommandKind::Discover { host: host.into() },
+            )
+        };
+        router.dispatch(discover(1, "hang"));
+        router.dispatch(command(2, Owner::Discovery, CommandKind::CancelDiscovery));
+        router.dispatch(discover(3, "other"));
+        let event = next(&rx);
+        assert!(is_kind(&event, 3) && matches!(event.kind, EventKind::Servers { .. }));
+        release.send(()).unwrap();
+        assert_eq!(router.shutdown(WAIT).detached, 0);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

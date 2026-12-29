@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::UaSearch;
 use crate::bff::model::{UaEndpointInfo, validate_security_pair};
 use crate::constants::{DEFAULT_UA_PORT, SCAN_CONFIRM_THRESHOLD};
 use rune_kit_core::{DialogMetrics, Skeleton, Spinner, headless, popover};
@@ -14,22 +15,18 @@ impl Form<'_> {
                 |app| &app.dialogs.connect.da_host,
                 |app, v| set_da_host(&mut app.dialogs.connect, v),
             ))
-            .child(self.action(
-                if d.da_pending {
-                    Tr::PollingServers
-                } else {
-                    Tr::SearchLan
-                },
-                !d.da_pending,
-                |app| {
+            .child(if d.da_pending {
+                self.action(Tr::StopSearch, true, App::cancel_da_discovery)
+            } else {
+                self.action(Tr::SearchLan, true, |app| {
                     let host = app.dialogs.connect.da_host.trim();
                     if host.is_empty() {
                         app.discover_da_all();
                     } else {
                         app.restart_da_discovery(host.to_owned());
                     }
-                },
-            ));
+                })
+            });
         if !d.da_servers.is_empty() {
             let hits = d
                 .da_servers
@@ -42,7 +39,7 @@ impl Form<'_> {
                     Some(((hit.host.clone(), hit.server.id.clone()), name))
                 })
                 .collect();
-            body = body.child(self.select(
+            let servers = self.select(
                 "da-server",
                 Tr::DaServersList,
                 Some(&da_connect_target(d)),
@@ -58,9 +55,13 @@ impl Form<'_> {
                     d.da_manual = id;
                     d.error = None;
                 },
-            ));
+            );
+            body = body.child(servers.key("da-results"));
         } else if !d.da_pending {
-            body = body.child(self.note(tr(self.lang, Tr::ListEmptyManual)));
+            body = body.child(
+                self.note(tr(self.lang, Tr::ListEmptyManual))
+                    .key("da-empty"),
+            );
         }
         body.child(self.input(
             "da-progid",
@@ -102,31 +103,37 @@ impl Form<'_> {
                 |app, v| app.dialogs.connect.ua_lds_host = v,
             )
             .help(tr(lang, Tr::LdsHostTip));
-        // Match both search buttons and align their baselines with the inputs.
-        let scan = if d.ua_search.scan_id().is_some() {
-            self.action(Tr::UaScanStop, true, App::cancel_ua_subnet_scan)
-        } else {
-            self.action(Tr::SearchUaSubnet, !busy, search)
+        // A combined search stays on the first button even when only LDS is pending.
+        let search_button = |label, start: fn(&mut App), running| {
+            let button = if running {
+                self.action(Tr::StopSearch, true, App::cancel_ua_search)
+            } else {
+                self.action(label, !busy, start)
+            };
+            button.w(200.0).h(self.k.text_size(28.0))
         };
-        let search_button = |button: El| button.w(200.0).h(self.k.text_size(28.0));
+        let scan = search_button(
+            Tr::SearchUaSubnet,
+            search,
+            matches!(
+                d.ua_search,
+                UaSearch::SingleHost { .. } | UaSearch::Auto { .. } | UaSearch::Subnet { .. }
+            ),
+        );
+        let network = search_button(
+            Tr::SearchLdsMdns,
+            App::search_ua_network,
+            matches!(d.ua_search, UaSearch::Network { .. }),
+        );
         let mut body = stack()
             .child(
                 line()
                     .items_end()
                     .child(host.shrink().help(tr(lang, Tr::EmptySearchHint)))
                     .child(port.w(92.0))
-                    .child(search_button(scan)),
+                    .child(scan),
             )
-            .child(
-                line()
-                    .items_end()
-                    .child(lds.shrink())
-                    .child(search_button(self.action(
-                        Tr::SearchLdsMdns,
-                        !busy,
-                        App::search_ua_network,
-                    ))),
-            );
+            .child(line().items_end().child(lds.shrink()).child(network));
         if let Some(count) = d.ua_search.confirmation_count() {
             body = body
                 .child(self.note(fmt(
@@ -136,7 +143,7 @@ impl Form<'_> {
                 )))
                 .child(
                     line()
-                        .child(self.action(Tr::Cancel, true, App::cancel_ua_subnet_scan))
+                        .child(self.action(Tr::Cancel, true, App::cancel_ua_search))
                         .child(self.action(Tr::Yes, true, App::confirm_ua_subnet_scan)),
                 );
         } else if let Some(error) = &d.ua_scan_error {

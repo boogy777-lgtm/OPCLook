@@ -1295,8 +1295,8 @@ impl App {
 impl App {
     /// Open on the last protocol. OPCEnum belongs exclusively to the DA pane.
     pub fn open_connect_dialog(&mut self) {
-        // Never leave a previous popup's scan running behind a closed dialog.
-        self.cancel_ua_subnet_scan();
+        self.cancel_ua_search();
+        self.cancel_da_discovery();
         // Discard replies from a search owned by the previous popup instance.
         self.engine.invalidate_session_requests(Owner::Discovery);
         let d = &mut self.dialogs.connect;
@@ -1311,17 +1311,14 @@ impl App {
         d.da_manual.clear();
         // Keep previously discovered DA results and their source hosts
         // across close/reopen. A manual or explicit new search replaces them.
-        d.da_pending = false;
         d.da_discovery_started = false;
         d.ua_search_host.clear();
         d.ua_search_port.clear();
         d.ua_lds_host = self.settings.ua.ua_lds_host.clone();
         d.ua_url.clear();
-        d.ua_search = UaSearch::Idle;
         // Reuse discovered UA results across popup visits. A new search
         // explicitly replaces them; closing the popup does not.
         d.da_selected = None;
-        d.da_auto_pending = 0;
         d.focus_pending = true;
         d.ua_user.clear();
         d.ua_password.clear();
@@ -1344,7 +1341,7 @@ impl App {
             return;
         }
         if self.dialogs.connect.ua_search.subnet_active() {
-            self.cancel_ua_subnet_scan();
+            self.cancel_ua_search();
         }
         self.dialogs.connect.pane = pane;
         self.dialogs.connect.error = None;
@@ -1362,7 +1359,8 @@ impl App {
     /// flight. Network settings themselves are applied immediately and are not
     /// rolled back by closing the dialog.
     pub fn close_connect_dialog(&mut self) {
-        self.cancel_ua_subnet_scan();
+        self.cancel_ua_search();
+        self.cancel_da_discovery();
         self.engine.invalidate_session_requests(Owner::Discovery);
         // D5: replies of an abandoned DA search are dropped now, so nothing
         // would ever release their temporary discovery routes later.
@@ -1379,11 +1377,7 @@ impl App {
                 self.disconnect_session(session);
             }
         }
-        let d = &mut self.dialogs.connect;
-        d.open = false;
-        d.ua_search = UaSearch::Idle;
-        d.da_auto_pending = 0;
-        d.da_pending = false;
+        self.dialogs.connect.open = false;
     }
 
     pub fn open_options_dialog(&mut self) {
