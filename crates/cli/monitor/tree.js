@@ -1,5 +1,5 @@
 // Browse only explicitly expanded branches. Limit retained aliases and depth, including cyclic UA graphs.
-export function createTree({ $, t, call, enqueue, notice, setRefresh }) {
+export function createTree({ $, t, label, call, enqueue, notice, setRefresh }) {
   const view = $("tree")
   const maxNodes = 1500, maxDepth = 32
   let root, active, visible, loaded, pending
@@ -82,7 +82,7 @@ export function createTree({ $, t, call, enqueue, notice, setRefresh }) {
     if (el) view.setAttribute("aria-activedescendant", el.id)
     else view.removeAttribute("aria-activedescendant")
     $("add").disabled = !el || !item.node || !!pending
-    $("add").title = t(item.kind === "branch" ? "AddFolder" : "AddWatchCtx")
+    label($("add"), item.kind === "branch" ? "AddFolder" : "AddWatchCtx")
   }
 
   function render() {
@@ -132,7 +132,11 @@ export function createTree({ $, t, call, enqueue, notice, setRefresh }) {
         more.textContent = t("More")
         more.dataset.more = ""
         more.disabled = !!pending
-        more.onclick = () => enqueue(() => load(parent, parent.next))
+        more.onclick = () => {
+          // Loading replaces the button. Keep keyboard focus on the stable tree.
+          view.focus({ preventScroll: true })
+          enqueue(() => load(parent, parent.next))
+        }
         content.append(more)
       }
     }
@@ -147,7 +151,7 @@ export function createTree({ $, t, call, enqueue, notice, setRefresh }) {
   }
 
   view.onkeydown = event => {
-    if (!active || pending) return
+    if (event.target !== view || !active || pending) return
     const index = visible.indexOf(active)
     switch (event.key) {
       case "ArrowDown": choose(visible[index + 1]); break

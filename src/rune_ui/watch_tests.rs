@@ -272,3 +272,98 @@ fn header_drag_across_a_hidden_column_keeps_large_watch_virtualized() {
     }
     assert!(rt.state.app.dispatched_for_test().is_empty());
 }
+
+pub(super) fn set_active(app: &mut App, index: usize, active: bool) {
+    let key = app.row_key(index).unwrap();
+    app.select_only(index);
+    app.set_selected_da_active(active);
+    let command = app.dispatched_for_test().pop().unwrap();
+    assert!(matches!(command.kind, CommandKind::DaActive { active: a, .. } if a == active));
+    app.on_event_for_test_with_request(
+        SID,
+        command.request_id.unwrap(),
+        EventKind::DaActive {
+            active,
+            results: vec![(key, Ok(()))],
+        },
+    );
+}
+
+pub(super) fn minimal_watch(lang: Lang, theme: Theme) -> App {
+    let mut app = station(lang, theme);
+    app.settings.view.options.show_colors = false;
+    for id in ColumnId::ALL {
+        app.settings
+            .view
+            .columns
+            .set_visible(id, matches!(id, ColumnId::Value | ColumnId::Quality));
+    }
+    app
+}
+
+#[test]
+fn u35_da_freshness_survives_hidden_columns_until_a_new_sample() {
+    use crate::bff::model::DataValue;
+    let mut app = minimal_watch(Lang::Ru, Theme::Light);
+    let key = app.row_key(1).unwrap();
+    let quality = app.rows()[1].quality.text().to_owned();
+    set_active(&mut app, 1, false);
+    let mut rt = desktop(app, (1280., 720.));
+    let visible = |rt: &Runtime<State>, label: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(label))
+    };
+    assert!(visible(&rt, tr(Lang::Ru, Tr::DaPaused)));
+    assert!(visible(&rt, &quality));
+    set_active(&mut rt.state.app, 1, true);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(!visible(&rt, tr(Lang::Ru, Tr::DaPaused)));
+    assert!(visible(&rt, tr(Lang::Ru, Tr::DaWaitingSample)));
+    assert!(visible(&rt, "2.67"));
+    rt.state.app.on_synced_event_for_test_at(
+        SID,
+        EventKind::Values {
+            values: vec![(
+                key,
+                DataValue {
+                    value: Value::F64(7.25),
+                    quality: Quality::from_da(0xc0),
+                    timestamp: None,
+                    times: ValueTimes::da(None, chrono::Utc::now(), ValueOrigin::Subscription),
+                    reason: None,
+                },
+            )],
+        },
+    );
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(visible(&rt, "7.25"));
+    assert!(!visible(&rt, tr(Lang::Ru, Tr::DaWaitingSample)));
+}
+
+#[test]
+fn u35_quality_and_field_hints_have_body_text_contrast() {
+    use rune_kit_core::TableStyle;
+    let check = |ink: rune::Color, surface: rune::Color| {
+        let (a, b) = (ink.luminance(), surface.luminance());
+        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        assert!(ratio >= 4.5, "{ink:?} on {surface:?}: {ratio}");
+    };
+    for dark in [false, true] {
+        let k = desktop_kit(dark);
+        let selected = TableStyle::from_kit(&k).selected;
+        for bg in [k.c.bg_base, rune_kit_core::over(selected, k.c.bg_base)] {
+            for color in [
+                k.c.success.fg,
+                k.c.warning.fg,
+                k.c.danger.fg,
+                k.c.text_muted,
+            ] {
+                check(color, bg);
+            }
+        }
+        check(k.field_placeholder_color(), k.c.bg_base);
+    }
+}

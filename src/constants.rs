@@ -14,8 +14,8 @@ pub use opclook_engine::metadata::{
 
 /// Default width of the left «Серверы» panel.
 pub const LEFT_PANEL_DEFAULT_WIDTH: f32 = 340.0;
-/// Default height of the bottom panels panel.
-pub const BOTTOM_PANEL_DEFAULT_HEIGHT: f32 = 160.0;
+/// Two control rows with padding, plus four complete journal entries.
+pub const BOTTOM_PANEL_DEFAULT_HEIGHT: f32 = 80.0 + 4.0 * TABLE_ROW_HEIGHT;
 /// Lower bound for the bottom panels panel height.
 pub const BOTTOM_PANEL_MIN_HEIGHT: f32 = 120.0;
 /// Upper bound for the bottom panels panel height.

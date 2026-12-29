@@ -248,10 +248,18 @@ pub struct WriteDialog {
     pub context_generation: Option<u64>,
     pub epoch: Option<RequestId>,
     pub keys: Vec<ItemKey>,
+    pub(crate) mixed: bool,
+    pub(crate) review_start: usize,
     pub text: String,
     pub type_index: usize,
     pub error: Option<String>,
     pub focus_pending: bool,
+}
+
+impl WriteDialog {
+    pub(crate) fn needs_explicit_value(&self) -> bool {
+        self.keys.len() > 1 && self.text.trim().is_empty()
+    }
 }
 
 pub struct ColumnsDialog {

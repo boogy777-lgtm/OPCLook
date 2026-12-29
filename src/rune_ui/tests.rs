@@ -74,6 +74,9 @@ fn disconnect_requires_confirmation_and_cancelling_preserves_the_session() {
     assert_eq!(rt.state.active().unwrap().state, SessionState::Connected);
 }
 
+#[path = "connect_tests.rs"]
+mod connect_tests;
+
 fn show_ua_results(app: &mut App, url: &str) {
     use crate::app::UaSearch;
     use crate::bff::model::{
@@ -435,10 +438,18 @@ fn render_desktop_gallery() {
         std::env::var_os("OPCLOOK_SCREENSHOTS").expect("output directory"),
     );
     std::fs::create_dir_all(&output).unwrap();
-    let (width, height) = (1440u32, 900u32);
+    let (width, height) = if std::env::var_os("OPCLOOK_SMALL_WINDOW").is_some() {
+        (1280u32, 720u32)
+    } else {
+        (1440, 900)
+    };
     let render = |app: App, file: &str| {
         let mut rt = desktop(app, (width as f32, height as f32));
-        if file.starts_with("OPCLook-Diagnostics-") {
+        if file == "OPCLook-Invalid-Port.png" {
+            rt.click_by_role("button", tr(rt.state.app.lang(), Tr::SearchUaSubnet));
+        } else if file == "OPCLook-Invalid-LDS.png" {
+            rt.click_by_role("button", tr(rt.state.app.lang(), Tr::SearchLdsMdns));
+        } else if file.starts_with("OPCLook-Diagnostics-") {
             watch_tests::diagnostic_scene(&mut rt, file.ends_with("Properties.png"));
         } else if file == "OPCLook-Discovery.png" {
             rt.click("ua-found-trigger");
@@ -704,6 +715,65 @@ fn render_desktop_gallery() {
         assert!(app.dispatched_for_test().is_empty());
         render(app, name);
     }
+    for (name, confirm) in [
+        ("OPCLook-Mixed.png", false),
+        ("OPCLook-Mixed-Confirm.png", true),
+    ] {
+        let mut app = demo(Theme::Light);
+        app.record_dispatches_for_test();
+        app.settings.view.options.confirm_write = true;
+        let sid = SessionId::FIRST;
+        let a = app.seed_writable_row(sid, "ns=2;s=A/SpeedSP", "SpeedSP", Value::I64(10));
+        let b = app.seed_writable_row(sid, "ns=2;s=B/SpeedSP", "SpeedSP", Value::I64(90));
+        app.select_only(app.rows().len() - 2);
+        app.select_toggle(app.rows().len() - 1);
+        app.open_write_dialog(vec![a, b]);
+        if confirm {
+            app.dialogs.write.text = "25".into();
+            app.apply_write();
+            assert!(app.dialogs.confirm.is_some());
+        }
+        assert!(app.dispatched_for_test().is_empty());
+        render(app, name);
+    }
+    let mut paused = watch_tests::minimal_watch(Lang::Ru, Theme::Light);
+    watch_tests::set_active(&mut paused, 1, false);
+    watch_tests::set_active(&mut paused, 2, false);
+    watch_tests::set_active(&mut paused, 2, true);
+    render(paused, "OPCLook-DA-Freshness.png");
+    for name in [
+        "OPCLook-Invalid-Port.png",
+        "OPCLook-Invalid-LDS.png",
+        "OPCLook-Subnet.png",
+    ] {
+        let mut app = App::new_test();
+        app.settings.set_lang(Lang::Ru);
+        app.settings.view.options.theme = Theme::Light;
+        app.open_connect_dialog();
+        show_ua_results(&mut app, url);
+        let d = &mut app.dialogs.connect;
+        d.ua_url = url.to_owned();
+        if name.contains("Port") {
+            d.ua_search_host = "localhost".into();
+            d.ua_search_port = "65536".into();
+        } else if name.contains("LDS") {
+            d.ua_lds_host = "localhost:0".into();
+        } else {
+            d.ua_search = crate::app::UaSearch::ConfirmSubnet { count: 8190 };
+        }
+        render(app, name);
+    }
+    let mut failed = demo(Theme::Dark);
+    failed.record_dispatches_for_test();
+    // Fail an actual rename in this isolated test directory, just as
+    // in the keyboard retry test. A startup lock instead requires a restart.
+    let isolated = crate::settings::test_isolation::ScopedDir::temp("save-error");
+    let path = crate::settings::settings_path();
+    std::fs::create_dir_all(&path).unwrap();
+    failed.open_options_dialog();
+    failed.apply_options();
+    drop(isolated);
+    render(failed, "OPCLook-Save-Error.png");
     let mut connect = demo(Theme::Light);
     connect.open_connect_dialog();
     connect.dialogs.connect.pane = ConnectPane::Ua;
@@ -713,13 +783,18 @@ fn render_desktop_gallery() {
         crate::bff::model::UaSecurityPolicy::Basic256Sha256;
     connect.dialogs.connect.ua_security_mode = crate::bff::model::UaSecurityMode::SignAndEncrypt;
     render(connect, "OPCLook-Connect.png");
-    for (pane, file) in [
-        (ConnectPane::Ua, "OPCLook-Searching-LDS.png"),
-        (ConnectPane::Da, "OPCLook-Searching-DA.png"),
+    for (pane, file, theme) in [
+        (ConnectPane::Ua, "OPCLook-Searching-LDS.png", Theme::Light),
+        (ConnectPane::Da, "OPCLook-Searching-DA.png", Theme::Light),
+        (
+            ConnectPane::Da,
+            "OPCLook-Searching-DA-Dark.png",
+            Theme::Dark,
+        ),
     ] {
         let mut app = App::new_test();
         app.settings.set_lang(Lang::Ru);
-        app.settings.view.options.theme = Theme::Light;
+        app.settings.view.options.theme = theme;
         app.record_dispatches_for_test();
         app.open_connect_dialog();
         app.select_connect_pane(pane);

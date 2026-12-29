@@ -67,6 +67,14 @@ impl Form<'_> {
         let mut body = stack().child(tabs);
         if matches!(d.pane, ConnectPane::Network { .. }) {
             body = body.child(self.network());
+            if self.s.app.settings_save_error.is_some() {
+                if !self.s.app.settings.save_blocked {
+                    actions = actions.child(self.action(Tr::UpdateRetry, true, |app| {
+                        app.persist_settings();
+                    }));
+                }
+                actions = self.settings_footer(actions);
+            }
         } else {
             let valid = match protocol {
                 Protocol::OpcDa => {
@@ -306,7 +314,11 @@ impl Form<'_> {
                 },
             )));
         }
-        body.child(self.note(tr(lang, Tr::NetworkApplyHint)))
+        if app.settings_save_error.is_some() {
+            body
+        } else {
+            body.child(self.note(tr(lang, Tr::NetworkApplyHint)))
+        }
     }
 }
 
@@ -536,21 +548,24 @@ mod tests {
     }
 
     #[test]
-    fn search_url_uses_default_port_when_empty_or_invalid() {
-        assert_eq!(ua_search_url("127.0.0.1", ""), "opc.tcp://127.0.0.1:4840");
-        assert_eq!(
-            ua_search_url("127.0.0.1", "not-a-port"),
-            "opc.tcp://127.0.0.1:4840"
-        );
-        assert_eq!(
-            ua_search_url("127.0.0.1", "5000"),
-            "opc.tcp://127.0.0.1:5000"
-        );
+    fn only_a_blank_port_uses_the_default() {
+        let mut d = crate::app::ConnectDialog::default();
+        for (port, number) in [
+            ("", Some(4840)),
+            ("0", None),
+            ("65536", None),
+            ("abc", None),
+            ("5000", Some(5000)),
+        ] {
+            d.ua_search_port = port.into();
+            assert_eq!(d.ua_port(), number);
+        }
+        assert_eq!(ua_search_url("127.0.0.1", 5000), "opc.tcp://127.0.0.1:5000");
     }
 
     #[test]
     fn search_url_brackets_bare_ipv6() {
-        assert_eq!(ua_search_url("::1", ""), "opc.tcp://[::1]:4840");
-        assert_eq!(ua_search_url("[::1]", ""), "opc.tcp://[::1]:4840");
+        assert_eq!(ua_search_url("::1", 4840), "opc.tcp://[::1]:4840");
+        assert_eq!(ua_search_url("[::1]", 4840), "opc.tcp://[::1]:4840");
     }
 }

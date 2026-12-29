@@ -360,15 +360,40 @@ impl Form<'_> {
                 }),
             )
             .child(self.note(tr(lang, Tr::DiagnosticTraceHint)));
+        let retry = self.s.app.settings_save_error.is_some();
+        let action = if self.s.app.settings.save_blocked {
+            Tr::Apply
+        } else if retry {
+            Tr::UpdateRetry
+        } else {
+            Tr::Save
+        };
+        let actions = footer()
+            .child(self.action(if retry { Tr::Close } else { Tr::Cancel }, true, close))
+            .child(
+                self.action_variant(action, ButtonVariant::Submit, true, move |app| {
+                    app.settings.set_lang(language);
+                    app.apply_options();
+                }),
+            );
         self.dialog("options", tr(lang, Tr::OptionsTitle), close)
             .child(body)
-            .footer(
-                footer()
-                    .child(self.action(Tr::Cancel, true, close))
-                    .child(self.action(Tr::Save, true, move |app| {
-                        app.settings.set_lang(language);
-                        app.apply_options();
-                    })),
+            .footer(self.settings_footer(actions))
+    }
+
+    pub(super) fn settings_footer(&self, actions: El) -> El {
+        let Some(error) = &self.s.app.settings_save_error else {
+            return actions;
+        };
+        let message = fmt(self.lang, Tr::SettingsInMemory, &[error]);
+        col()
+            .w_full()
+            .child(
+                self.error(&message)
+                    .px(f32::from(WINDOW_MARGIN))
+                    .key("settings-save-error")
+                    .role("alert"),
             )
+            .child(actions)
     }
 }

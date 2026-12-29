@@ -398,6 +398,11 @@ pub struct Row {
 }
 
 impl Row {
+    /// A resumed DA subscription retains the last sample until an accepted update.
+    pub(crate) fn awaiting_da_sample(&self) -> bool {
+        self.da_awaiting_sample && !self.paused && !self.da_unknown
+    }
+
     pub fn write_type_text(&self) -> std::borrow::Cow<'_, str> {
         if let Some(vt) = self.write_type.or(self.canonical_vt) {
             std::borrow::Cow::Borrowed(crate::bff::da_variant::vt_name(vt))

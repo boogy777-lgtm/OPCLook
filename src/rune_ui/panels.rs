@@ -27,6 +27,16 @@ pub(super) struct PanelState {
     query: TextEdit,
     node: TextEdit,
     columns: SortableState,
+    csv_results: rune_kit_core::TableState,
+}
+
+impl PanelState {
+    pub(super) fn new() -> Self {
+        Self {
+            csv_results: rune_kit_core::TableState::new().key("csv-results"),
+            ..Default::default()
+        }
+    }
 }
 
 /// Prepare data which cannot be fetched from the immutable view function.
@@ -199,7 +209,7 @@ fn journal(app: &App, k: &Kit) -> El {
         .virtual_rows::<State>(
             app.journal.visible_len(),
             TABLE_ROW_HEIGHT,
-            |_, index| index.to_string().into(),
+            |_, index| format!("journal-entry-{index}").into(),
             move |s, index| {
                 let Some(entry) = s.app.journal.visible(index) else {
                     return el();
@@ -209,25 +219,33 @@ fn journal(app: &App, k: &Kit) -> El {
                     Level::Warning => colors.warning.fg,
                     Level::Error => colors.danger.fg,
                 };
+                let message = entry.render(s.app.lang());
+                let time = entry.time.format("%H:%M:%S%.3f").to_string();
+                let title = format!("{} · {time}", tr(s.app.lang(), Tr::JournalTab));
                 row()
                     .w_full()
-                    .min_h(TABLE_ROW_HEIGHT)
+                    .h(TABLE_ROW_HEIGHT)
+                    .clip_rounded(0.)
                     .center_y()
                     .gap(ITEM_SPACING.0)
+                    .child(text(time).font(mono).color(colors.text_muted))
                     .child(
-                        text(entry.time.format("%H:%M:%S%.3f").to_string())
-                            .font(mono)
-                            .color(colors.text_muted),
-                    )
-                    .child(
-                        text(entry.render(s.app.lang()))
+                        text(message.replace(['\n', '\r'], " "))
                             .font(ui)
                             .color(color)
                             .grow(1.0)
                             .shrink()
-                            .wrap_anywhere()
+                            .truncate()
                             .selectable(true),
                     )
+                    .help(tr(s.app.lang(), Tr::JournalOpen))
+                    .on_press(move |s: &mut State| {
+                        s.app.dialogs.message = Some(crate::app::MessageDialog {
+                            title: title.clone(),
+                            text: message.clone(),
+                            details: String::new(),
+                        });
+                    })
             },
         );
     col()
@@ -240,7 +258,7 @@ fn journal(app: &App, k: &Kit) -> El {
 pub(super) fn modal(s: &State, _cx: &mut Cx<State>, k: &Kit) -> Option<El> {
     let app = &s.app;
     let dialog = if let Some(job) = &app.csv_import {
-        import_dialog(app, job, k)
+        import_dialog(s, job, k)
     } else if app.dialogs.columns.open {
         columns(s, k)
     } else if app.dialogs.palette.open {
@@ -268,6 +286,7 @@ pub(super) fn modal(s: &State, _cx: &mut Cx<State>, k: &Kit) -> Option<El> {
 }
 
 fn dismiss_import(s: &mut State) {
+    s.panels.csv_results.reset_selection();
     if let Some(job) = &mut s.app.csv_import
         && job.state == CsvImportState::Running
     {
@@ -278,11 +297,12 @@ fn dismiss_import(s: &mut State) {
     }
 }
 
-fn import_dialog(app: &App, job: &CsvImportJob, k: &Kit) -> Dialog {
+fn import_dialog(s: &State, job: &CsvImportJob, k: &Kit) -> Dialog {
+    let app = &s.app;
     let lang = app.lang();
     let (message, action) = match job.state {
         CsvImportState::Preview | CsvImportState::Validating | CsvImportState::Reviewed => {
-            return csv::validation_dialog(app, job, k);
+            return csv::validation_dialog(s, job, k);
         }
         CsvImportState::Running => (
             fmt(lang, Tr::ImportProgress, &[&job.processed, &job.total]),

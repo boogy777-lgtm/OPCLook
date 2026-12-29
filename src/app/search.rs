@@ -5,6 +5,23 @@ use crate::constants::{DEFAULT_UA_HOST, DEFAULT_UA_PORT};
 use crate::i18n::{Tr, fmt, tr};
 use crate::net::{NetworkLease, SubnetSpec};
 
+impl ConnectDialog {
+    pub(crate) fn ua_port(&self) -> Option<u16> {
+        match self.ua_search_port.trim() {
+            "" => Some(DEFAULT_UA_PORT),
+            text => text.parse::<u16>().ok().filter(|port| *port > 0),
+        }
+    }
+
+    pub(crate) fn invalid_direct_port(&self) -> bool {
+        !self.ua_search_host.trim().is_empty() && self.ua_port().is_none()
+    }
+
+    pub(crate) fn lds_host_valid(&self) -> bool {
+        parse_lds_host(&self.ua_lds_host).is_ok()
+    }
+}
+
 impl App {
     pub fn discover_da(&mut self, host: String) {
         self.dialogs.connect.da_discovery_started = true;
@@ -138,16 +155,16 @@ impl App {
             self.search_ua_all();
             return;
         }
-        self.begin_ua_search();
-        let port: u16 = match self.dialogs.connect.ua_search_port.trim().parse() {
-            Ok(p) if p > 0 => p,
-            _ => DEFAULT_UA_PORT, // empty or invalid port -> the UA default
+        let Some(port) = self.dialogs.connect.ua_port() else {
+            self.dialogs.connect.error = Some(tr(self.lang(), Tr::PortInvalid).to_owned());
+            return;
         };
         let Some(bind) = self.search_binding(&host) else {
             self.dialogs.connect.error =
                 Some(tr(self.lang(), Tr::SelectAdapterRequired).to_string());
             return;
         };
+        self.begin_ua_search();
         self.journal
             .info_l(Tr::SearchingUaHost, &[&host, &port.to_string()]);
         match self.send(
@@ -169,11 +186,11 @@ impl App {
     /// `localhost` are the same endpoint, asking both only doubles the wait).
     /// Each reply is merged into the visible list immediately.
     pub fn search_ua_all(&mut self) {
-        self.begin_ua_search();
         let Ok(lds) = self.lds_target_from_dialog() else {
             return;
         };
         let bind = self.current_network_binding();
+        self.begin_ua_search();
         let mut host = None;
         let mut network = None;
         for kind in ua_all_commands(bind, lds) {
@@ -211,21 +228,23 @@ impl App {
                 return Err(LdsInputError::InvalidHost);
             }
         };
-        let Some((host, port)) = parsed else {
-            if let Err(notice) = self.settings.set_ua_lds_host("") {
-                self.report_settings_notice(notice);
-            }
-            return Ok(None);
+        let target = if let Some((host, port)) = parsed {
+            let Some(bind) = self.search_binding(&host) else {
+                self.dialogs.connect.error =
+                    Some(tr(self.lang(), Tr::SelectAdapterRequired).to_string());
+                return Err(LdsInputError::AdapterRequired);
+            };
+            Some(LdsTarget { host, port, bind })
+        } else {
+            None
         };
-        let Some(bind) = self.search_binding(&host) else {
-            self.dialogs.connect.error =
-                Some(tr(self.lang(), Tr::SelectAdapterRequired).to_string());
-            return Err(LdsInputError::AdapterRequired);
-        };
-        if let Err(notice) = self.settings.set_ua_lds_host(&text) {
-            self.report_settings_notice(notice);
+        // An unchanged LDS host skips the file write and cannot clear a
+        // pending error from another change to the same settings file.
+        if self.settings.ua.ua_lds_host != text {
+            let result = self.settings.set_ua_lds_host(&text);
+            self.record_settings_save(result);
         }
-        Ok(Some(LdsTarget { host, port, bind }))
+        Ok(target)
     }
 
     /// Consume one reply without waiting for the other discovery source.
@@ -335,7 +354,6 @@ impl App {
     /// With an "LDS host" in the dialog that host's LDS is asked (and mDNS when
     /// an adapter is chosen); without one, this computer's own LDS and mDNS.
     pub fn search_ua_network(&mut self) {
-        self.begin_ua_search();
         let Ok(lds) = self.lds_target_from_dialog() else {
             return;
         };
@@ -345,6 +363,7 @@ impl App {
             self.dialogs.connect.error = Some(message);
             return;
         }
+        self.begin_ua_search();
         match &lds {
             Some(target) => {
                 let place = format!("{}:{}", target.host, target.port);

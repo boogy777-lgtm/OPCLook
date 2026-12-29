@@ -12,6 +12,7 @@ const SID: SessionId = SessionId::FIRST;
 
 pub(super) fn scenes(render: impl Fn(App, &str)) {
     for (lang, theme, suffix) in [
+        (Lang::Ru, Theme::Light, "RU"),
         (Lang::En, Theme::Light, "EN"),
         (Lang::Zh, Theme::Dark, "ZH"),
     ] {

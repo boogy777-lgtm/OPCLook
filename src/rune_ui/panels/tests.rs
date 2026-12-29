@@ -111,13 +111,13 @@ fn large_csv_validation_scrolls_without_dispatching_more_batches() {
     let mut rt = workspace(app);
     rt.settle_all();
     rt.frame(0.);
-    let (x, y) = rt.find("csv-viewport").unwrap();
-    let before = rt.scroll_offset_f64("csv-viewport").unwrap().1;
+    let (x, y) = rt.find("csv-results/viewport").unwrap();
+    let before = rt.scroll_offset_f64("csv-results/viewport").unwrap().1;
     rt.wheel(x, y, -240.);
     for _ in 0..15 {
         rt.frame(1. / 60.);
     }
-    assert!(rt.scroll_offset_f64("csv-viewport").unwrap().1 > before);
+    assert!(rt.scroll_offset_f64("csv-results/viewport").unwrap().1 > before);
     assert_eq!(rt.state.app.dispatched_for_test().len(), 1);
     assert!(rt.state.app.rows().is_empty());
 }
@@ -159,4 +159,129 @@ fn dragging_a_column_handle_reorders_the_underlying_settings() {
     rt.pointer_up(x, end);
     rt.frame(0.0);
     assert_eq!(rt.state.app.settings.resolved_order()[0], expected[1]);
+}
+
+#[test]
+fn u35_four_full_journal_rows_and_scrollable_message() {
+    for size in [(1440., 900.), (1280., 720.)] {
+        let mut app = App::new_test();
+        app.settings.view.options.show_log = true;
+        app.journal.clear();
+        for n in 0..4 {
+            app.journal.info(format!("short line {n}"));
+        }
+        let mut rt = Runtime::new(
+            State::new(app),
+            super::super::view,
+            size,
+            Env::new(false, 1.0),
+        );
+        for _ in 0..8 {
+            rt.frame(1. / 60.);
+        }
+        let elements = rt.elements();
+        let [_, top, _, height] = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("journal"))
+            .unwrap()
+            .rect;
+        for n in 0..4 {
+            let line = format!("short line {n}");
+            let [_, y, _, h] = elements
+                .iter()
+                .find(|e| e.text.as_deref() == Some(&line))
+                .unwrap()
+                .rect;
+            assert!(
+                y >= top && y + h <= top + height,
+                "{line} at {y}+{h}, viewport {top}+{height}"
+            );
+        }
+        let full = format!("{}\nEND", "Long message ".repeat(110));
+        rt.state.app.journal.warn(full.clone());
+        rt.invalidate();
+        rt.settle_all();
+        rt.frame(0.);
+        rt.click("journal-entry-4");
+        rt.frame(0.);
+        assert_eq!(rt.state.app.dialogs.message.as_ref().unwrap().text, full);
+        rt.key(KeyEvent::from(Key::Escape));
+        rt.frame(0.);
+        assert!(!rt.state.modal());
+    }
+}
+
+#[test]
+fn u35_csv_headers_and_keyboard_details_do_not_import() {
+    use crate::bff::model::{BackendMsg, EndpointSpec, EventKind, SessionId};
+    use crate::i18n::Lang;
+    let item = format!("Plant.{}.Speed", "section".repeat(420));
+    let reason = format!("OPC_E_UNKNOWNITEMID {} END", "reason ".repeat(48));
+    for (lang, headers) in [
+        (Lang::Ru, ["Строка", "Сервер", "ItemID", "Результат"]),
+        (Lang::En, ["Line", "Server", "ItemID", "Result"]),
+        (Lang::Zh, ["行号", "服务器", "ItemID", "结果"]),
+    ] {
+        let mut app = App::new_test();
+        app.settings.set_lang(lang);
+        let sid = SessionId::FIRST;
+        app.seed_session(sid, EndpointSpec::da("", "A.OPC"));
+        app.record_dispatches_for_test();
+        csv::start_csv_import(
+            &mut app,
+            format!("server;item_id;name\nA.OPC;{item};ST\nA.OPC;run;RUN\n"),
+        );
+        app.start_csv_validation();
+        let request = app.pending_request_ids_for_test(sid)[0];
+        app.on_event_for_test_with_request(
+            sid,
+            request,
+            EventKind::DaValidated {
+                results: vec![(3, Ok((3, 1))), (2, Err(BackendMsg::raw(&reason)))],
+            },
+        );
+        app.advance_csv_validation();
+        let mut rt = workspace(app);
+        rt.settle_all();
+        rt.frame(0.);
+        for label in headers {
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(label)),
+                "{label}"
+            );
+        }
+        for _ in 0..12 {
+            if rt.presented_focus_key() == Some("csv-results") {
+                break;
+            }
+            rt.key(KeyEvent::from(Key::Tab));
+            rt.frame(0.);
+        }
+        assert_eq!(rt.presented_focus_key(), Some("csv-results"));
+        for key in [Key::Home, Key::Enter] {
+            rt.key(KeyEvent::from(key));
+            rt.frame(0.);
+        }
+        let detail = rt.state.app.dialogs.message.as_ref().unwrap();
+        assert!(detail.text.contains(&item));
+        assert!(detail.details.contains(&reason));
+        rt.frame(0.35);
+        rt.settle_all();
+        rt.frame(0.);
+        rt.key(KeyEvent::from(Key::End));
+        rt.settle_all();
+        rt.frame(0.);
+        assert!(rt.scroll_offset_f64("body").unwrap().1 > 0.);
+        rt.key(KeyEvent::from(Key::Home));
+        rt.frame(0.);
+        assert_eq!(rt.scroll_offset_f64("body").unwrap().1, 0.);
+        rt.key(KeyEvent::from(Key::Escape));
+        rt.frame(0.);
+        assert!(rt.state.app.csv_import.is_some());
+        assert!(rt.state.app.rows().is_empty());
+        assert!(rt.find("csv-import").is_some());
+        assert_eq!(rt.state.app.dispatched_for_test().len(), 1);
+    }
 }

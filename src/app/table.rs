@@ -347,18 +347,25 @@ impl App {
         } else {
             keys
         };
-        let mut unique = std::collections::HashSet::with_capacity(keys.len());
-        keys.retain(|key| unique.insert(*key));
+        // A HashSet has no review order. Keep the same stable keys for the
+        // editor, the confirmation and the actual requests.
+        keys.sort_unstable();
+        keys.dedup();
         let Some(&first) = keys.first() else {
             return;
         };
         let first = self.row_position(first);
+        let mut mixed = false;
         let same_server = keys.iter().try_for_each(|&key| {
-            let first = first.ok_or(Tr::InvalidItemHandle)?;
             let pos = self.row_position(key).ok_or(Tr::InvalidItemHandle)?;
-            if self.rows[pos].session != self.rows[first].session {
+            let row = self.rows.get(pos).ok_or(Tr::InvalidItemHandle)?;
+            let initial = first
+                .and_then(|i| self.rows.get(i))
+                .ok_or(Tr::InvalidItemHandle)?;
+            if row.session != initial.session {
                 return Err(Tr::SameServerMsg);
             }
+            mixed |= row.key != initial.key && row.value != initial.value;
             Ok(())
         });
         if let Err(reason) = same_server {
@@ -370,16 +377,24 @@ impl App {
             });
             return;
         }
-        let Some(pos) = first else {
+        let Some(first) = first.and_then(|pos| self.rows.get(pos)) else {
             return;
         };
-        let first_session = self.rows[pos].session;
-        let first_text = self.rows[pos].value.to_string();
+        let first_session = first.session;
+        // Even initially equal samples can diverge while the editor is open.
+        // Never turn a display value into an implicit command for a group.
+        let first_text = if keys.len() > 1 {
+            String::new()
+        } else {
+            first.value.to_string()
+        };
         self.dialogs.write.epoch = self.engine.connection_id(first_session);
         self.dialogs.write.context_generation = self
             .session(first_session)
             .and_then(|v| v.context_generation);
         self.dialogs.write.keys = keys;
+        self.dialogs.write.mixed = mixed;
+        self.dialogs.write.review_start = 0;
         self.dialogs.write.text = first_text;
         self.dialogs.write.type_index = 0;
         self.dialogs.write.error = None;
@@ -391,6 +406,7 @@ impl App {
         if !self.dialogs.write.open
             || self.dialogs.confirm.is_some()
             || self.dialogs.write.keys.is_empty()
+            || self.dialogs.write.needs_explicit_value()
         {
             return;
         }
@@ -404,7 +420,7 @@ impl App {
             .write
             .keys
             .first()
-            .and_then(|key| self.rows.iter().find(|row| row.key == *key))
+            .and_then(|key| self.row_by_key(*key))
         else {
             self.dialogs.write.error = Some(tr(self.lang(), Tr::InvalidItemHandle).to_owned());
             return;
@@ -454,6 +470,7 @@ impl App {
             } else {
                 fmt(lang, Tr::ConfirmWriteMany, &[&keys.len(), value_text])
             };
+            self.dialogs.write.review_start = 0;
             self.dialogs.confirm = Some(ConfirmRequest {
                 title: tr(lang, Tr::ConfirmWriteTitle).to_string(),
                 text,

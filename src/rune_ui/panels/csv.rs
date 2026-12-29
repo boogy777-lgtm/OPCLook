@@ -351,19 +351,120 @@ pub(super) fn csv_escape(text: &str) -> String {
     }
 }
 
+// The import queue is reversed for pop(). Rune indexes the original file order.
+fn validation_row(app: &App, i: usize) -> Option<(&CsvImportRow, &crate::app::csv::Check)> {
+    let job = app.csv_import.as_ref()?;
+    let offset = job.remaining.len().checked_sub(i.checked_add(1)?)?;
+    job.remaining
+        .get(offset)
+        .zip(job.validation.results.get(offset))
+}
+
+fn result_text(lang: crate::i18n::Lang, check: &crate::app::csv::Check) -> String {
+    use crate::app::csv::Check;
+    match check {
+        Check::Valid { vt, rights } => {
+            let ty = crate::bff::da_variant::vt_name(crate::bff::model::VarType(*vt));
+            fmt(
+                lang,
+                Tr::CsvValidationFacts,
+                &[&ty, &format!("0x{vt:04X}"), &format!("0x{rights:08X}")],
+            )
+        }
+        Check::Waiting => tr(lang, Tr::FilterWaiting).to_owned(),
+        Check::Rejected(error) => error.to_string(),
+        Check::Unavailable(reason) => tr(lang, *reason).to_owned(),
+    }
+}
+
+fn results_table(s: &super::State, total: usize, k: &rune_kit_core::Kit) -> rune::El {
+    use super::State;
+    use crate::app::csv::Check;
+    use crate::constants::TABLE_ROW_HEIGHT;
+    use rune_kit_core::{Cell, Table, TableColumn, TableStyle};
+    let c = k.c;
+    let lang = s.app.lang();
+    let style = TableStyle {
+        row_height: TABLE_ROW_HEIGHT,
+        ..TableStyle::from_kit(k)
+    };
+    Table::new(
+        |s: &State| &s.panels.csv_results,
+        |s: &mut State| &mut s.panels.csv_results,
+        |s| s.app.csv_import.as_ref().map_or(0, |job| job.total),
+        |_, i| i.to_string().into(),
+    )
+    .version(total as u64)
+    .name(tr(lang, Tr::CsvResult))
+    .style(style)
+    .column(
+        TableColumn::new("line", tr(lang, Tr::CsvLine))
+            .width(80.)
+            .row_header(true),
+    )
+    .column(TableColumn::new("server", tr(lang, Tr::CsvServer)).width(126.))
+    .column(TableColumn::new("item", tr(lang, Tr::CsvItem)).width(180.))
+    .column(TableColumn::new("result", tr(lang, Tr::CsvResult)).flex(1.))
+    .cell(move |s, i, column| {
+        let Some((source, check)) = validation_row(&s.app, i) else {
+            return Cell::text("");
+        };
+        // Keep mounted cell rendering bounded. Enter opens the source row.
+        fn short(text: &str) -> &str {
+            text.get(..text.floor_char_boundary(512))
+                .unwrap_or_default()
+        }
+        match column {
+            "line" => Cell::text(source.line.to_string()).muted(),
+            "server" => Cell::text(short(&source.server)).muted(),
+            "item" => Cell::text(short(&source.item_id)),
+            _ => {
+                let ink = match check {
+                    Check::Valid { .. } => c.success.fg,
+                    Check::Waiting => c.text_muted,
+                    Check::Rejected(_) => c.danger.fg,
+                    Check::Unavailable(_) => c.warning.fg,
+                };
+                Cell::text(result_text(lang, check)).color(ink)
+            }
+        }
+        .mono()
+    })
+    .on_open(move |s, id, tx| {
+        if tx.key_repeat() || !tx.mods().is_empty() {
+            return;
+        }
+        let Some((source, check)) = id.parse().ok().and_then(|i| validation_row(&s.app, i)) else {
+            return;
+        };
+        s.app.dialogs.message = Some(crate::app::MessageDialog {
+            title: format!(
+                "{} {} · {}",
+                tr(lang, Tr::CsvLine),
+                source.line,
+                source.server
+            ),
+            text: source.item_id.clone(),
+            details: result_text(lang, check),
+        });
+    })
+    .build(s, k)
+    .w_full()
+    .h(style.header_height + (total as f32 * TABLE_ROW_HEIGHT).min(240.))
+}
+
 pub(super) fn validation_dialog(
-    app: &App,
+    s: &super::State,
     job: &CsvImportJob,
     kit: &rune_kit_core::Kit,
 ) -> rune_kit_core::Dialog {
     use super::{State, dismiss_import};
-    use crate::app::csv::Check;
-    use crate::bff::model::{MAX_ITEM_KEYS_PER_CONNECTION, VarType};
-    use crate::constants::{ITEM_SPACING, TABLE_ROW_HEIGHT};
-    use rune::{GrowthSpec, col, el, row, text};
+    use crate::bff::model::MAX_ITEM_KEYS_PER_CONNECTION;
+    use crate::constants::ITEM_SPACING;
+    use rune::{el, row, text};
     use rune_kit_core::{Button, ButtonVariant, Dialog};
 
-    let lang = app.lang();
+    let lang = s.app.lang();
     let validating = job.state == CsvImportState::Validating;
     let over_limit = job.total > MAX_ITEM_KEYS_PER_CONNECTION;
     let hint = if over_limit {
@@ -382,116 +483,23 @@ pub(super) fn validation_dialog(
                 .wrap_anywhere(),
         );
     if job.state != CsvImportState::Preview {
-        let mono = kit.ty.mono;
-        let c = kit.c;
-        let viewport = col()
-            .key("csv-viewport")
-            .w_full()
-            .h((job.total as f32 * TABLE_ROW_HEIGHT).min(260.))
-            .scroll(rune::ScrollSpec {
-                stick_bottom: false,
-            });
-        dialog = dialog.child(
-            text(fmt(
-                lang,
-                Tr::CsvValidationProgress,
-                &[&job.processed, &job.total, &job.validation.valid],
-            ))
-            .font(kit.ty.ui_medium)
-            .color(c.text_base),
-        );
-        dialog = dialog.child(
-            viewport.child(
-                col()
-                    .key("csv-rows")
-                    .w_full()
-                    // Validation mutates only the result slots. The physical
-                    // line order stays fixed throughout the review.
-                    .virtual_rows_version(job.total)
-                    .growth(GrowthSpec::default())
-                    .virtual_rows::<State>(
-                        job.total,
-                        TABLE_ROW_HEIGHT,
-                        |_, i| i.to_string().into(),
-                        move |s, i| {
-                            let Some(job) = &s.app.csv_import else {
-                                return el();
-                            };
-                            let Some(offset) = job.remaining.len().checked_sub(i.saturating_add(1))
-                            else {
-                                return el();
-                            };
-                            let Some((source, check)) = job
-                                .remaining
-                                .get(offset)
-                                .zip(job.validation.results.get(offset))
-                            else {
-                                return el();
-                            };
-                            let lang = s.app.lang();
-                            let (summary, color) = match check {
-                                Check::Valid { vt, rights } => {
-                                    let ty = crate::bff::da_variant::vt_name(VarType(*vt));
-                                    (
-                                        fmt(
-                                            lang,
-                                            Tr::CsvValidationFacts,
-                                            &[
-                                                &ty,
-                                                &format!("0x{vt:04X}"),
-                                                &format!("0x{rights:08X}"),
-                                            ],
-                                        ),
-                                        c.success.fg,
-                                    )
-                                }
-                                Check::Waiting => {
-                                    (tr(lang, Tr::FilterWaiting).to_owned(), c.text_muted)
-                                }
-                                Check::Rejected(error) => (error.to_string(), c.danger.fg),
-                                Check::Unavailable(reason) => {
-                                    (tr(lang, *reason).to_owned(), c.warning.fg)
-                                }
-                            };
-                            fn short(text: &str) -> &str {
-                                text.get(..text.floor_char_boundary(512))
-                                    .unwrap_or_default()
-                            }
-                            let server = short(&source.server);
-                            let item = short(&source.item_id);
-                            let detail = format!("{} · {server} · {item} · {summary}", source.line);
-                            row()
-                                .w_full()
-                                .h(TABLE_ROW_HEIGHT)
-                                .center_y()
-                                .gap(ITEM_SPACING.0)
-                                .child(
-                                    text(source.line.to_string())
-                                        .w(54.)
-                                        .font(mono)
-                                        .color(c.text_muted),
-                                )
-                                .child(
-                                    text(server)
-                                        .w(125.)
-                                        .truncate()
-                                        .font(mono)
-                                        .color(c.text_muted),
-                                )
-                                .child(text(item).w(180.).truncate().font(mono).color(c.text_base))
-                                .child(
-                                    text(summary)
-                                        .grow(1.)
-                                        .shrink()
-                                        .truncate()
-                                        .font(mono)
-                                        .color(color),
-                                )
-                                .help(detail)
-                        },
-                    ),
-            ),
-        );
+        dialog = dialog
+            .child(
+                text(fmt(
+                    lang,
+                    Tr::CsvValidationProgress,
+                    &[&job.processed, &job.total, &job.validation.valid],
+                ))
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+            )
+            .child(results_table(s, job.total, kit))
+            .child(
+                text(tr(lang, Tr::CsvDetailsHint))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .wrap(),
+            );
     }
     let footer = row()
         .w_full()
@@ -514,7 +522,10 @@ pub(super) fn validation_dialog(
             Button::new(tr(lang, Tr::CsvImportAll))
                 .variant(ButtonVariant::Contrast)
                 .disabled(validating)
-                .on_press(|s: &mut State| s.app.begin_csv_import())
+                .on_press(|s: &mut State| {
+                    s.panels.csv_results.reset_selection();
+                    s.app.begin_csv_import();
+                })
                 .build(kit)
                 .key("csv-import"),
         );

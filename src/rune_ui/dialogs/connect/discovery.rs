@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::UaSearch;
 use crate::bff::model::{UaEndpointInfo, validate_security_pair};
-use crate::constants::{DEFAULT_UA_PORT, SCAN_CONFIRM_THRESHOLD};
+use crate::constants::SCAN_CONFIRM_THRESHOLD;
 use rune_kit_core::{DialogMetrics, Skeleton, Spinner, headless, popover};
 
 impl Form<'_> {
@@ -65,7 +65,7 @@ impl Form<'_> {
         }
         body.child(self.input(
             "da-progid",
-            Tr::UrlLabel,
+            Tr::ProgIdLabel,
             Some(Tr::HintProgId),
             |app| &app.dialogs.connect.da_manual,
             |app, v| {
@@ -104,11 +104,15 @@ impl Form<'_> {
             )
             .help(tr(lang, Tr::LdsHostTip));
         // A combined search stays on the first button even when only LDS is pending.
-        let search_button = |label, start: fn(&mut App), running| {
+        let direct = !d.ua_search_host.trim().is_empty();
+        let invalid_port = d.invalid_direct_port();
+        let invalid_lds = !d.lds_host_valid();
+        let combined = !direct && self.s.app.network.lease.is_none();
+        let search_button = |label, start: fn(&mut App), running, valid: bool| {
             let button = if running {
                 self.action(Tr::StopSearch, true, App::cancel_ua_search)
             } else {
-                self.action(label, !busy, start)
+                self.action(label, !busy && valid, start)
             };
             button.w(200.0).h(self.k.text_size(28.0))
         };
@@ -119,21 +123,36 @@ impl Form<'_> {
                 d.ua_search,
                 UaSearch::SingleHost { .. } | UaSearch::Auto { .. } | UaSearch::Subnet { .. }
             ),
+            !(invalid_port || combined && invalid_lds),
         );
         let network = search_button(
             Tr::SearchLdsMdns,
             App::search_ua_network,
             matches!(d.ua_search, UaSearch::Network { .. }),
+            !invalid_lds,
         );
-        let mut body = stack()
-            .child(
-                line()
-                    .items_end()
-                    .child(host.shrink().help(tr(lang, Tr::EmptySearchHint)))
-                    .child(port.w(92.0))
-                    .child(scan),
-            )
-            .child(line().items_end().child(lds.shrink()).child(network));
+        let mut body = stack().child(
+            line()
+                .items_end()
+                .child(host.shrink().help(tr(lang, Tr::EmptySearchHint)))
+                .child(port.w(92.0))
+                .child(scan),
+        );
+        if invalid_port {
+            body = body.child(
+                self.error(tr(lang, Tr::PortInvalid))
+                    .key("ua-port-error")
+                    .role("alert"),
+            );
+        }
+        body = body.child(line().items_end().child(lds.shrink()).child(network));
+        if invalid_lds {
+            body = body.child(
+                self.error(tr(lang, Tr::LdsHostInvalid))
+                    .key("ua-lds-error")
+                    .role("alert"),
+            );
+        }
         if let Some(count) = d.ua_search.confirmation_count() {
             body = body
                 .child(self.note(fmt(
@@ -144,7 +163,12 @@ impl Form<'_> {
                 .child(
                     line()
                         .child(self.action(Tr::Cancel, true, App::cancel_ua_search))
-                        .child(self.action(Tr::Yes, true, App::confirm_ua_subnet_scan)),
+                        .child(self.action_variant(
+                            Tr::StartSearch,
+                            ButtonVariant::Submit,
+                            true,
+                            App::confirm_ua_subnet_scan,
+                        )),
                 );
         } else if let Some(error) = &d.ua_scan_error {
             body = body.child(self.error(error));
@@ -441,7 +465,10 @@ fn security(endpoint: &UaEndpointInfo) -> Option<(UaSecurityPolicy, UaSecurityMo
 fn search(app: &mut App) {
     let d = &mut app.dialogs.connect;
     if !d.ua_search_host.trim().is_empty() {
-        let url = ua_search_url(&d.ua_search_host, &d.ua_search_port);
+        let Some(port) = d.ua_port() else {
+            return;
+        };
+        let url = ua_search_url(&d.ua_search_host, port);
         set_ua_url(d, url);
         app.search_ua_servers();
     } else if app.network.lease.is_some() {
@@ -450,16 +477,9 @@ fn search(app: &mut App) {
         app.search_ua_all();
     }
 }
-/// Build a valid OPC UA URL from the search fields. An empty/invalid port
-/// falls back to 4840 (the same value the search command uses), and a bare
-/// IPv6 literal is bracketed.
-pub(super) fn ua_search_url(host: &str, port_text: &str) -> String {
-    let port = port_text
-        .trim()
-        .parse::<u16>()
-        .ok()
-        .filter(|port| *port > 0)
-        .unwrap_or(DEFAULT_UA_PORT);
+
+/// Only a validated port can reach URL construction. Bracket bare IPv6 literals.
+pub(super) fn ua_search_url(host: &str, port: u16) -> String {
     let host = host.trim();
     let host = if host.starts_with('[') || !host.contains(':') {
         host.to_string()

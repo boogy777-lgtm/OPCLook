@@ -10,6 +10,7 @@ use crate::bff::model::SessionId;
 use crate::i18n::{Tr, tr};
 
 mod address;
+pub(super) use address::add_selection;
 pub(super) mod context;
 pub(super) mod header;
 mod signals;
