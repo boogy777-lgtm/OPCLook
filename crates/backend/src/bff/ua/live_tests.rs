@@ -1483,7 +1483,7 @@ fn u8_aes128_sha256_rsaoaep_sign_and_encrypt_connects() {
 fn u12_auto_connect_reports_the_unencrypted_channel_and_the_secure_alternative() {
     let server = TestServer::start(48651);
     let mut app = Harness::new();
-    // Auto/Auto, as a user who never touched the security fields.
+    // EndpointSpec::ua requests Auto/Auto independently of the GUI defaults.
     let info = app
         .connect(SessionId::new(1).unwrap(), EndpointSpec::ua(&server.url))
         .expect("connect");
@@ -1492,6 +1492,69 @@ fn u12_auto_connect_reports_the_unencrypted_channel_and_the_secure_alternative()
         info.contains("offers a secure connection"),
         "the sample server also offers secure endpoints: {info:?}"
     );
+}
+
+#[test]
+fn u39_auto_falls_back_when_none_cannot_activate_the_selected_identity() {
+    use crate::bff::model::UaRecoveryState::{ConnectionLost, Stopped};
+
+    // Keep None in GetEndpoints so picking the first pair without opening
+    // a session would fail. Only the encrypted endpoint accepts Anonymous.
+    let server = TestServer::try_start(0, |builder| {
+        let endpoints = &mut builder.config_mut().endpoints;
+        endpoints.retain(|name, _| matches!(name.as_str(), "none" | "basic256sha256_sign_encrypt"));
+        let plain = endpoints.get_mut("none").expect("sample None endpoint");
+        assert!(
+            plain
+                .user_token_ids
+                .remove(opcua::server::ANONYMOUS_USER_TOKEN_ID)
+        );
+    })
+    .expect("start server with endpoint-specific login policies");
+    let mut app = Harness::new();
+    let mut fixed = Harness::endpoint(&server.url);
+    fixed.ua_trust_server_cert = true;
+    assert!(app.connect(SessionId::FIRST, fixed).is_err());
+    let mut endpoint = EndpointSpec::ua(&server.url);
+    endpoint.ua_trust_server_cert = true;
+    let info = app.connect(SessionId::FIRST, endpoint).expect("Auto/Auto");
+    assert!(info.contains("Basic256Sha256 / SignAndEncrypt"), "{info:?}");
+    let selected = app.seen.iter().find_map(|(event, _)| match &event.kind {
+        EventKind::Connected { endpoint, .. } => endpoint.ua_last_security,
+        _ => None,
+    });
+    assert_eq!(
+        selected,
+        Some((
+            UaSecurityPolicy::Basic256Sha256,
+            UaSecurityMode::SignAndEncrypt
+        ))
+    );
+    let items = app.add_items(SessionId::FIRST, &[(ItemKey::FIRST, server.node("Level"))]);
+    assert!(matches!(items.as_slice(), [(_, Ok(_))]), "{items:?}");
+    assert!(
+        !app.seen.iter().any(|(event, _)| matches!(
+            event.kind,
+            EventKind::UaRecovery {
+                state: ConnectionLost { .. } | Stopped { .. }
+            }
+        )),
+        "a rejected candidate is not a lost session"
+    );
+}
+
+#[test]
+fn u39_reconnect_uses_previous_pair_even_when_none_would_succeed() {
+    let server = TestServer::start(0);
+    let mut app = Harness::new();
+    let mut endpoint = EndpointSpec::ua(&server.url);
+    endpoint.ua_trust_server_cert = true;
+    endpoint.ua_last_security = Some((
+        UaSecurityPolicy::Basic256Sha256,
+        UaSecurityMode::SignAndEncrypt,
+    ));
+    let info = app.connect(SessionId::FIRST, endpoint).expect("reconnect");
+    assert!(info.contains("Basic256Sha256 / SignAndEncrypt"), "{info:?}");
 }
 
 // ---------------------------------------------------------------------------

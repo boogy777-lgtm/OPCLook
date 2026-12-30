@@ -25,9 +25,9 @@ pub fn security_error(detail: impl Into<String>) -> BackendMsg {
 
 /// One advertised endpoint normalized to the typed selections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct AdvertisedEndpoint {
-    policy: UaSecurityPolicy,
-    mode: UaSecurityMode,
+pub(super) struct AdvertisedEndpoint {
+    pub(super) policy: UaSecurityPolicy,
+    pub(super) mode: UaSecurityMode,
 }
 
 impl AdvertisedEndpoint {
@@ -42,7 +42,7 @@ impl AdvertisedEndpoint {
         Some(Self { policy, mode })
     }
 
-    fn resolve(self) -> Result<(String, MessageSecurityMode), String> {
+    pub(super) fn resolve(self) -> Result<(String, MessageSecurityMode), String> {
         let uri = self
             .policy
             .as_uri()
@@ -91,114 +91,80 @@ fn advertised_summary(endpoints: &[UaEndpointInfo]) -> String {
         .join(", ")
 }
 
-/// Resolve the wire security policy URI and mode to request.
-///
-/// **Decision on `Auto` (U12):** this is a test/diagnostic client. `Auto` keeps
-/// the historical preference order: None policy first (it connects to every
-/// server without certificate exchange, which is what an engineer checking a
-/// controller wants), then Basic256Sha256/Sign, then
-/// Basic256Sha256/SignAndEncrypt, then the first recognized endpoint. Because
-/// `Auto` can therefore pick an unencrypted channel while the server offers a
-/// secure one, the session info always states the real protection
-/// ([`security_summary`]) and says so when a secure endpoint was available. Anyone
-/// who needs protection picks the policy and mode explicitly, and an explicit
-/// choice is never downgraded.
-///
-/// An explicit choice aside, the order is: None, then Basic256Sha256/Sign, then
-/// Basic256Sha256/SignAndEncrypt, then the first recognized endpoint. An explicit policy/mode is honored only when the server
-/// advertises that exact endpoint; otherwise this returns a clear error and the
-/// caller must NOT connect with a guessed/fallback policy.
-///
-/// The detail string is technical (policy/mode tokens + the advertised list);
-/// the app wraps it in a localized message.
+/// One entry per usable pair. Keep the index so activation uses the exact
+/// server certificate and user-token policies supplied for this description.
+/// The number of attempts is bounded by the two typed enums, even if a
+/// server repeats a description many times.
+pub(super) fn security_candidates(
+    policy: UaSecurityPolicy,
+    mode: UaSecurityMode,
+    endpoints: &[UaEndpointInfo],
+    last: Option<(UaSecurityPolicy, UaSecurityMode)>,
+) -> Result<Vec<(usize, AdvertisedEndpoint)>, String> {
+    validate_security_pair(policy, mode).map_err(|err| err.to_string())?;
+    if endpoints.is_empty() {
+        return Err("the server advertised no security endpoints".to_string());
+    }
+
+    let mut candidates = Vec::new();
+    for (index, endpoint) in endpoints.iter().enumerate() {
+        let Some(pair) = AdvertisedEndpoint::parse(endpoint) else {
+            continue;
+        };
+        if (policy != UaSecurityPolicy::Auto && policy != pair.policy)
+            || (mode != UaSecurityMode::Auto && mode != pair.mode)
+            || validate_security_pair(pair.policy, pair.mode).is_err()
+            || candidates.iter().any(|(_, seen)| *seen == pair)
+        {
+            continue;
+        }
+        if pair.policy == UaSecurityPolicy::None && pair.mode == UaSecurityMode::None {
+            candidates.insert(0, (index, pair));
+        } else {
+            candidates.push((index, pair));
+        }
+    }
+    if candidates.is_empty() {
+        let reason = match (policy, mode) {
+            (UaSecurityPolicy::Auto, UaSecurityMode::Auto) => {
+                "none of the advertised endpoints uses a recognized security policy/mode".to_owned()
+            }
+            (UaSecurityPolicy::Auto, _) => {
+                format!("security mode {mode} is not offered by the server")
+            }
+            (_, UaSecurityMode::Auto) => {
+                format!("security policy {policy} is not offered by the server")
+            }
+            _ => format!("security policy {policy} / mode {mode} is not offered by the server"),
+        };
+        return Err(format!(
+            "{reason} (advertised: {})",
+            advertised_summary(endpoints)
+        ));
+    }
+    // A previous success only changes the order, never the set of allowed pairs.
+    if let Some(pos) = candidates
+        .iter()
+        .position(|(_, pair)| Some((pair.policy, pair.mode)) == last)
+    {
+        let preferred = candidates.remove(pos);
+        candidates.insert(0, preferred);
+    }
+    Ok(candidates)
+}
+
+/// Preview the first candidate for validation. Only ActivateSession can
+/// establish which candidate actually works.
 pub fn resolve_security(
     policy: UaSecurityPolicy,
     mode: UaSecurityMode,
     endpoints: &[UaEndpointInfo],
 ) -> Result<(String, MessageSecurityMode), String> {
-    if let Err(err) = validate_security_pair(policy, mode) {
-        return Err(err.to_string());
-    }
-    if endpoints.is_empty() {
-        return Err("the server advertised no security endpoints".to_string());
-    }
-
-    let advertised: Vec<AdvertisedEndpoint> = endpoints
-        .iter()
-        .filter_map(AdvertisedEndpoint::parse)
-        .collect();
-
-    let find = |policy: UaSecurityPolicy, mode: UaSecurityMode| {
-        advertised.iter().copied().find(|e| {
-            e.policy == policy && e.mode == mode && validate_security_pair(e.policy, e.mode).is_ok()
-        })
-    };
-
-    let resolved = match (policy, mode) {
-        (UaSecurityPolicy::Auto, UaSecurityMode::Auto) => {
-            let preferred = find(UaSecurityPolicy::None, UaSecurityMode::None)
-                .or_else(|| find(UaSecurityPolicy::Basic256Sha256, UaSecurityMode::Sign))
-                .or_else(|| {
-                    find(
-                        UaSecurityPolicy::Basic256Sha256,
-                        UaSecurityMode::SignAndEncrypt,
-                    )
-                })
-                .or_else(|| {
-                    advertised
-                        .iter()
-                        .copied()
-                        .find(|e| validate_security_pair(e.policy, e.mode).is_ok())
-                });
-            preferred.ok_or_else(|| {
-                format!(
-                    "none of the advertised endpoints uses a recognized security policy/mode (advertised: {})",
-                    advertised_summary(endpoints)
-                )
-            })?
-        }
-        (UaSecurityPolicy::Auto, explicit_mode) => advertised
-            .iter()
-            .copied()
-            .find(|e| {
-                e.mode == explicit_mode && validate_security_pair(e.policy, e.mode).is_ok()
-            })
-            .ok_or_else(|| {
-                format!(
-                    "security mode {explicit_mode} is not offered by the server (advertised: {})",
-                    advertised_summary(endpoints)
-                )
-            })?,
-        (explicit_policy, UaSecurityMode::Auto) => advertised
-            .iter()
-            .copied()
-            .find(|e| {
-                e.policy == explicit_policy
-                    && validate_security_pair(e.policy, e.mode).is_ok()
-            })
-            .ok_or_else(|| {
-                format!(
-                    "security policy {explicit_policy} is not offered by the server (advertised: {})",
-                    advertised_summary(endpoints)
-                )
-            })?,
-        (explicit_policy, explicit_mode) => advertised
-            .iter()
-            .copied()
-            .find(|e| {
-                e.policy == explicit_policy
-                    && e.mode == explicit_mode
-                    && validate_security_pair(e.policy, e.mode).is_ok()
-            })
-            .ok_or_else(|| {
-                format!(
-                    "security policy {explicit_policy} / mode {explicit_mode} is not offered by the server (advertised: {})",
-                    advertised_summary(endpoints)
-                )
-            })?,
-    };
-
-    resolved.resolve()
+    let (_, first) = security_candidates(policy, mode, endpoints, None)?
+        .into_iter()
+        .next()
+        .ok_or("no matching endpoint description")?;
+    first.resolve()
 }
 
 /// True when `Auto`/`Auto` was requested, the connection ended up without any

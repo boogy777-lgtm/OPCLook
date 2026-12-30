@@ -552,7 +552,7 @@ fn eps() -> Vec<UaEndpointInfo> {
 }
 
 #[test]
-fn auto_prefers_none_then_basic256_sha256() {
+fn u39_auto_prefers_none_then_server_order() {
     // Auto/Auto with a None endpoint present -> picks None first.
     let (uri, mode) = resolve_security(SECURITY_POLICY_AUTO, SECURITY_MODE_AUTO, &eps()).unwrap();
     assert!(
@@ -561,15 +561,50 @@ fn auto_prefers_none_then_basic256_sha256() {
     );
     assert_eq!(mode, MessageSecurityMode::None);
 
-    // Without a None endpoint -> falls to Basic256Sha256 Sign (preferred over
-    // SignAndEncrypt).
+    // SignAndEncrypt comes first in this reply. There is no policy ranking.
     let no_none: Vec<UaEndpointInfo> = eps()
         .into_iter()
         .filter(|e| e.security_policy.known() != Some(crate::bff::model::UaSecurityPolicy::None))
         .collect();
     let (uri, mode) = resolve_security(SECURITY_POLICY_AUTO, SECURITY_MODE_AUTO, &no_none).unwrap();
     assert!(uri.ends_with("#Basic256Sha256"), "got {uri}");
-    assert_eq!(mode, MessageSecurityMode::Sign);
+    assert_eq!(mode, MessageSecurityMode::SignAndEncrypt);
+}
+
+#[test]
+fn u39_candidates_preserve_order_filters_and_reconnect_priority() {
+    use super::security::security_candidates;
+    use UaSecurityMode as M;
+    use UaSecurityPolicy as P;
+    let url = "opc.tcp://h:4840";
+    let items = [
+        ep(url, "FuturePolicy", "Sign"),
+        ep(url, "Aes128_Sha256_RsaOaep", "Sign"),
+        ep(url, "Basic256Sha256", "SignAndEncrypt"),
+        ep(url, "None", "None"),
+        ep(url, "Basic256Sha256", "Sign"),
+        ep(url, "Aes128_Sha256_RsaOaep", "Sign"),
+        ep(url, "None", "None"),
+        ep(url, "None", "Sign"),
+    ];
+    let order = |policy, mode, last| {
+        security_candidates(policy, mode, &items, last)
+            .unwrap()
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>()
+    };
+    let last = Some((P::Basic256Sha256, M::Sign));
+    assert_eq!(order(P::Auto, M::Auto, None), [3, 1, 2, 4]);
+    assert_eq!(order(P::Auto, M::Auto, last), [4, 3, 1, 2]);
+    assert_eq!(order(P::Auto, M::Sign, None), [1, 4]);
+    assert_eq!(order(P::Basic256Sha256, M::Auto, None), [2, 4]);
+    assert_eq!(order(P::Auto, M::SignAndEncrypt, last), [2]);
+    assert_eq!(order(P::None, M::None, last), [3]);
+    assert_eq!(
+        order(P::Auto, M::Auto, Some((P::Basic256, M::Sign))),
+        [3, 1, 2, 4]
+    );
 }
 
 #[test]

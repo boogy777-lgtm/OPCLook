@@ -645,7 +645,7 @@ impl ConnectJob {
             request_id,
             session,
             generation,
-            endpoint,
+            mut endpoint,
             prior,
             cancel,
             event_tx,
@@ -673,6 +673,7 @@ impl ConnectJob {
                     });
                     return;
                 }
+                endpoint.ua_last_security = ua_session.selected_security;
                 let info = ua_session.info.clone();
                 let (commands, inbox) = unbounded_channel::<ActorMsg>();
                 let actor = Actor {

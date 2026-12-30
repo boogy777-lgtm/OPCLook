@@ -431,6 +431,7 @@ impl Settings {
         });
         let mut recent = endpoint.clone();
         recent.da_auth = None;
+        recent.ua_last_security = None;
         self.recent_endpoints.insert(0, recent);
         self.recent_endpoints
             .truncate(crate::constants::RECENT_ENDPOINTS_LIMIT);
