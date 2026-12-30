@@ -661,7 +661,7 @@ mod tests {
             events: &Sender<Event>,
             cancel: &CancellationToken,
         ) {
-            if let CommandKind::Discover { host } = &command.kind {
+            if let CommandKind::Discover { host, .. } = &command.kind {
                 if host == "hang" {
                     let rx = self
                         .release_discovery
@@ -760,7 +760,10 @@ mod tests {
         router.dispatch(command(
             2,
             sid(1).into(),
-            CommandKind::Discover { host: "x".into() },
+            CommandKind::Discover {
+                da_auth: None,
+                host: "x".into(),
+            },
         ));
         let event = next(&rx);
         assert_eq!(event.owner, Owner::Session(sid(1)));
@@ -1189,6 +1192,7 @@ mod tests {
             1,
             Owner::Discovery,
             CommandKind::Discover {
+                da_auth: None,
                 host: "hang".into(),
             },
         ));
@@ -1197,6 +1201,7 @@ mod tests {
             3,
             Owner::Discovery,
             CommandKind::Discover {
+                da_auth: None,
                 host: "other".into(),
             },
         ));
@@ -1215,7 +1220,10 @@ mod tests {
             command(
                 id,
                 Owner::Discovery,
-                CommandKind::Discover { host: host.into() },
+                CommandKind::Discover {
+                    da_auth: None,
+                    host: host.into(),
+                },
             )
         };
         router.dispatch(discover(1, "hang"));
@@ -1244,7 +1252,10 @@ mod tests {
         router.dispatch(command(
             50,
             Owner::Discovery,
-            CommandKind::Discover { host: "x".into() },
+            CommandKind::Discover {
+                da_auth: None,
+                host: "x".into(),
+            },
         ));
         let e = next(&rx);
         assert!(is_kind(&e, 50));
@@ -1266,6 +1277,7 @@ mod tests {
             1,
             Owner::Discovery,
             CommandKind::Discover {
+                da_auth: None,
                 host: "panic".into(),
             },
         ));

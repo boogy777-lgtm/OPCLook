@@ -3150,6 +3150,7 @@ fn ua_search_replacement_preserves_independent_da_pending_and_rejects_stale_repl
             Owner::Discovery,
             Protocol::OpcDa,
             CommandKind::Discover {
+                da_auth: None,
                 host: String::new(),
             },
         )
@@ -4820,4 +4821,96 @@ fn ua_recovery_metadata_is_scoped_and_unknown_is_not_read_only() {
     assert!(app.dispatched_for_test().iter().any(
         |command| matches!(&command.kind, CommandKind::Write { request } if request.key == key)
     ));
+}
+
+#[test]
+fn da_explicit_sessions_keep_separate_logons_through_reconnect_and_rotation() {
+    use crate::bff::model::DaCredentials;
+    let endpoint = |name, password| {
+        let mut ep = EndpointSpec::da("192.0.2.111", "Vendor.Server");
+        ep.set_da_auth(Some(DaCredentials::new(name, password).unwrap()));
+        ep
+    };
+    let a = endpoint(r"PLANT\alpha", "first-secret");
+    let b = endpoint(r"SCADA\beta", "second-secret");
+    let mut app = App::new_test();
+    app.record_dispatches_for_test();
+    assert!(app.open_tab_for_endpoint(a.clone()));
+    let first = app.active_session.unwrap();
+    assert!(app.open_tab_for_endpoint(b.clone()));
+    let second = app.active_session.unwrap();
+    assert_ne!(first, second);
+    assert_ne!(app.sessions[0].display_name, app.sessions[1].display_name);
+    assert_eq!(app.settings.recent_endpoints.len(), 2);
+    for recent in &app.settings.recent_endpoints {
+        assert!(recent.da_auth.is_none());
+        assert!(!recent.da_auth_valid());
+    }
+    let history = serde_json::to_string(&app.settings).unwrap();
+    assert!(!history.contains("first-secret") && !history.contains("second-secret"));
+    assert!(!app.open_tab_for_endpoint(app.settings.recent_endpoints[0].clone()));
+    let message = app.session_backend_text(first, &BackendMsg::raw(r"PLANT\alpha first-secret"));
+    assert!(!message.contains("first-secret") && !message.contains("alpha"));
+
+    // Inspect the commands queued before route resolution. No server is contacted.
+    let queued = |app: &App, id| {
+        let Some(CommandKind::Connect { endpoint }) = app.engine.queued_da_for_test(id) else {
+            panic!("missing DA connection");
+        };
+        endpoint.da_auth.clone()
+    };
+    assert_eq!(queued(&app, first), a.da_auth);
+    assert_eq!(queued(&app, second), b.da_auth);
+    app.dialogs.connect.da_account = "another@domain".into();
+    app.dialogs.connect.da_password = "unrelated".into();
+    app.session_mut(first).unwrap().reconnect = ReconnectState::Waiting {
+        at: Instant::now(),
+        attempt: 1,
+    };
+    app.attempt_auto_reconnect(first, Instant::now());
+    assert_eq!(queued(&app, first), a.da_auth);
+    app.reconnect_session(second);
+    assert_eq!(queued(&app, second), b.da_auth);
+
+    let rotated = endpoint(r"PLANT\alpha", "updated-secret");
+    assert!(app.open_tab_for_endpoint(rotated.clone()));
+    assert_eq!(app.sessions.len(), 2);
+    assert_eq!(app.active_session, Some(first));
+    assert_eq!(queued(&app, first), rotated.da_auth);
+    assert_eq!(queued(&app, second), b.da_auth);
+}
+
+#[test]
+fn da_explicit_discovery_targets_only_one_host_and_requires_a_complete_identity() {
+    let mut app = App::new_test();
+    app.record_dispatches_for_test();
+    app.open_connect_dialog();
+    let d = &mut app.dialogs.connect;
+    d.pane = ConnectPane::Da;
+    d.da_explicit = true;
+    d.da_host = "192.0.2.111".into();
+    d.da_account = r"PLANT\alpha".into();
+    app.discover_da_all();
+    assert!(!app.dialogs.connect.da_pending);
+    assert!(
+        app.pending_request_ids_for_test(Owner::Discovery)
+            .is_empty()
+    );
+    app.dialogs.connect.da_password = "test-marker".into();
+    app.restart_da_discovery("192.0.2.112".into());
+    assert!(!app.dialogs.connect.da_pending);
+    app.discover_da_all();
+    assert_eq!(app.pending_request_ids_for_test(Owner::Discovery).len(), 1);
+    let Some(CommandKind::Discover {
+        host,
+        da_auth: Some(auth),
+    }) = app.engine.queued_da_for_test(Owner::Discovery)
+    else {
+        panic!("no direct OPCEnum request")
+    };
+    assert_eq!(host, "192.0.2.111");
+    assert_eq!(auth.account(), r"PLANT\alpha");
+    assert_eq!(auth.password(), "test-marker");
+    app.cancel_da_discovery();
+    assert!(app.engine.queued_da_for_test(Owner::Discovery).is_none());
 }

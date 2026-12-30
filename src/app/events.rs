@@ -20,7 +20,11 @@ impl App {
         let mut text = backend_text(self.lang(), message);
         if let Some(view) = self.session(session) {
             let endpoint = view.endpoint();
-            let mut secrets = [&endpoint.user, &endpoint.password];
+            let mut secrets = [
+                endpoint.user.as_str(),
+                endpoint.password.as_str(),
+                endpoint.da_auth.as_ref().map_or("", |auth| auth.password()),
+            ];
             secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
             for secret in secrets {
                 if !secret.is_empty() {

@@ -5,28 +5,79 @@ use crate::constants::SCAN_CONFIRM_THRESHOLD;
 use rune_kit_core::{DialogMetrics, Skeleton, Spinner, headless, popover};
 
 impl Form<'_> {
-    pub(in super::super) fn da_discovery(&mut self) -> El {
+    pub(in super::super) fn da_discovery(&mut self, identity: Result<(), Tr>) -> El {
         let d = &self.s.app.dialogs.connect;
-        let mut body = stack()
-            .child(self.input(
-                "da-host",
-                Tr::NetworkAddr,
-                Some(Tr::HintLocalAddr),
-                |app| &app.dialogs.connect.da_host,
-                |app, v| set_da_host(&mut app.dialogs.connect, v),
-            ))
-            .child(if d.da_pending {
-                self.action(Tr::StopSearch, true, App::cancel_da_discovery)
+        let host = self.input(
+            "da-host",
+            Tr::NetworkAddr,
+            Some(if d.da_explicit {
+                Tr::UaHostHint
             } else {
-                self.action(Tr::SearchLan, true, |app| {
-                    let host = app.dialogs.connect.da_host.trim();
-                    if host.is_empty() {
-                        app.discover_da_all();
-                    } else {
-                        app.restart_da_discovery(host.to_owned());
-                    }
-                })
-            });
+                Tr::HintLocalAddr
+            }),
+            |app| &app.dialogs.connect.da_host,
+            |app, v| {
+                app.cancel_da_discovery();
+                set_da_host(&mut app.dialogs.connect, v);
+            },
+        );
+        let account = self.select(
+            "da-identity",
+            Tr::DaWindowsAccount,
+            Some(&d.da_explicit),
+            vec![
+                (false, tr(self.lang, Tr::DaCurrentAccount).into()),
+                (true, tr(self.lang, Tr::DaOtherAccount).into()),
+            ],
+            |app, explicit| {
+                if app.dialogs.connect.da_explicit != explicit {
+                    let d = invalidate_da_results(app);
+                    d.clear_da_identity();
+                    d.da_explicit = explicit;
+                }
+            },
+        );
+        let mut body = stack().child(line().child(host.shrink()).child(account.shrink()));
+        if d.da_explicit {
+            let user = self.input(
+                "da-account",
+                Tr::UserLabel,
+                Some(Tr::DaAccountHint),
+                |app| &app.dialogs.connect.da_account,
+                |app, value| {
+                    let d = invalidate_da_results(app);
+                    zeroize::Zeroize::zeroize(&mut d.da_password);
+                    d.da_account = value;
+                },
+            );
+            let password = self.input(
+                DA_PASSWORD,
+                Tr::PasswordLabel,
+                None,
+                |app| &app.dialogs.connect.da_password,
+                |app, value| {
+                    let password = &mut invalidate_da_results(app).da_password;
+                    zeroize::Zeroize::zeroize(password);
+                    *password = value;
+                },
+            );
+            let help = identity.err().unwrap_or(Tr::DaSessionPassword);
+            body = body
+                .child(line().child(user.shrink()).child(password.shrink()))
+                .child(self.note(tr(self.lang, help)).key("da-auth-hint"));
+        }
+        body = body.child(if d.da_pending {
+            self.action(Tr::StopSearch, true, App::cancel_da_discovery)
+        } else {
+            self.action(Tr::SearchLan, identity.is_ok(), |app| {
+                let host = app.dialogs.connect.da_host.trim();
+                if host.is_empty() {
+                    app.discover_da_all();
+                } else {
+                    app.restart_da_discovery(host.to_owned());
+                }
+            })
+        });
         if !d.da_servers.is_empty() {
             let hits = d
                 .da_servers
@@ -46,11 +97,18 @@ impl Form<'_> {
                 hits,
                 |app, (host, id)| {
                     let d = &mut app.dialogs.connect;
-                    d.da_selected = d
+                    let Some(hit) = d
                         .da_servers
                         .iter()
                         .find(|h| h.host == host && h.server.id == id)
-                        .cloned();
+                        .cloned()
+                    else {
+                        return;
+                    };
+                    if d.da_explicit && host != d.da_host.trim() {
+                        return;
+                    }
+                    d.da_selected = Some(hit);
                     d.da_host = host;
                     d.da_manual = id;
                     d.error = None;
@@ -425,6 +483,15 @@ fn option_id(ep: &UaEndpointInfo) -> String {
     format!("{}:{}:{}", ep.security_policy, ep.security_mode, ep.url)
 }
 
+fn invalidate_da_results(app: &mut App) -> &mut ConnectDialog {
+    app.cancel_da_discovery();
+    let d = &mut app.dialogs.connect;
+    d.da_servers.clear();
+    d.da_selected = None;
+    d.error = None;
+    d
+}
+
 fn set_da_host(d: &mut ConnectDialog, host: String) {
     // A selected server belongs to one host. Preserve manually typed ProgIDs.
     if d.da_selected
@@ -434,6 +501,11 @@ fn set_da_host(d: &mut ConnectDialog, host: String) {
         d.da_manual.clear();
     }
     d.da_selected = None;
+    if d.da_host.trim() != host.trim() {
+        zeroize::Zeroize::zeroize(&mut d.da_password);
+        d.da_servers.clear();
+    }
+    d.error = None;
     d.da_host = host;
 }
 
@@ -494,6 +566,37 @@ mod tests {
     use super::*;
     use crate::app::DaHit;
     use crate::bff::model::{AdvertisedMode, AdvertisedPolicy, ServerEntry};
+
+    #[test]
+    fn da_auth_requires_the_selected_host_and_a_fresh_password_from_history() {
+        let mut d = ConnectDialog::default();
+        d.pane = ConnectPane::Da;
+        d.da_explicit = true;
+        d.da_account = "PLANT\\Operator".into();
+        d.da_password = "transient".into();
+        d.da_selected = Some(DaHit {
+            host: "station".into(),
+            server: ServerEntry {
+                id: "Plant.Server".into(),
+                description: String::new(),
+            },
+        });
+        for invalid in ["", ".", "localhost", "other"] {
+            d.da_host = invalid.into();
+            assert!(endpoint_from_dialog(&d).is_none());
+        }
+        d.da_host = "station".into();
+        let endpoint = endpoint_from_dialog(&d).unwrap();
+        assert_eq!(endpoint.da_auth.as_ref().unwrap().account(), d.da_account);
+        restore_recent(&mut d, &endpoint);
+        assert!(d.da_explicit);
+        assert_eq!(d.da_account, "PLANT\\Operator");
+        assert!(d.da_password.is_empty());
+        assert!(endpoint_from_dialog(&d).is_none());
+        restore_recent(&mut d, &EndpointSpec::da("other", "Other.OPC"));
+        assert!(!d.da_explicit && d.da_account.is_empty());
+        assert!(endpoint_from_dialog(&d).unwrap().da_auth.is_none());
+    }
 
     #[test]
     fn changing_hosts_drops_auto_selection_but_keeps_manual_prog_id() {

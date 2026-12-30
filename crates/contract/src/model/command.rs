@@ -132,6 +132,7 @@ impl LdsTarget {
 pub enum CommandKind {
     Discover {
         host: String,
+        da_auth: Option<super::DaCredentials>,
     },
     SearchUaServers {
         host: String,

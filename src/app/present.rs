@@ -38,9 +38,14 @@ pub fn compose_server_name(endpoint: &EndpointSpec) -> String {
             }
         }
     };
-    match remote_host {
+    let name = match remote_host {
         Some(host) => format!("{base} — {host}"),
         None => base,
+    };
+    if endpoint.protocol == Protocol::OpcDa && !endpoint.user.is_empty() {
+        format!("{name} · {}", endpoint.user)
+    } else {
+        name
     }
 }
 

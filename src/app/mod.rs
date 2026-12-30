@@ -1228,7 +1228,7 @@ impl App {
                     s.id,
                     format!(
                         "{} ({})",
-                        s.endpoint().display_name(),
+                        s.endpoint().session_label(),
                         s.endpoint().protocol
                     ),
                 )
@@ -1311,6 +1311,7 @@ impl App {
         // fields. The servers list is what the user picks from.
         d.ua_acquisition = Some(crate::bff::model::AcquisitionConfig::ua_default());
         d.da_acquisition = Some(opclook_engine::recommended_acquisition(Protocol::OpcDa));
+        d.clear_da_identity();
         d.da_host.clear();
         d.da_manual.clear();
         // Keep previously discovered DA results and their source hosts
@@ -1381,6 +1382,7 @@ impl App {
                 self.disconnect_session(session);
             }
         }
+        self.dialogs.connect.clear_da_identity();
         self.dialogs.connect.open = false;
     }
 

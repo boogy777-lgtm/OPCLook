@@ -1,4 +1,4 @@
-use super::{Protocol, UaSecurityMode, UaSecurityPolicy, UaUrl};
+use super::{DaCredentials, Protocol, UaSecurityMode, UaSecurityPolicy, UaUrl};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -107,7 +107,10 @@ pub struct EndpointSpec {
     pub host: String,
     /// DA: ProgID. UA: opc.tcp:// URL.
     pub address: String,
-    /// UA user name (empty = anonymous).
+    /// Only a live DA session owns the secret. Never restore one from JSON.
+    #[serde(skip)]
+    pub da_auth: Option<DaCredentials>,
+    /// UA user name (empty = anonymous) or DA account (empty = current Windows identity).
     pub user: String,
     #[serde(skip)]
     pub password: String,
@@ -155,6 +158,7 @@ impl EndpointSpec {
             acquisition: None,
             host: host.into(),
             address: prog_id.into(),
+            da_auth: None,
             user: String::new(),
             password: String::new(),
             ua_security_policy: UaSecurityPolicy::Auto,
@@ -173,6 +177,7 @@ impl EndpointSpec {
             acquisition: None,
             host: String::new(),
             address: url.into(),
+            da_auth: None,
             user: String::new(),
             password: String::new(),
             ua_security_policy: UaSecurityPolicy::Auto,
@@ -182,6 +187,19 @@ impl EndpointSpec {
             ua_session_timeout: None,
             ua_bind: None,
             display_name: None,
+        }
+    }
+
+    pub fn set_da_auth(&mut self, auth: Option<DaCredentials>) {
+        self.user = auth.as_ref().map_or("", DaCredentials::account).to_owned();
+        self.da_auth = auth;
+    }
+
+    /// A named entry restored from history must be unlocked before it can connect.
+    pub fn da_auth_valid(&self) -> bool {
+        match &self.da_auth {
+            Some(auth) => DaCredentials::remote_host(&self.host) && self.user == auth.account(),
+            None => self.user.is_empty(),
         }
     }
 
@@ -196,6 +214,16 @@ impl EndpointSpec {
             }
             Protocol::OpcUa => self.address.clone(),
         }
+    }
+
+    /// Identity-aware GUI label. Keep the account out of logs and CSV exports.
+    pub fn session_label(&self) -> String {
+        let mut label = self.display_name();
+        if self.protocol == Protocol::OpcDa && !self.user.is_empty() {
+            label.push_str(" · ");
+            label.push_str(&self.user);
+        }
+        label
     }
 
     /// Record the name the server itself advertises (UA application name or the

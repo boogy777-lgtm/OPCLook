@@ -82,8 +82,9 @@ impl Form<'_> {
                     if let Some(recent) = self.recent(protocol) {
                         body = body.child(recent);
                     }
-                    body = body.child(self.da_discovery());
-                    !d.da_manual.trim().is_empty() || d.da_selected.is_some()
+                    let identity = d.validate_da_identity();
+                    body = body.child(self.da_discovery(identity));
+                    identity.is_ok() && (!d.da_manual.trim().is_empty() || d.da_selected.is_some())
                 }
                 Protocol::OpcUa => {
                     body = body.child(self.ua_discovery()).child(self.ua_security());
@@ -224,7 +225,7 @@ impl Form<'_> {
         let choices = recent
             .iter()
             .enumerate()
-            .map(|(i, e)| (i, e.display_name()))
+            .map(|(i, e)| (i, e.session_label()))
             .collect();
         Some(self.select(
             "recent-endpoint",
@@ -233,6 +234,9 @@ impl Form<'_> {
             choices,
             move |app, i| {
                 if let Some(endpoint) = recent.get(i) {
+                    if endpoint.protocol == Protocol::OpcDa {
+                        app.cancel_da_discovery();
+                    }
                     restore_recent(&mut app.dialogs.connect, endpoint);
                 }
             },
@@ -330,6 +334,10 @@ fn restore_recent(dialog: &mut ConnectDialog, endpoint: &EndpointSpec) {
     dialog.error = None;
     match endpoint.protocol {
         Protocol::OpcDa => {
+            dialog.clear_da_identity();
+            dialog.da_explicit = !endpoint.user.is_empty();
+            dialog.da_account.clone_from(&endpoint.user);
+            dialog.da_servers.clear();
             dialog.da_acquisition = endpoint.acquisition.clone();
             dialog.da_host = endpoint.host.clone();
             dialog.da_manual = endpoint.address.clone();
@@ -418,6 +426,12 @@ fn connect(app: &mut App) {
         return;
     }
     let protocol = app.dialogs.connect.pane.protocol();
+    if protocol == Protocol::OpcDa
+        && let Err(key) = app.dialogs.connect.validate_da_identity()
+    {
+        app.dialogs.connect.error = Some(tr(lang, key).to_owned());
+        return;
+    }
     if protocol == Protocol::OpcUa && (!app.validate_ua_security() || !app.validate_ua_identity()) {
         // Invalid security or a UserName identity without a user name:
         // keep the dialog open with the localized error instead of silently
@@ -446,7 +460,7 @@ fn endpoint_from_dialog(dialog: &ConnectDialog) -> Option<EndpointSpec> {
         ConnectPane::Network { .. } => None,
         ConnectPane::Da => {
             let (host, address) = da_connect_target(dialog);
-            if address.trim().is_empty() {
+            if address.trim().is_empty() || (dialog.da_explicit && host != dialog.da_host.trim()) {
                 return None;
             }
             let advertised = dialog
@@ -455,6 +469,7 @@ fn endpoint_from_dialog(dialog: &ConnectDialog) -> Option<EndpointSpec> {
                 .find(|hit| hit.server.id == address && hit.host == host)
                 .and_then(|hit| da_advertised_name(&hit.server));
             let mut endpoint = EndpointSpec::da(host, address).with_advertised_name(advertised);
+            endpoint.set_da_auth(dialog.da_credentials().ok()?);
             endpoint.acquisition = dialog.da_acquisition.clone();
             Some(endpoint)
         }

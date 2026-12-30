@@ -57,6 +57,7 @@ struct Job {
     host: String,
     adapter: Option<AdapterInfo>,
     local: Vec<IpAddr>,
+    remote_only: bool,
     deadline: Instant,
     state: Arc<State>,
 }
@@ -112,6 +113,7 @@ impl RouteService {
         host: String,
         adapter: Option<AdapterInfo>,
         local: Vec<IpAddr>,
+        remote_only: bool,
         deadline: Instant,
     ) -> Result<RouteTicket, DaRouteError> {
         self.permits
@@ -133,6 +135,7 @@ impl RouteService {
                 host,
                 adapter,
                 local,
+                remote_only,
                 deadline,
                 state,
             })
@@ -148,6 +151,26 @@ impl Drop for RouteService {
         let _ = self.done.recv_timeout(WORKER_SHUTDOWN_TIMEOUT);
     }
 }
+// NEW_CREDENTIALS changes only outbound credentials. If even one DNS
+// answer refers to this machine, DCOM could still choose the local identity.
+fn require_remote(targets: &[IpAddr], local: &[IpAddr]) -> Result<(), DaRouteError> {
+    if targets.is_empty() {
+        return Err(DaRouteError::InvalidTarget(IpAddr::V4(
+            std::net::Ipv4Addr::UNSPECIFIED,
+        )));
+    }
+    for target in targets {
+        let ip = target.to_canonical();
+        if ip.is_loopback()
+            || ip.is_unspecified()
+            || local.iter().any(|addr| addr.to_canonical() == ip)
+        {
+            return Err(DaRouteError::InvalidTarget(*target));
+        }
+    }
+    Ok(())
+}
+
 fn run(
     rx: mpsc::Receiver<Job>,
     resolver: ResolverPool,
@@ -185,6 +208,9 @@ fn run(
             let task = pending.swap_remove(index);
             let state = &task.job.state;
             let result = result.and_then(|targets| {
+                if task.job.remote_only {
+                    require_remote(&targets, &task.job.local)?;
+                }
                 manager.prepare_resolved(
                     targets,
                     task.job.adapter.as_ref(),
@@ -263,6 +289,26 @@ fn run(
 mod tests {
     use super::*;
     #[test]
+    fn explicit_credentials_reject_mixed_dns_answers_and_mapped_local_addresses() {
+        let remote = "192.0.2.15".parse().unwrap();
+        let local = ["192.0.2.7".parse().unwrap()];
+        assert!(require_remote(&[], &local).is_err());
+        assert_eq!(require_remote(&[remote], &local), Ok(()));
+        for host in [
+            "127.0.0.1",
+            "::1",
+            "::ffff:127.0.0.2",
+            "::ffff:192.0.2.7",
+            "192.0.2.7",
+        ] {
+            let target = host.parse().unwrap();
+            assert_eq!(
+                require_remote(&[remote, target], &local),
+                Err(DaRouteError::InvalidTarget(target))
+            );
+        }
+    }
+    #[test]
     fn dropping_ticket_is_reaped_without_a_release_queue() {
         let service = RouteService::new().unwrap();
         let ticket = service
@@ -270,6 +316,7 @@ mod tests {
                 "127.0.0.1".into(),
                 None,
                 vec![],
+                false,
                 Instant::now() + Duration::from_secs(2),
             )
             .unwrap();
@@ -293,7 +340,7 @@ mod tests {
         for _ in 0..CAPACITY * 2 {
             let deadline = Instant::now() + Duration::from_secs(2);
             let ticket = service
-                .prepare("127.0.0.1".into(), None, vec![], deadline)
+                .prepare("127.0.0.1".into(), None, vec![], false, deadline)
                 .unwrap();
             while ticket.result().is_none() && Instant::now() < deadline {
                 std::thread::yield_now();

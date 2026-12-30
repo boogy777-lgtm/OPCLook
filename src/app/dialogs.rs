@@ -1,7 +1,8 @@
 use crate::bff::model::{
-    ItemKey, Protocol, RequestId, ScanId, ServerEntry, SessionId, UaSecurityMode, UaSecurityPolicy,
-    WriteRequest,
+    DaCredentials, ItemKey, Protocol, RequestId, ScanId, ServerEntry, SessionId, UaSecurityMode,
+    UaSecurityPolicy, WriteRequest,
 };
+use crate::i18n::Tr;
 use crate::settings::Options;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +121,9 @@ pub struct ConnectDialog {
     pub open: bool,
     pub pane: ConnectPane,
     pub da_host: String,
+    pub da_explicit: bool,
+    pub da_account: String,
+    pub da_password: String,
     pub da_servers: Vec<DaHit>,
     pub da_selected: Option<DaHit>,
     pub da_manual: String,
@@ -170,6 +174,42 @@ pub struct ConnectDialog {
 }
 
 impl ConnectDialog {
+    /// Validate on each frame without allocating or copying the password.
+    pub(crate) fn validate_da_identity(&self) -> Result<(), Tr> {
+        if self.da_explicit {
+            if !DaCredentials::remote_host(&self.da_host) {
+                return Err(Tr::DaRemoteHostRequired);
+            }
+            if !DaCredentials::valid(&self.da_account, &self.da_password) {
+                return Err(Tr::DaCredentialsRequired);
+            }
+        }
+        Ok(())
+    }
+
+    /// Both direct OPCEnum and Connect take their own snapshot. An incomplete
+    /// explicit identity must never resolve to the current Windows account.
+    pub(crate) fn da_credentials(&self) -> Result<Option<DaCredentials>, Tr> {
+        if !self.da_explicit {
+            return Ok(None);
+        }
+        self.validate_da_identity()?;
+        DaCredentials::new(&self.da_account, &self.da_password)
+            .map(Some)
+            .ok_or(Tr::DaCredentialsRequired)
+    }
+
+    pub(crate) fn clear_da_identity(&mut self) {
+        if self.da_explicit {
+            // Only default-identity results can survive closing the dialog.
+            self.da_servers.clear();
+            self.da_selected = None;
+        }
+        self.da_explicit = false;
+        self.da_account.clear();
+        zeroize::Zeroize::zeroize(&mut self.da_password);
+    }
+
     /// Off-screen replies are still journalled and release their resources.
     pub(super) fn show_search_error(&mut self, pane: ConnectPane, message: String) {
         if self.open && self.pane == pane && self.connecting.is_none() {
@@ -194,6 +234,9 @@ impl Default for ConnectDialog {
             da_acquisition: Some(crate::bff::model::AcquisitionConfig::da_available()),
             pane: ConnectPane::Ua,
             da_host: String::new(),
+            da_explicit: false,
+            da_account: String::new(),
+            da_password: String::new(),
             da_servers: Vec::new(),
             da_selected: None,
             da_manual: String::new(),

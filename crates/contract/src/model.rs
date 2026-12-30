@@ -1,6 +1,7 @@
 pub use crate::ua_url::{UaUrl, UaUrlIdentity};
 
 mod command;
+mod da_auth;
 mod endpoint;
 mod event;
 mod ids;
@@ -11,6 +12,7 @@ mod value;
 mod write;
 
 pub use command::*;
+pub use da_auth::*;
 pub use endpoint::*;
 pub use event::*;
 pub use ids::*;

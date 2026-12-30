@@ -35,6 +35,7 @@ pub(super) struct DialogState {
 }
 
 const PASSWORD: &str = "ua-password";
+const DA_PASSWORD: &str = "da-password";
 
 pub(super) fn sync(s: &mut State) {
     let d = &mut s.app.dialogs;
@@ -243,9 +244,10 @@ impl Form<'_> {
         set: fn(&mut App, String),
         submit: Option<fn(&mut App)>,
     ) -> El {
+        let secret = matches!(key, PASSWORD | DA_PASSWORD);
         let editor = move |value: &str| {
             let edit = TextEdit::new(value);
-            if key == PASSWORD { edit.secure() } else { edit }
+            if secret { edit.secure() } else { edit }
         };
         let value = get(&self.s.app);
         let initial;
@@ -299,7 +301,7 @@ impl Form<'_> {
         if let Some(error) = error {
             input = input.invalid(true).description(error);
         }
-        if key == PASSWORD {
+        if secret {
             input = input.secure();
         }
         if matches!(label, Tr::SignalName | Tr::ValueLabel) {

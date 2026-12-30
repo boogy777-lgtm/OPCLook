@@ -306,7 +306,10 @@ fn signal(app: &App, row: &Row, id: ColumnId, kit: &Kit) -> Cell {
                 .selectable(true)
                 .help(row.time_details(app.lang())),
         ),
-        ColumnId::Server => Cell::text(&row.server_label),
+        ColumnId::Server => match app.sessions.iter().find(|s| s.id == row.session) {
+            Some(s) if s.endpoint().da_auth.is_some() => Cell::text(&s.display_name),
+            _ => Cell::text(&row.server_label),
+        },
         ColumnId::Description => Cell::text(&row.description),
     }
 }
