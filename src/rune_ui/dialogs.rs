@@ -28,6 +28,8 @@ struct EditBuffer {
 
 #[derive(Default)]
 pub(super) struct DialogState {
+    pub(super) connect_lds: bool,
+    pub(super) connect_options: bool,
     edits: HashMap<&'static str, EditBuffer>,
     numbers: HashMap<&'static str, NumberFieldState>,
     language: Option<Lang>,
@@ -39,6 +41,10 @@ const DA_PASSWORD: &str = "da-password";
 
 pub(super) fn sync(s: &mut State) {
     let d = &mut s.app.dialogs;
+    if !d.connect.open {
+        s.dialogs.connect_lds = false;
+        s.dialogs.connect_options = false;
+    }
     if !d.options.open {
         s.dialogs.language = None;
     }
@@ -390,6 +396,19 @@ impl Form<'_> {
         choices: Vec<(T, String)>,
         choose: impl Fn(&mut State, T) + 'static,
     ) -> El {
+        let control = self.select_control(key, label, current, current_label, choices, choose);
+        self.labeled(tr(self.lang, label), control)
+    }
+
+    fn select_control<T: PartialEq + Clone + 'static>(
+        &mut self,
+        key: &'static str,
+        label: Tr,
+        current: Option<&T>,
+        current_label: Option<&str>,
+        choices: Vec<(T, String)>,
+        choose: impl Fn(&mut State, T) + 'static,
+    ) -> El {
         // Rune clones the callback for menu rows. Keep a single copy of
         // discovery data even for a server with many endpoints.
         let choices = Rc::new(choices);
@@ -398,7 +417,16 @@ impl Form<'_> {
             .iter()
             .position(|(v, _)| Some(v) == current)
             .map(|i| i.to_string());
-        let select = Select::options(
+        let placeholder = if label == Tr::FoundServers {
+            if choices.is_empty() {
+                Tr::ListEmptyManual
+            } else {
+                Tr::UaChooseServer
+            }
+        } else {
+            Tr::NotSelected
+        };
+        Select::options(
             key,
             choices
                 .iter()
@@ -408,7 +436,7 @@ impl Form<'_> {
         .appearance(SelectAppearance::Field)
         .fill()
         .label(tr(self.lang, label))
-        .placeholder(tr(self.lang, Tr::NotSelected))
+        .placeholder(tr(self.lang, placeholder))
         .disabled(choices.is_empty())
         .current(selected.as_deref())
         .current_label(selected.as_ref().and(current_label))
@@ -424,8 +452,7 @@ impl Form<'_> {
                 sync(s);
             }
         })
-        .build(self.k, &mut self.popups);
-        self.labeled(tr(self.lang, label), select)
+        .build(self.k, &mut self.popups)
     }
 }
 

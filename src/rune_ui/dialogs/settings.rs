@@ -60,19 +60,28 @@ impl Form<'_> {
     pub(super) fn profile(&mut self, profile: Profile, protocol: Protocol) -> El {
         let lang = self.lang;
         let active = profile.get(&self.s.app);
-        let mut body = stack()
-            .child(self.heading(Tr::AcquisitionTitle))
-            .child(self.check(
-                Tr::AcquisitionExplicit,
-                active.is_some(),
-                true,
-                move |app| {
-                    let slot = profile.slot(app);
-                    *slot = slot
-                        .is_none()
-                        .then(|| opclook_engine::recommended_acquisition(protocol));
-                },
-            ));
+        let title = self.heading(Tr::AcquisitionTitle);
+        let explicit = self.check(
+            Tr::AcquisitionExplicit,
+            active.is_some(),
+            true,
+            move |app| {
+                let slot = profile.slot(app);
+                *slot = slot
+                    .is_none()
+                    .then(|| opclook_engine::recommended_acquisition(protocol));
+            },
+        );
+        let mut body = match profile {
+            Profile::Connection(_) => stack().child(
+                line()
+                    .flex_wrap()
+                    .child(title)
+                    .child(el().grow(1.0))
+                    .child(explicit),
+            ),
+            Profile::Session => stack().child(title).child(explicit),
+        };
         let Some(config) = active else {
             return body.child(self.note(tr(lang, Tr::AcquisitionLegacy)));
         };
@@ -111,12 +120,19 @@ impl Form<'_> {
             ACQUISITION_INTERVAL_MIN_MS as f64..=ACQUISITION_INTERVAL_MAX_MS as f64,
             move |app, v| profile.change(app, |c| c.interval_ms = v as u64),
         );
-        let readback = self.check(
+        let mut readback = self.check(
             Tr::AcquisitionReadback,
             config.read_after_write,
             caps.read_after_write,
             move |app| profile.change(app, |c| c.read_after_write = !c.read_after_write),
         );
+        let limited = !caps.read_after_write
+            || !caps.subscription
+            || !caps.fresh_source
+            || !caps.cache_allowed;
+        if limited && matches!(profile, Profile::Connection(_)) {
+            readback = readback.help(tr(lang, Tr::AcquisitionUnsupported));
+        }
         body = body
             .child(line().child(mode.shrink()).child(source.shrink()))
             .child(
@@ -129,8 +145,7 @@ impl Form<'_> {
                         .child(readback),
                 ),
             );
-        if !caps.read_after_write || !caps.subscription || !caps.fresh_source || !caps.cache_allowed
-        {
+        if limited && matches!(profile, Profile::Session) {
             body = body.child(self.note(tr(lang, Tr::AcquisitionUnsupported)));
         }
         body

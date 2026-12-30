@@ -2,14 +2,17 @@ use super::*;
 use crate::app::UaSearch;
 use crate::bff::model::{UaEndpointInfo, validate_security_pair};
 use crate::constants::SCAN_CONFIRM_THRESHOLD;
-use rune_kit_core::{DialogMetrics, Skeleton, Spinner, headless, popover};
+use rune_kit_core::{DialogMetrics, IconButton, Skeleton, Spinner, headless, popover};
+
+// The trigger and its stop state always share the same column and size.
+const SEARCH_WIDTH: f32 = 164.;
 
 impl Form<'_> {
-    pub(in super::super) fn da_discovery(&mut self, identity: Result<(), Tr>) -> El {
+    pub(super) fn da_address(&self) -> El {
         let d = &self.s.app.dialogs.connect;
-        let host = self.input(
+        self.input(
             "da-host",
-            Tr::NetworkAddr,
+            Tr::AddressLabel,
             Some(if d.da_explicit {
                 Tr::UaHostHint
             } else {
@@ -20,8 +23,12 @@ impl Form<'_> {
                 app.cancel_da_discovery();
                 set_da_host(&mut app.dialogs.connect, v);
             },
-        );
-        let account = self.select(
+        )
+    }
+
+    pub(super) fn da_identity(&mut self) -> El {
+        let d = &self.s.app.dialogs.connect;
+        self.select(
             "da-identity",
             Tr::DaWindowsAccount,
             Some(&d.da_explicit),
@@ -36,92 +43,37 @@ impl Form<'_> {
                     d.da_explicit = explicit;
                 }
             },
+        )
+    }
+
+    pub(super) fn da_credentials(&self) -> (El, El) {
+        let user = self.input(
+            "da-account",
+            Tr::UserLabel,
+            Some(Tr::DaAccountHint),
+            |app| &app.dialogs.connect.da_account,
+            |app, value| {
+                let d = invalidate_da_results(app);
+                zeroize::Zeroize::zeroize(&mut d.da_password);
+                d.da_account = value;
+            },
         );
-        let mut body = stack().child(line().child(host.shrink()).child(account.shrink()));
-        if d.da_explicit {
-            let user = self.input(
-                "da-account",
-                Tr::UserLabel,
-                Some(Tr::DaAccountHint),
-                |app| &app.dialogs.connect.da_account,
-                |app, value| {
-                    let d = invalidate_da_results(app);
-                    zeroize::Zeroize::zeroize(&mut d.da_password);
-                    d.da_account = value;
-                },
-            );
-            let password = self.input(
-                DA_PASSWORD,
-                Tr::PasswordLabel,
-                None,
-                |app| &app.dialogs.connect.da_password,
-                |app, value| {
-                    let password = &mut invalidate_da_results(app).da_password;
-                    zeroize::Zeroize::zeroize(password);
-                    *password = value;
-                },
-            );
-            let help = identity.err().unwrap_or(Tr::DaSessionPassword);
-            body = body
-                .child(line().child(user.shrink()).child(password.shrink()))
-                .child(self.note(tr(self.lang, help)).key("da-auth-hint"));
-        }
-        body = body.child(if d.da_pending {
-            self.action(Tr::StopSearch, true, App::cancel_da_discovery)
-        } else {
-            self.action(Tr::SearchLan, identity.is_ok(), |app| {
-                let host = app.dialogs.connect.da_host.trim();
-                if host.is_empty() {
-                    app.discover_da_all();
-                } else {
-                    app.restart_da_discovery(host.to_owned());
-                }
-            })
-        });
-        if !d.da_servers.is_empty() {
-            let hits = d
-                .da_servers
-                .iter()
-                .filter_map(|hit| {
-                    let mut name = da_advertised_name(&hit.server)?;
-                    if !hit.host.is_empty() {
-                        name = format!("{} · {name}", hit.host);
-                    }
-                    Some(((hit.host.clone(), hit.server.id.clone()), name))
-                })
-                .collect();
-            let servers = self.select(
-                "da-server",
-                Tr::DaServersList,
-                Some(&da_connect_target(d)),
-                hits,
-                |app, (host, id)| {
-                    let d = &mut app.dialogs.connect;
-                    let Some(hit) = d
-                        .da_servers
-                        .iter()
-                        .find(|h| h.host == host && h.server.id == id)
-                        .cloned()
-                    else {
-                        return;
-                    };
-                    if d.da_explicit && host != d.da_host.trim() {
-                        return;
-                    }
-                    d.da_selected = Some(hit);
-                    d.da_host = host;
-                    d.da_manual = id;
-                    d.error = None;
-                },
-            );
-            body = body.child(servers.key("da-results"));
-        } else if !d.da_pending {
-            body = body.child(
-                self.note(tr(self.lang, Tr::ListEmptyManual))
-                    .key("da-empty"),
-            );
-        }
-        body.child(self.input(
+        let password = self.input(
+            DA_PASSWORD,
+            Tr::PasswordLabel,
+            None,
+            |app| &app.dialogs.connect.da_password,
+            |app, value| {
+                let password = &mut invalidate_da_results(app).da_password;
+                zeroize::Zeroize::zeroize(password);
+                *password = value;
+            },
+        );
+        (user, password.help(tr(self.lang, Tr::DaSessionPassword)))
+    }
+
+    pub(super) fn da_target(&self) -> El {
+        self.input(
             "da-progid",
             Tr::ProgIdLabel,
             Some(Tr::HintProgId),
@@ -131,13 +83,65 @@ impl Form<'_> {
                 d.da_manual = v;
                 d.da_selected = None;
             },
-        ))
+        )
     }
 
-    pub(in super::super) fn ua_discovery(&mut self) -> El {
+    fn da_servers(&mut self) -> El {
         let d = &self.s.app.dialogs.connect;
+        let hits = d
+            .da_servers
+            .iter()
+            .filter_map(|hit| {
+                let mut name = da_advertised_name(&hit.server)?;
+                if !hit.host.is_empty() {
+                    name = format!("{} · {name}", hit.host);
+                }
+                Some(((hit.host.clone(), hit.server.id.clone()), name))
+            })
+            .collect();
+        let target = da_connect_target(d);
+        let label = d
+            .da_servers
+            .iter()
+            .find(|h| h.host == target.0 && h.server.id == target.1)
+            .filter(|h| !h.server.description.trim().is_empty())
+            .map(|h| {
+                if h.host.is_empty() {
+                    h.server.description.clone()
+                } else {
+                    format!("{} · {}", h.server.description, h.host)
+                }
+            });
+        self.select_control(
+            "da-server",
+            Tr::FoundServers,
+            Some(&target),
+            label.as_deref(),
+            hits,
+            |s, (host, id)| {
+                let app = &mut s.app;
+                let d = &mut app.dialogs.connect;
+                let Some(hit) = d
+                    .da_servers
+                    .iter()
+                    .find(|h| h.host == host && h.server.id == id)
+                    .cloned()
+                else {
+                    return;
+                };
+                if d.da_explicit && host != d.da_host.trim() {
+                    return;
+                }
+                d.da_selected = Some(hit);
+                d.da_host = host;
+                d.da_manual = id;
+                d.error = None;
+            },
+        )
+    }
+
+    pub(super) fn ua_address(&self) -> El {
         let lang = self.lang;
-        let busy = d.ua_search.busy();
         let host = self.input(
             "ua-host",
             Tr::AddressLabel,
@@ -152,64 +156,116 @@ impl Form<'_> {
             |app| &app.dialogs.connect.ua_search_port,
             |app, v| app.dialogs.connect.ua_search_port = v,
         );
-        let lds = self
-            .input(
-                "ua-lds",
-                Tr::LdsHostLabel,
-                Some(Tr::LdsHostHint),
-                |app| &app.dialogs.connect.ua_lds_host,
-                |app, v| app.dialogs.connect.ua_lds_host = v,
-            )
-            .help(fmt(lang, Tr::LdsHostTip, &[&DEFAULT_UA_PORT]));
-        // A combined search stays on the first button even when only LDS is pending.
-        let direct = !d.ua_search_host.trim().is_empty();
-        let invalid_port = d.invalid_direct_port();
-        let invalid_lds = !d.lds_host_valid();
-        let combined = !direct && self.s.app.network.lease.is_none();
-        let search_button = |label, start: fn(&mut App), running, valid: bool| {
-            let button = if running {
-                self.action(Tr::StopSearch, true, App::cancel_ua_search)
+
+        line()
+            .items_end()
+            .child(host.shrink().help(tr(lang, Tr::EmptySearchHint)))
+            .child(port.w(78.))
+    }
+
+    pub(super) fn ua_target(&self) -> El {
+        self.input(
+            "ua-url",
+            Tr::UrlLabel,
+            Some(Tr::UaManualUrl),
+            |app| &app.dialogs.connect.ua_url,
+            |app, v| set_ua_url(&mut app.dialogs.connect, v),
+        )
+    }
+
+    fn search_action(
+        &self,
+        label: Tr,
+        running: bool,
+        enabled: bool,
+        start: fn(&mut App),
+        stop: fn(&mut App),
+    ) -> El {
+        let action = if running { stop } else { start };
+        Button::new(tr(self.lang, if running { Tr::StopSearch } else { label }))
+            .icon(if running {
+                &ic::STOP
             } else {
-                self.action(label, !busy && valid, start)
-            };
-            button.w(200.0).h(self.k.text_size(28.0))
+                &ic::MAGNIFYING_GLASS
+            })
+            .disabled(!running && !enabled)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if (running || enabled) && !tx.key_repeat() {
+                    s.dialogs.popup = None;
+                    action(&mut s.app);
+                    sync(s);
+                }
+            })
+            .build(self.k)
+            .h(self.k.text_size(28.))
+    }
+
+    pub(super) fn server_search(&mut self, protocol: Protocol) -> El {
+        let d = &self.s.app.dialogs.connect;
+        let lang = self.lang;
+        let (found, controls) = match protocol {
+            Protocol::OpcDa => {
+                let button = self.search_action(
+                    Tr::Search,
+                    d.da_pending,
+                    d.validate_da_identity().is_ok(),
+                    search_da,
+                    App::cancel_da_discovery,
+                );
+                (self.da_servers(), button)
+            }
+            Protocol::OpcUa => {
+                let active = matches!(
+                    d.ua_search,
+                    UaSearch::SingleHost { .. } | UaSearch::Auto { .. } | UaSearch::Subnet { .. }
+                );
+                let combined =
+                    d.ua_search_host.trim().is_empty() && self.s.app.network.lease.is_none();
+                let enabled = !d.ua_search.busy()
+                    && !d.invalid_direct_port()
+                    && (!combined || d.lds_host_valid());
+                let main =
+                    self.search_action(Tr::Search, active, enabled, search, App::cancel_ua_search);
+                let toggle = IconButton::new(&ic::CHEVRON_DOWN)
+                    .label(tr(lang, Tr::LdsHostLabel))
+                    .help(tr(lang, Tr::SearchLdsMdns))
+                    .expanded(self.show_lds())
+                    .disabled(
+                        matches!(d.ua_search, UaSearch::Network { .. }) || !d.lds_host_valid(),
+                    )
+                    .on_press(|s: &mut State| {
+                        s.dialogs.popup = None;
+                        s.dialogs.connect_lds = !s.dialogs.connect_lds;
+                    })
+                    .build(self.k)
+                    .key("ua-lds-toggle")
+                    .w(28.)
+                    .h(self.k.text_size(28.));
+                (
+                    self.endpoints(),
+                    row().gap(4.).center_y().child(main.grow(1.)).child(toggle),
+                )
+            }
         };
-        let scan = search_button(
-            Tr::SearchUaSubnet,
-            search,
-            matches!(
-                d.ua_search,
-                UaSearch::SingleHost { .. } | UaSearch::Auto { .. } | UaSearch::Subnet { .. }
-            ),
-            !(invalid_port || combined && invalid_lds),
-        );
-        let network = search_button(
-            Tr::SearchLdsMdns,
-            App::search_ua_network,
-            matches!(d.ua_search, UaSearch::Network { .. }),
-            !invalid_lds,
-        );
         let mut body = stack().child(
             line()
                 .items_end()
-                .child(host.shrink().help(tr(lang, Tr::EmptySearchHint)))
-                .child(port.w(92.0))
-                .child(scan),
+                .key("found-and-search")
+                .child(self.results_field(protocol, found).shrink())
+                .child(controls.w(SEARCH_WIDTH)),
         );
-        if invalid_port {
+        if protocol == Protocol::OpcDa {
+            return body;
+        }
+        if d.invalid_direct_port() {
             body = body.child(
                 self.error(&ConnectDialog::port_error(lang))
                     .key("ua-port-error")
                     .role("alert"),
             );
         }
-        body = body.child(line().items_end().child(lds.shrink()).child(network));
-        if invalid_lds {
-            body = body.child(
-                self.error(tr(lang, Tr::LdsHostInvalid))
-                    .key("ua-lds-error")
-                    .role("alert"),
-            );
+        if self.show_lds() {
+            body = body.child(self.lds_row().key("lds-search"));
         }
         if let Some(count) = d.ua_search.confirmation_count() {
             body = body
@@ -231,27 +287,98 @@ impl Form<'_> {
         } else if let Some(error) = &d.ua_scan_error {
             body = body.child(self.error(error));
         }
-        body.child(self.endpoints()).child(self.input(
-            "ua-url",
-            Tr::UrlLabel,
-            Some(Tr::UaManualUrl),
-            |app| &app.dialogs.connect.ua_url,
-            |app, v| set_ua_url(&mut app.dialogs.connect, v),
-        ))
+
+        for server in d
+            .ua_search_results()
+            .iter()
+            .filter(|s| s.endpoints.is_empty())
+        {
+            let name = if server.application_name.is_empty() {
+                &server.application_uri
+            } else {
+                &server.application_name
+            };
+            body = body.child(self.note(format!("{} · {}", name, tr(lang, Tr::UaTreeNoEndpoints))));
+        }
+        for ep in d
+            .ua_discovered_endpoints
+            .iter()
+            .filter(|ep| security(ep).is_none())
+        {
+            body = body.child(self.note(format!(
+                "{} · {} · {} — {}",
+                ep.url,
+                ep.security_policy,
+                ep.security_mode,
+                tr(lang, Tr::UaTreeUnsupported)
+            )));
+        }
+        body
     }
 
-    fn endpoints(&mut self) -> El {
+    fn show_lds(&self) -> bool {
+        let d = &self.s.app.dialogs.connect;
+        // Never hide the active Stop action or a field that blocks a combined search.
+        self.s.dialogs.connect_lds
+            || matches!(d.ua_search, UaSearch::Network { .. })
+            || !d.lds_host_valid()
+    }
+
+    fn lds_row(&self) -> El {
+        let d = &self.s.app.dialogs.connect;
+        let lang = self.lang;
+        let lds = self
+            .input(
+                "ua-lds",
+                Tr::LdsHostLabel,
+                Some(Tr::LdsHostHint),
+                |app| &app.dialogs.connect.ua_lds_host,
+                |app, v| app.dialogs.connect.ua_lds_host = v,
+            )
+            .help(fmt(lang, Tr::LdsHostTip, &[&DEFAULT_UA_PORT]));
+
+        let running = matches!(d.ua_search, UaSearch::Network { .. });
+        let action = self.search_action(
+            Tr::SearchLdsMdns,
+            running,
+            !d.ua_search.busy() && d.lds_host_valid(),
+            App::search_ua_network,
+            App::cancel_ua_search,
+        );
+        let mut body = stack().child(line().items_end().child(lds.shrink()).child(action.w(205.)));
+        if !d.lds_host_valid() {
+            body = body.child(
+                self.error(tr(lang, Tr::LdsHostInvalid))
+                    .key("ua-lds-error")
+                    .role("alert"),
+            );
+        }
+        body
+    }
+
+    fn results_field(&self, protocol: Protocol, control: El) -> El {
         let lang = self.lang;
         let d = &self.s.app.dialogs.connect;
         let k = self.k;
-        let busy = d.ua_search.busy() && d.ua_search.confirmation_count().is_none();
         let mut header = line().child(
             text(tr(lang, Tr::FoundServers))
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted),
         );
-        if busy {
-            let progress = if d.ua_search.scan_id().is_none() {
+        let (busy, count) = match protocol {
+            Protocol::OpcUa => (
+                d.ua_search.busy() && d.ua_search.confirmation_count().is_none(),
+                d.ua_discovered_endpoints
+                    .iter()
+                    .filter(|ep| security(ep).is_some())
+                    .count(),
+            ),
+            Protocol::OpcDa => (d.da_pending, d.da_servers.len()),
+        };
+        if busy || count > 0 {
+            let progress = if !busy || protocol == Protocol::OpcDa {
+                fmt(lang, Tr::ConnectionFoundCount, &[&count])
+            } else if d.ua_search.scan_id().is_none() {
                 tr(lang, Tr::SearchingUa).to_owned()
             } else if d.ua_scan_total == 0 {
                 tr(lang, Tr::SearchingUaSubnet).to_owned()
@@ -262,74 +389,84 @@ impl Form<'_> {
                     &[&d.ua_scan_checked, &d.ua_scan_total, &d.ua_scan_found],
                 )
             };
-            header = header
-                .child(rune::el().grow(1.0))
-                .child(Spinner::new().size(14.0).build(k).label(progress.clone()))
-                .child(
-                    text(progress)
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .shrink(),
+            header = header.child(rune::el().grow(1.));
+            if busy {
+                header = header.child(
+                    Spinner::new()
+                        .size(14.)
+                        .build(k)
+                        .label(progress.clone())
+                        .key("search-spinner"),
                 );
-        }
-        let body = col().w_full().gap(ITEM_SPACING.1).child(header);
-        if busy && d.ua_discovered_endpoints.is_empty() {
-            // Reserve exactly one field, without mounting fake select options.
-            return body.child(
-                col()
-                    .key("ua-found-loading")
-                    .w_full()
-                    .h(k.text_size(28.0))
-                    .justify_center()
-                    .fill(k.c.bg_base)
-                    .radius(k.radius.md)
-                    .px(10.0)
-                    .child(
-                        Skeleton::new()
-                            .height(7.0)
-                            .lines(2)
-                            .color(k.c.border_base)
-                            .build(k)
-                            .w_frac(0.7),
-                    ),
+            }
+            header = header.child(
+                text(progress)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .shrink()
+                    .truncate()
+                    .key("search-progress"),
             );
         }
+        col()
+            .w_full()
+            .gap(ITEM_SPACING.1)
+            .child(header)
+            .child(control)
+    }
 
-        let mut unsupported = Vec::new();
-        for server in d
-            .ua_search_results()
-            .iter()
-            .filter(|s| s.endpoints.is_empty())
-        {
-            let title = if server.application_name.is_empty() {
-                &server.application_uri
-            } else {
-                &server.application_name
-            };
-            unsupported.push(format!("{title} · {}", tr(lang, Tr::UaTreeNoEndpoints)));
+    fn endpoints(&mut self) -> El {
+        let lang = self.lang;
+        let d = &self.s.app.dialogs.connect;
+        let k = self.k;
+        let busy = d.ua_search.busy() && d.ua_search.confirmation_count().is_none();
+        if busy && d.ua_discovered_endpoints.is_empty() {
+            // Reserve exactly one field, without mounting fake select options.
+            return col()
+                .key("ua-found-loading")
+                .w_full()
+                .h(k.text_size(28.0))
+                .justify_center()
+                .fill(k.c.bg_base)
+                .radius(k.radius.md)
+                .px(10.0)
+                .child(
+                    Skeleton::new()
+                        .height(7.0)
+                        .lines(2)
+                        .color(k.c.border_base)
+                        .build(k)
+                        .w_frac(0.7),
+                );
         }
+
         let mut available = false;
         let mut selected = None;
         let mut current_url = None;
-        for endpoint in &d.ua_discovered_endpoints {
-            if let Some(pair) = security(endpoint) {
-                available = true;
-                if endpoint.url.as_str() == d.ua_url {
-                    // A more detailed reply can replace the selected bare
-                    // address. Keep its URL visible even if Auto is still set.
-                    current_url = Some(d.ua_url.as_str());
-                    if pair == (d.ua_security_policy, d.ua_security_mode) {
-                        selected = Some(option_id(endpoint));
-                    }
+        let mut current_label = None;
+        for ep in &d.ua_discovered_endpoints {
+            let Some(pair) = security(ep) else {
+                continue;
+            };
+            available = true;
+            if ep.url.as_str() != d.ua_url {
+                continue;
+            }
+            current_url = Some(ep.url.as_str());
+            if ep.is_discovery_url() || pair == (d.ua_security_policy, d.ua_security_mode) {
+                selected = Some(option_id(ep));
+                if let Some(server) = d.ua_search_results().iter().find(|s| {
+                    !s.application_name.trim().is_empty()
+                        && s.endpoints.iter().any(|e| e.url.same_endpoint(&ep.url))
+                }) {
+                    let name = &server.application_name;
+                    current_label = Some(if ep.is_discovery_url() {
+                        name.clone()
+                    } else {
+                        format!("{} · {}", name, security_policy_label(lang, pair.0))
+                    });
                 }
-            } else {
-                unsupported.push(format!(
-                    "{} · {} · {} — {}",
-                    endpoint.url,
-                    endpoint.security_policy,
-                    endpoint.security_mode,
-                    tr(lang, Tr::UaTreeUnsupported)
-                ));
+                break;
             }
         }
         let placeholder = if available {
@@ -349,7 +486,7 @@ impl Form<'_> {
             .placeholder(tr(lang, placeholder))
             .disabled(!available)
             .current(selected.as_deref())
-            .current_label(current_url)
+            .current_label(current_label.as_deref().or(current_url))
             .open(open)
             .on_toggle(|s: &mut State| {
                 s.dialogs.popup = (s.dialogs.popup != Some(FOUND)).then_some(FOUND);
@@ -360,8 +497,7 @@ impl Form<'_> {
         if open {
             self.endpoint_menu(selected.as_deref());
         }
-        body.child(field.build_trigger(k))
-            .children(unsupported.into_iter().map(|message| self.note(message)))
+        field.build_trigger(k)
     }
 
     fn endpoint_menu(&mut self, selected: Option<&str>) {
@@ -381,7 +517,7 @@ impl Form<'_> {
             let (policy, mode) = security(ep)?;
             let mut detail = match (policy, mode) {
                 (UaSecurityPolicy::Auto, UaSecurityMode::Auto) => {
-                    tr(lang, Tr::AutoLabel).to_owned()
+                    tr(lang, Tr::UaDiscoveryOnly).to_owned()
                 }
                 (UaSecurityPolicy::None, UaSecurityMode::None) => {
                     tr(lang, Tr::SecModeNone).to_owned()
@@ -461,9 +597,14 @@ impl Form<'_> {
                     .find(|ep| option_id(ep) == id)
                     && let Some((policy, mode)) = security(ep)
                 {
+                    let discovery_only = ep.is_discovery_url();
                     set_ua_url(d, ep.url.as_str().to_owned());
-                    d.ua_security_policy = policy;
-                    d.ua_security_mode = mode;
+                    // LDS returns a URL without a policy. Preserve the user's
+                    // choice until an actual endpoint variant is selected.
+                    if !discovery_only {
+                        d.ua_security_policy = policy;
+                        d.ua_security_mode = mode;
+                    }
                     s.app.validate_ua_security();
                     sync(s);
                 }
@@ -532,6 +673,15 @@ fn security(endpoint: &UaEndpointInfo) -> Option<(UaSecurityPolicy, UaSecurityMo
             && *m != UaSecurityMode::Auto
             && validate_security_pair(*p, *m).is_ok()
     })
+}
+
+fn search_da(app: &mut App) {
+    let host = app.dialogs.connect.da_host.trim();
+    if host.is_empty() {
+        app.discover_da_all();
+    } else {
+        app.restart_da_discovery(host.to_owned());
+    }
 }
 
 fn search(app: &mut App) {

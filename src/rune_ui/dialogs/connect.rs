@@ -5,11 +5,22 @@ use crate::bff::model::{EndpointSpec, Protocol, UaSecurityMode, UaSecurityPolicy
 use crate::constants::{MAX_UA_SESSIONS, SESSION_TIMEOUT_MAX_MS, SESSION_TIMEOUT_MIN_MS};
 use crate::net::{AdapterInfo, AdapterSelection, selectable_adapters};
 
+use rune::icon;
+use rune_kit_core::glyphs;
+use rune_theme_opencode::icons as ic;
+
 mod discovery;
 
 // Leave space for endpoint paths and security choices. Rune clamps the dialog
 // to the viewport and keeps the footer outside the scrollable body.
 const CONNECT_WIDTH: f32 = 640.0;
+
+fn pair(left: El, right: El) -> El {
+    line()
+        .items_end()
+        .child(left.shrink())
+        .child(right.shrink())
+}
 
 impl Form<'_> {
     pub(super) fn connect(&mut self) -> Dialog {
@@ -47,6 +58,7 @@ impl Form<'_> {
                         let app = &mut s.app;
                         if pane != app.dialogs.connect.pane {
                             app.select_connect_pane(pane);
+                            s.dialogs.connect_options = false;
                             s.dialogs.popup = None;
                         }
                     })
@@ -76,24 +88,8 @@ impl Form<'_> {
                 actions = self.settings_footer(actions);
             }
         } else {
-            let valid = match protocol {
-                Protocol::OpcDa => {
-                    // UA discovery only shows live results, never saved history.
-                    if let Some(recent) = self.recent(protocol) {
-                        body = body.child(recent);
-                    }
-                    let identity = d.validate_da_identity();
-                    body = body.child(self.da_discovery(identity));
-                    identity.is_ok() && (!d.da_manual.trim().is_empty() || d.da_selected.is_some())
-                }
-                Protocol::OpcUa => {
-                    body = body.child(self.ua_discovery()).child(self.ua_security());
-                    ua_can_connect(d)
-                }
-            };
-            body = body
-                .child(super::super::line(self.k))
-                .child(self.profile(Profile::Connection(protocol), protocol));
+            let (fields, valid) = self.connection_fields(protocol);
+            body = body.child(fields);
             actions = actions.child(self.action(Tr::Connect, valid, connect));
         }
         let actions = if let Some(error) = &d.error {
@@ -107,6 +103,216 @@ impl Form<'_> {
         dialog.child(body).footer(actions)
     }
 
+    // One layout owns row order and column sizes. Only the data and actions
+    // of a row depend on the protocol. Keep edit keys stable across discovery.
+    fn connection_fields(&mut self, protocol: Protocol) -> (El, bool) {
+        let d = &self.s.app.dialogs.connect;
+        let (address, identity, credentials, hint, valid) = match protocol {
+            Protocol::OpcUa => {
+                let hint = match d.ua_identity {
+                    UaIdentity::Anonymous => Tr::UaAnonymousHint,
+                    UaIdentity::Certificate => Tr::UaCertificateHint,
+                    UaIdentity::UserName if d.ua_security_mode == UaSecurityMode::None => {
+                        Tr::UaUserUnencrypted
+                    }
+                    UaIdentity::UserName => Tr::UaPasswordHint,
+                };
+                (
+                    self.ua_address(),
+                    self.ua_identity(),
+                    (d.ua_identity == UaIdentity::UserName).then(|| self.ua_credentials()),
+                    Ok(hint),
+                    ua_can_connect(d),
+                )
+            }
+            Protocol::OpcDa => {
+                let check = d.validate_da_identity();
+                let hint = if d.da_explicit {
+                    Tr::DaTargetHint
+                } else {
+                    Tr::DaLocalAccountHint
+                };
+                (
+                    self.da_address(),
+                    self.da_identity(),
+                    d.da_explicit.then(|| self.da_credentials()),
+                    check.map(|()| hint),
+                    check.is_ok() && (!d.da_manual.trim().is_empty() || d.da_selected.is_some()),
+                )
+            }
+        };
+        let mut body = stack()
+            .key(match protocol {
+                Protocol::OpcUa => "ua-form",
+                Protocol::OpcDa => "da-form",
+            })
+            .child(pair(address, identity).key("connection-address"));
+        if let Some((user, password)) = credentials {
+            body = body.child(pair(user, password).key("connection-credentials"));
+        }
+        let (message, color) = match hint {
+            Ok(msg) => (msg, self.k.c.text_muted),
+            Err(msg) => (msg, self.k.c.danger.fg),
+        };
+        let mut note = line()
+            .key("connection-hint")
+            .child(
+                icon(&ic::LOCK, self.k.text_size(14.))
+                    .color(color)
+                    .a11y_hidden(),
+            )
+            .child(
+                text(tr(self.lang, message))
+                    .font(self.k.ty.small)
+                    .color(color)
+                    .shrink()
+                    .wrap_anywhere(),
+            );
+        if hint.is_err() {
+            note = note.role("alert");
+        }
+        let target = match protocol {
+            Protocol::OpcUa => self.ua_target(),
+            Protocol::OpcDa => self.da_target(),
+        };
+        body = body
+            .child(note)
+            .child(self.server_search(protocol).key("connection-search"))
+            .child(target.key("connection-target"))
+            .child(self.protocol_options(protocol).key("connection-options"))
+            .child(super::super::line(self.k).key("profile-divider"))
+            .child(
+                self.profile(Profile::Connection(protocol), protocol)
+                    .key("connection-profile"),
+            );
+        (body, valid)
+    }
+
+    fn ua_identity(&mut self) -> El {
+        let d = &self.s.app.dialogs.connect;
+        let lang = self.lang;
+        let identities = [
+            (UaIdentity::Anonymous, Tr::IdentityAnonymous),
+            (UaIdentity::UserName, Tr::IdentityUserName),
+            (UaIdentity::Certificate, Tr::IdentityCertificate),
+        ]
+        .into_iter()
+        .map(|(i, l)| (i, tr(lang, l).into()))
+        .collect();
+        self.select(
+            "ua-identity",
+            Tr::IdentityLabel,
+            Some(&d.ua_identity),
+            identities,
+            |app, identity| app.dialogs.connect.ua_identity = identity,
+        )
+    }
+
+    fn ua_credentials(&self) -> (El, El) {
+        (
+            self.input(
+                "ua-user",
+                Tr::UserLabel,
+                None,
+                |app| &app.dialogs.connect.ua_user,
+                |app, v| app.dialogs.connect.ua_user = v,
+            ),
+            self.input(
+                PASSWORD,
+                Tr::PasswordLabel,
+                None,
+                |app| &app.dialogs.connect.ua_password,
+                |app, v| app.dialogs.connect.ua_password = v,
+            ),
+        )
+    }
+
+    fn protocol_options(&mut self, protocol: Protocol) -> El {
+        let lang = self.lang;
+        let d = &self.s.app.dialogs.connect;
+        let (title, pictogram, summary, available) = match protocol {
+            Protocol::OpcUa => {
+                let mut summary = format!(
+                    "{} · {}",
+                    security_policy_label(lang, d.ua_security_policy),
+                    security_mode_label(lang, d.ua_security_mode)
+                );
+                if d.ua_trust_server_cert {
+                    summary = format!("{} · {summary}", tr(lang, Tr::UaTrustEnabled));
+                }
+                (Tr::UaProtectionSession, &ic::SHIELD, summary, true)
+            }
+            Protocol::OpcDa => {
+                // Saved hosts are not live OPCEnum results.
+                let count = self
+                    .s
+                    .app
+                    .settings
+                    .recent_endpoints
+                    .iter()
+                    .filter(|e| e.protocol == protocol)
+                    .count();
+                let summary = if count == 0 {
+                    tr(lang, Tr::DaNoRecentConnections).to_owned()
+                } else {
+                    fmt(lang, Tr::DaHistoryCount, &[&count])
+                };
+                (Tr::DaRecentConnections, &glyphs::CLOCK, summary, count > 0)
+            }
+        };
+        let expanded = available && self.s.dialogs.connect_options;
+        let label = tr(lang, title);
+        let muted = self.k.c.text_muted;
+        let small = self.k.ty.small;
+        let button = Button::new(label)
+            .icon(pictogram)
+            .expanded(expanded)
+            .disabled(!available)
+            .help(summary.clone())
+            .label_with(move |font, ink| {
+                row()
+                    .center_y()
+                    .gap(ITEM_SPACING.0)
+                    .grow(1.)
+                    .shrink()
+                    .min_w(0.)
+                    .child(text(label).font(font).color(ink))
+                    .child(rune::el().grow(1.))
+                    .child(text(summary).font(small).color(muted).shrink().truncate())
+            })
+            .trailing(
+                icon(&ic::CHEVRON_DOWN, self.k.text_size(14.))
+                    .key("protocol-chevron")
+                    .color(muted)
+                    .rotate(if expanded { std::f32::consts::PI } else { 0. }),
+            )
+            .on_press(|s: &mut State| {
+                s.dialogs.popup = None;
+                s.dialogs.connect_options = !s.dialogs.connect_options;
+            })
+            .build(self.k)
+            .key("protocol-options")
+            .w_full()
+            .h(self.k.text_size(32.));
+        let mut body = stack().child(button);
+        if expanded {
+            match protocol {
+                Protocol::OpcUa => body = body.child(self.ua_security().key("ua-security")),
+                Protocol::OpcDa => {
+                    if let Some(recent) = self.recent(protocol) {
+                        body = body.child(recent.key("da-history")).child(
+                            self.note(tr(lang, Tr::DaHistoryHint))
+                                .font(small)
+                                .color(muted)
+                                .key("da-history-hint"),
+                        );
+                    }
+                }
+            }
+        }
+        body
+    }
+
     fn ua_security(&mut self) -> El {
         let d = &self.s.app.dialogs.connect;
         let lang = self.lang;
@@ -118,14 +324,6 @@ impl Form<'_> {
             .into_iter()
             .map(|m| (m, security_mode_label(lang, m).to_owned()))
             .collect();
-        let identities = [
-            (UaIdentity::Anonymous, Tr::IdentityAnonymous),
-            (UaIdentity::UserName, Tr::IdentityUserName),
-            (UaIdentity::Certificate, Tr::IdentityCertificate),
-        ]
-        .into_iter()
-        .map(|(i, l)| (i, tr(lang, l).into()))
-        .collect();
         let policy = self.select(
             "ua-policy",
             Tr::SecPolicyLabel,
@@ -146,27 +344,6 @@ impl Form<'_> {
                 app.validate_ua_security();
             },
         );
-        let mut fields = stack()
-            .child(line().child(policy.shrink()).child(mode.shrink()))
-            .child(
-                self.check(
-                    Tr::TrustServerCertCheck,
-                    d.ua_trust_server_cert,
-                    true,
-                    |app| {
-                        let d = &mut app.dialogs.connect;
-                        d.ua_trust_server_cert = !d.ua_trust_server_cert;
-                    },
-                )
-                .help(tr(lang, Tr::TrustServerCertTip)),
-            );
-        let identity = self.select(
-            "ua-identity",
-            Tr::IdentityLabel,
-            Some(&d.ua_identity),
-            identities,
-            |app, identity| app.dialogs.connect.ua_identity = identity,
-        );
         let timeout = self
             .number(
                 "session-timeout",
@@ -180,33 +357,20 @@ impl Form<'_> {
                 Tr::SessionTimeoutInfo,
                 &[&SESSION_TIMEOUT_MIN_MS, &SESSION_TIMEOUT_MAX_MS],
             ));
-        fields = fields.child(line().child(identity.shrink()).child(timeout.shrink()));
-        if d.ua_identity == UaIdentity::UserName {
-            fields = fields.child(
-                line()
-                    .child(
-                        self.input(
-                            "ua-user",
-                            Tr::UserLabel,
-                            None,
-                            |app| &app.dialogs.connect.ua_user,
-                            |app, v| app.dialogs.connect.ua_user = v,
-                        )
-                        .shrink(),
-                    )
-                    .child(
-                        self.input(
-                            PASSWORD,
-                            Tr::PasswordLabel,
-                            None,
-                            |app| &app.dialogs.connect.ua_password,
-                            |app, v| app.dialogs.connect.ua_password = v,
-                        )
-                        .shrink(),
-                    ),
-            );
-        }
-        fields
+        let trust = self
+            .check(
+                Tr::TrustServerCertCheck,
+                d.ua_trust_server_cert,
+                true,
+                |app| {
+                    let d = &mut app.dialogs.connect;
+                    d.ua_trust_server_cert = !d.ua_trust_server_cert;
+                },
+            )
+            .help(tr(lang, Tr::TrustServerCertTip));
+        stack()
+            .child(pair(policy, mode))
+            .child(pair(timeout, col().w_full().child(trust)))
     }
 
     fn recent(&mut self, protocol: Protocol) -> Option<El> {

@@ -117,7 +117,7 @@ fn show_ua_results(app: &mut App, url: &str) {
 }
 
 #[test]
-fn discovery_selects_a_security_variant_and_shows_only_its_url() {
+fn discovery_keeps_the_exact_url_and_identifies_the_selected_security_variant() {
     use crate::bff::model::{UaSecurityMode, UaSecurityPolicy};
     use rune::rune_json::Value as Node;
     fn find<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
@@ -151,7 +151,13 @@ fn discovery_selects_a_security_variant_and_shows_only_its_url() {
     rt.frame(0.);
     let tree = rt.accessibility_json();
     let field = find(&tree, "ua-found-trigger").unwrap();
-    assert_eq!(field["value"].as_str(), Some(url));
+    let title = field["value"].as_str().unwrap();
+    assert!(title.contains("Long application name"), "{title}");
+    assert!(title.contains("Basic256Sha256"), "{title}");
+    let input = rt
+        .find_by_role_in("ua-url", "textbox", tr(rt.state.app.lang(), Tr::UrlLabel))
+        .unwrap();
+    assert_eq!(input.text.as_deref(), Some(url));
     let d = &rt.state.app.dialogs.connect;
     assert_eq!(d.ua_url, url);
     assert_eq!(d.ua_security_policy, UaSecurityPolicy::Basic256Sha256);
@@ -163,9 +169,9 @@ fn discovery_selects_a_security_variant_and_shows_only_its_url() {
 fn ua_search_button_stops_its_own_search_and_can_restart() {
     use crate::bff::model::Owner;
     for (host, start, other) in [
-        ("localhost", Tr::SearchUaSubnet, Tr::SearchLdsMdns),
-        ("", Tr::SearchUaSubnet, Tr::SearchLdsMdns),
-        ("", Tr::SearchLdsMdns, Tr::SearchUaSubnet),
+        ("localhost", Tr::Search, Tr::SearchLdsMdns),
+        ("", Tr::Search, Tr::SearchLdsMdns),
+        ("", Tr::SearchLdsMdns, Tr::Search),
     ] {
         let mut app = App::new_test();
         app.settings.set_lang(Lang::Ru);
@@ -174,6 +180,9 @@ fn ua_search_button_stops_its_own_search_and_can_restart() {
         app.dialogs.connect.ua_search_host = host.into();
         app.dialogs.connect.ua_lds_host = "localhost".into();
         let mut rt = desktop(app, WINDOW);
+        assert!(rt.find("ua-lds").is_none());
+        rt.click("ua-lds-toggle");
+        assert!(rt.find("ua-lds").is_some());
         for attempt in 0..2 {
             rt.click_by_role("button", tr(Lang::Ru, start));
             if attempt == 1
@@ -230,7 +239,7 @@ fn subnet_search_button_keeps_accepted_servers_when_stopped() {
     assert!(!d.ua_search.busy());
     assert_eq!(d.ua_search_results().len(), 1);
     assert!(
-        !rt.find_by_role("button", tr(Lang::Ru, Tr::SearchUaSubnet))
+        !rt.find_by_role("button", tr(Lang::Ru, Tr::Search))
             .unwrap()
             .disabled
     );
@@ -249,8 +258,13 @@ fn da_search_button_stops_automatic_and_manual_search() {
     rt.click_by_role("button", tr(Lang::Ru, Tr::StopSearch));
     rt.frame(0.);
     assert!(!rt.state.app.dialogs.connect.da_pending);
+    assert!(
+        rt.find_by_role("combobox", tr(Lang::Ru, Tr::FoundServers))
+            .unwrap()
+            .disabled
+    );
     rt.state.app.dialogs.connect.da_host = "localhost".into();
-    rt.click_by_role("button", tr(Lang::Ru, Tr::SearchLan));
+    rt.click_by_role("button", tr(Lang::Ru, Tr::Search));
     rt.frame(0.);
     rt.state.app.on_event_for_test_with_request(
         Owner::Discovery,
@@ -336,11 +350,13 @@ fn ua_results_start_empty_and_a_partial_hit_can_connect_before_scan_finishes() {
     rt.frame(0.);
     assert!(rt.find("ua-found-loading").is_some());
     assert!(rt.find("ua-found-trigger").is_none());
+    let loading_y = rt.find("ua-url").unwrap().1;
     let url = "opc.tcp://127.0.0.1:4840/Plant";
     show_scan_hit(&mut rt.state.app, url, "Controller");
     rt.invalidate();
     rt.frame(0.);
     assert!(rt.find("ua-found-loading").is_none());
+    assert!((rt.find("ua-url").unwrap().1 - loading_y).abs() <= 1.);
     assert!(rt.state.app.dialogs.connect.ua_url.is_empty());
     rt.click("ua-found-trigger");
     show_scan_hit(
@@ -446,9 +462,19 @@ fn render_desktop_gallery() {
     let render = |app: App, file: &str| {
         let mut rt = desktop(app, (width as f32, height as f32));
         if file == "OPCLook-Invalid-Port.png" {
-            rt.click_by_role("button", tr(rt.state.app.lang(), Tr::SearchUaSubnet));
-        } else if file == "OPCLook-Invalid-LDS.png" {
-            rt.click_by_role("button", tr(rt.state.app.lang(), Tr::SearchLdsMdns));
+            rt.click_by_role("button", tr(rt.state.app.lang(), Tr::Search));
+        } else if matches!(
+            file,
+            "OPCLook-Invalid-LDS.png" | "OPCLook-Searching-LDS.png"
+        ) {
+            if rt.find("ua-lds").is_none() {
+                rt.click("ua-lds-toggle");
+            }
+            if file == "OPCLook-Invalid-LDS.png" {
+                rt.click_by_role("button", tr(rt.state.app.lang(), Tr::SearchLdsMdns));
+            }
+        } else if file == "OPCLook-Connect.png" {
+            rt.click("protocol-options");
         } else if file.starts_with("OPCLook-Diagnostics-") {
             watch_tests::diagnostic_scene(&mut rt, file.ends_with("Properties.png"));
         } else if file == "OPCLook-Discovery.png" {
@@ -783,18 +809,12 @@ fn render_desktop_gallery() {
         crate::bff::model::UaSecurityPolicy::Basic256Sha256;
     connect.dialogs.connect.ua_security_mode = crate::bff::model::UaSecurityMode::SignAndEncrypt;
     render(connect, "OPCLook-Connect.png");
-    let mut da = App::new_test();
-    da.settings.set_lang(Lang::Ru);
-    da.settings.view.options.theme = Theme::Light;
-    da.open_connect_dialog();
-    let d = &mut da.dialogs.connect;
-    d.pane = ConnectPane::Da;
-    d.da_explicit = true;
-    d.da_host = "station.invalid".into();
-    d.da_account = "PLANT\\Operator".into();
-    d.da_password = "sample-only".into();
-    d.da_manual = "Plant.Server".into();
-    render(da, "OPCLook-DA-Windows.png");
+    for (pane, name) in [
+        (ConnectPane::Ua, "OPCLook-UA-User.png"),
+        (ConnectPane::Da, "OPCLook-DA-Windows.png"),
+    ] {
+        render(connect_tests::paired_form(pane, Lang::Ru, true), name);
+    }
     for (pane, file, theme) in [
         (ConnectPane::Ua, "OPCLook-Searching-LDS.png", Theme::Light),
         (ConnectPane::Da, "OPCLook-Searching-DA.png", Theme::Light),

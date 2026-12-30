@@ -3,6 +3,165 @@ use crate::app::ConnectPane;
 use crate::bff::model::{CommandKind, EventKind, Owner, Protocol, ServerEntry};
 use crate::settings::{Settings, settings_path};
 
+/// Two views of the same sample station, including the same available history.
+/// Leave capabilities to the actual adapter, including on Linux.
+pub(super) fn paired_form(pane: ConnectPane, lang: Lang, with_user: bool) -> App {
+    use crate::app::{DaHit, UaIdentity};
+    use crate::bff::model::{UaSecurityMode, UaSecurityPolicy};
+    let mut app = App::new_test();
+    app.settings.set_lang(lang);
+    app.settings.view.options.theme = Theme::Light;
+    let host = "station.invalid";
+    let url = "opc.tcp://station.invalid:4840/Line1";
+    let name = "Pump Station";
+    let prog_id = "Plant.Line1.OPC.1";
+    app.settings.remember(&EndpointSpec::da(host, prog_id));
+    app.open_connect_dialog();
+    show_ua_results(&mut app, url);
+    let d = &mut app.dialogs.connect;
+    d.ua_search_results_mut_for_test()[0].application_name = name.into();
+    d.ua_search_host = host.into();
+    d.ua_search_port = "4840".into();
+    d.ua_url = url.into();
+    d.da_host = host.into();
+    d.da_manual = prog_id.into();
+    let hit = DaHit {
+        host: host.into(),
+        server: ServerEntry {
+            id: prog_id.into(),
+            description: name.into(),
+        },
+    };
+    d.da_servers.push(hit.clone());
+    d.da_selected = Some(hit);
+    if with_user {
+        d.ua_security_policy = UaSecurityPolicy::Basic256Sha256;
+        d.ua_security_mode = UaSecurityMode::SignAndEncrypt;
+        d.ua_identity = UaIdentity::UserName;
+        d.ua_user = "Operator".into();
+        d.ua_password = "sample-only".into();
+        d.da_explicit = true;
+        d.da_account = "PLANT\\Operator".into();
+        d.da_password = "sample-only".into();
+    }
+    app.select_connect_pane(pane);
+    app
+}
+
+#[test]
+fn u38_tabs_align_the_same_fields_with_and_without_credentials() {
+    for lang in Lang::ALL {
+        for with_user in [false, true] {
+            let mut rt = desktop(paired_form(ConnectPane::Ua, lang, with_user), WINDOW);
+            let positions = |rt: &Runtime<State>, ua: bool| {
+                let key = |ua_key, da_key| rt.find(if ua { ua_key } else { da_key }).unwrap();
+                let button_y = |label| {
+                    let [_, y, _, h] = rt.find_by_role("button", tr(lang, label)).unwrap().rect;
+                    y + h / 2.
+                };
+                let host = key("ua-host", "da-host");
+                let method = key("ua-identity-trigger", "da-identity-trigger");
+                let found = key("ua-found-trigger", "da-server-trigger");
+                let section = if ua {
+                    Tr::UaProtectionSession
+                } else {
+                    Tr::DaRecentConnections
+                };
+                let [x, _, w, _] = rt.find_by_role("button", tr(lang, section)).unwrap().rect;
+                let arrow = rt.find("protocol-chevron").unwrap().0;
+                assert!(arrow > x + w / 2. && arrow + 7. <= x + w);
+                assert!((host.1 - method.1).abs() <= 1.);
+                assert!((button_y(Tr::Search) - found.1).abs() <= 1.);
+                assert_eq!(
+                    rt.find(if ua { "ua-password" } else { "da-password" })
+                        .is_some(),
+                    with_user
+                );
+                let mut points = vec![
+                    host.1,
+                    method.0,
+                    method.1,
+                    found.0,
+                    found.1,
+                    button_y(Tr::Search),
+                    key("ua-url", "da-progid").1,
+                    rt.find("protocol-options").unwrap().1,
+                    rt.find("profile-mode-trigger").unwrap().1,
+                    button_y(Tr::Connect),
+                ];
+                if with_user {
+                    let user = key("ua-user", "da-account");
+                    let password = key("ua-password", "da-password");
+                    assert!((user.1 - password.1).abs() <= 1.);
+                    points.extend([user.0, user.1, password.0, password.1]);
+                }
+                points
+            };
+            rt.settle_all();
+            rt.frame(0.);
+            let ua = positions(&rt, true);
+            rt.click_by_role("button", tr(lang, Tr::DaTab));
+            rt.settle_all();
+            rt.frame(0.);
+            let da = positions(&rt, false);
+            assert!(
+                ua.iter().zip(&da).all(|(a, b)| (a - b).abs() <= 1.),
+                "{lang:?}, credentials={with_user}: UA {ua:?}, DA {da:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn u38_options_expand_inline_without_replacing_the_manual_url() {
+    let mut rt = desktop(paired_form(ConnectPane::Ua, Lang::Ru, false), WINDOW);
+    let url = rt.state.app.dialogs.connect.ua_url.clone();
+    for open in [true, false] {
+        rt.click("protocol-options");
+        for key in ["ua-policy-trigger", "ua-mode-trigger", "session-timeout"] {
+            assert_eq!(rt.find(key).is_some(), open);
+        }
+        assert_eq!(rt.state.app.dialogs.connect.ua_url, url);
+    }
+    assert!(rt.find("ua-lds").is_none());
+    rt.click("ua-lds-toggle");
+    assert!(rt.find("ua-lds").is_some());
+    rt.click("ua-lds-toggle");
+    assert!(rt.find("ua-lds").is_none());
+    assert_eq!(rt.state.app.dialogs.connect.ua_url, url);
+}
+
+#[test]
+fn u38_lds_url_without_security_does_not_override_the_selected_pair() {
+    use crate::bff::model::{UaNetworkInfo, UaSecurityMode, UaSecurityPolicy};
+    let url = "opc.tcp://discovered.invalid:4840/Line1";
+    for pair in [
+        (UaSecurityPolicy::None, UaSecurityMode::None),
+        (UaSecurityPolicy::Auto, UaSecurityMode::Auto),
+        (
+            UaSecurityPolicy::Basic256Sha256,
+            UaSecurityMode::SignAndEncrypt,
+        ),
+    ] {
+        let mut app = App::new_test();
+        app.open_connect_dialog();
+        let d = &mut app.dialogs.connect;
+        (d.ua_security_policy, d.ua_security_mode) = pair;
+        d.ua_discovered_endpoints = crate::bff::model::UaServerInfo::from(UaNetworkInfo {
+            application_name: "Line 1".into(),
+            application_uri: "urn:fixture".into(),
+            discovery_urls: vec![url.parse().unwrap()],
+        })
+        .endpoints;
+        let mut rt = desktop(app, WINDOW);
+        rt.click("ua-found-trigger");
+        rt.click_by_role("option", url);
+        let d = &rt.state.app.dialogs.connect;
+        assert_eq!(d.ua_url, url);
+        assert_eq!((d.ua_security_policy, d.ua_security_mode), pair);
+    }
+}
+
 #[test]
 fn da_explicit_identity_cancels_combined_search_and_never_retargets_a_password() {
     let mut app = App::new_test();
@@ -25,13 +184,13 @@ fn da_explicit_identity_cancels_combined_search_and_never_retargets_a_password()
         ("da-account", "PLANT\\Operator"),
         ("da-password", "transient-marker"),
     ] {
-        assert!(disabled(&rt, Tr::SearchLan));
+        assert!(disabled(&rt, Tr::Search));
         assert!(disabled(&rt, Tr::Connect));
         rt.click(field);
         rt.key(KeyEvent::from(Key::Text(value.into())));
         rt.frame(0.);
     }
-    assert!(!disabled(&rt, Tr::SearchLan));
+    assert!(!disabled(&rt, Tr::Search));
     assert!(!disabled(&rt, Tr::Connect));
     assert!(!format!("{:?}", rt.accessibility_json()).contains("transient-marker"));
     rt.click("da-host");
@@ -66,6 +225,8 @@ fn u35_da_reply_preserves_manual_and_recent_targets() {
         let lang = app.lang();
         let mut rt = desktop(app, WINDOW);
         if history {
+            assert!(rt.find("recent-endpoint-trigger").is_none());
+            rt.click("protocol-options");
             rt.click("recent-endpoint-trigger");
             rt.frame(0.);
             rt.click_by_role("option", &recent.display_name());
@@ -134,11 +295,11 @@ fn u35_da_progid_has_its_own_accessible_name() {
 fn u35_invalid_search_keeps_results_url_and_credentials() {
     let saved = "opc.tcp://localhost:5000/Plant";
     for (host, port, lds, button) in [
-        ("localhost", "0", "", Tr::SearchUaSubnet),
-        ("localhost", "65536", "", Tr::SearchUaSubnet),
-        ("localhost", "abc", "", Tr::SearchUaSubnet),
+        ("localhost", "0", "", Tr::Search),
+        ("localhost", "65536", "", Tr::Search),
+        ("localhost", "abc", "", Tr::Search),
         ("", "", "host:0", Tr::SearchLdsMdns),
-        ("", "", "host:0", Tr::SearchUaSubnet),
+        ("", "", "host:0", Tr::Search),
     ] {
         let mut app = App::new_test();
         app.open_connect_dialog();
@@ -153,6 +314,9 @@ fn u35_invalid_search_keeps_results_url_and_credentials() {
         let before = app.dispatched_for_test().len();
         let lang = app.lang();
         let mut rt = desktop(app, (1280., 720.));
+        if !lds.is_empty() && rt.find("ua-lds").is_none() {
+            rt.click("ua-lds-toggle");
+        }
         assert!(
             rt.find_by_role("button", tr(lang, button))
                 .unwrap()

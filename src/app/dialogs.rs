@@ -145,9 +145,9 @@ pub struct ConnectDialog {
     pub ua_result_epoch: u64,
     /// Request keyboard focus for the primary field on the next populated frame.
     pub focus_pending: bool,
-    /// UA: chosen security policy (typed; `Auto` default).
+    /// UA: chosen security policy for this connection.
     pub ua_security_policy: UaSecurityPolicy,
-    /// UA: chosen message security mode (typed; `Auto` default).
+    /// UA: chosen message security mode for this connection.
     pub ua_security_mode: UaSecurityMode,
     /// UA: the endpoints discovered for the current host/port (populated after
     /// «Поиск» or when the host/port combo changes). Drives the two combos.
@@ -228,6 +228,7 @@ impl ConnectDialog {
 
 impl Default for ConnectDialog {
     fn default() -> Self {
+        let ua = crate::settings::UaPrefs::default();
         Self {
             open: false,
             ua_acquisition: Some(crate::bff::model::AcquisitionConfig::ua_default()),
@@ -248,17 +249,17 @@ impl Default for ConnectDialog {
             error: None,
             ua_search_host: String::new(),
             ua_search_port: String::new(),
-            ua_lds_host: String::new(),
+            ua_lds_host: ua.ua_lds_host,
             ua_search: UaSearch::Idle,
             ua_search_results: Vec::new(),
             ua_result_epoch: 0,
             focus_pending: false,
-            ua_security_policy: UaSecurityPolicy::Auto,
-            ua_security_mode: UaSecurityMode::Auto,
+            ua_security_policy: ua.ua_security_policy,
+            ua_security_mode: ua.ua_security_mode,
             ua_discovered_endpoints: Vec::new(),
-            ua_trust_server_cert: crate::settings::default_trust_server_cert(),
+            ua_trust_server_cert: ua.ua_trust_server_cert,
             ua_identity: UaIdentity::Anonymous,
-            ua_session_timeout: crate::settings::default_session_timeout(),
+            ua_session_timeout: ua.ua_session_timeout_ms,
             ua_scan_checked: 0,
             ua_scan_total: 0,
             ua_scan_found: 0,
