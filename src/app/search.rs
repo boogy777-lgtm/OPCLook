@@ -34,6 +34,14 @@ impl ConnectDialog {
 impl App {
     pub fn discover_da(&mut self, host: String) {
         self.dialogs.connect.da_discovery_started = true;
+        let da_auth = match self.dialogs.connect.da_credentials() {
+            Ok(auth) if auth.is_none() || host == self.dialogs.connect.da_host.trim() => auth,
+            invalid => {
+                let key = invalid.err().unwrap_or(Tr::DaRemoteHostRequired);
+                self.dialogs.connect.error = Some(tr(self.lang(), key).to_owned());
+                return;
+            }
+        };
         self.dialogs.connect.da_pending = true;
         self.dialogs.connect.error = None;
         let host_suffix = if host.is_empty() {
@@ -44,7 +52,10 @@ impl App {
         self.journal.info_l(Tr::ReqServerList, &[&host_suffix]);
         if let Err(error) = self.send_da_prepared(
             Owner::Discovery,
-            CommandKind::Discover { host: host.clone() },
+            CommandKind::Discover {
+                host: host.clone(),
+                da_auth,
+            },
             PendingCtx::Host(host),
         ) {
             let message = error.localized(self.lang());
@@ -86,6 +97,11 @@ impl App {
     /// per-host `Servers` events arrive.
     pub fn discover_da_all(&mut self) {
         self.cancel_da_discovery();
+        // Never fan out a typed password across the recent-host list.
+        if self.dialogs.connect.da_explicit {
+            self.restart_da_discovery(self.dialogs.connect.da_host.trim().to_owned());
+            return;
+        }
         // Without an explicitly selected adapter only this computer is
         // discovered; remote search/connect is an explicit error instead of a
         // silent fallback to the default route.
@@ -94,7 +110,7 @@ impl App {
             self.settings
                 .recent_endpoints
                 .iter()
-                .filter(|e| e.protocol == Protocol::OpcDa)
+                .filter(|e| e.protocol == Protocol::OpcDa && e.user.is_empty())
                 .map(|e| e.host.trim().to_string())
                 .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("localhost") && h != ".")
                 .collect()

@@ -33,6 +33,7 @@ windows = { version = "0.61.3", features = [
     "Win32_Networking_WinSock", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.61"
+zeroize = "1"
 
 [dev-dependencies]
 stats_alloc = "0.1.10"

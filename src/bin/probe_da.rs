@@ -10,6 +10,7 @@ fn main() -> Result<(), String> {
         owner: opclook::bff::model::Owner::Discovery,
         protocol: Protocol::OpcDa,
         kind: CommandKind::Discover {
+            da_auth: None,
             host: String::new(),
         },
     })?;

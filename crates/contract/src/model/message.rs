@@ -227,6 +227,7 @@ pub enum BackendMsg {
         detail: String,
     },
     // ---- DA connect / browse / test ----
+    DaAuthenticationFailed,
     DaProgIdMissing,
     DaNoOpcServer {
         code: i32,
@@ -612,6 +613,36 @@ pub enum BackendMsg {
 }
 
 impl BackendMsg {
+    /// A rejected Windows identity must not be replayed until account lockout.
+    /// Use native status codes only. Error strings are localized and may be vendor-controlled.
+    pub fn da_auth_denied(&self) -> bool {
+        match self {
+            Self::DaAuthenticationFailed => true,
+            Self::DaHresult { code, .. }
+            | Self::DaNoOpcServer { code, .. }
+            | Self::DaGroupCreateFailed { code, .. }
+            | Self::DaLinkLost { code, .. }
+            | Self::DaServerListHostUnavailable { code, .. } => matches!(
+                *code as u32,
+                0x8007_0005 // E_ACCESSDENIED
+                | 0x8007_0056 // ERROR_INVALID_PASSWORD
+                | 0x8007_052E..=0x8007_0533 // logon failure, restrictions, expired password, disabled account
+                | 0x8007_0569 // ERROR_LOGON_TYPE_NOT_GRANTED
+                | 0x8007_0701 // ERROR_ACCOUNT_EXPIRED
+                | 0x8007_0773 // ERROR_PASSWORD_MUST_CHANGE
+                | 0x8007_0775 // ERROR_ACCOUNT_LOCKED_OUT
+                | 0x8009_030C..=0x8009_030E // SSPI denied, unknown or missing credentials
+            ),
+            Self::DaClsidResolveFailed { remote, .. } => remote.da_auth_denied(),
+            Self::DaOpcEnumUnavailable { cause, .. }
+            | Self::DaServerListFailed { cause }
+            | Self::SubscriptionProblem { cause }
+            | Self::Context { cause, .. } => cause.da_auth_denied(),
+            Self::Lines(lines) => lines.iter().any(Self::da_auth_denied),
+            _ => false,
+        }
+    }
+
     /// Already-final text shown as it is.
     pub fn raw(text: impl Into<String>) -> Self {
         Self::Raw(text.into())
@@ -628,5 +659,31 @@ impl BackendMsg {
             context: context.into(),
             cause: Box::new(cause),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn da_auth_denied_uses_the_remote_native_error_even_inside_opcenum() {
+        let failure = |code: u32| BackendMsg::DaClsidResolveFailed {
+            host: "server".into(),
+            prog_id: "Vendor.Server".into(),
+            remote: Box::new(BackendMsg::DaOpcEnumUnavailable {
+                host: "server".into(),
+                cause: Box::new(BackendMsg::DaHresult {
+                    code: code as i32,
+                    detail: String::new(),
+                    server: None,
+                }),
+            }),
+            local: Box::new(BackendMsg::DaAuthenticationFailed),
+        };
+        for code in [0x8007_0005, 0x8007_052E, 0x8007_0775, 0x8009_030C] {
+            assert!(failure(code).da_auth_denied());
+        }
+        assert!(!failure(0x8007_06BA).da_auth_denied());
+        assert!(!BackendMsg::raw("0x80070005").da_auth_denied());
     }
 }

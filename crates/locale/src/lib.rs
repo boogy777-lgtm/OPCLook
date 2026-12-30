@@ -521,6 +521,14 @@ translation_keys! {
     // ---- Connect dialog ----
     ConnectToServer,
     DaTab,
+    DaWindowsAccount,
+    DaCurrentAccount,
+    DaOtherAccount,
+    DaAccountHint,
+    DaRemoteHostRequired,
+    DaCredentialsRequired,
+    DaSessionPassword,
+    DaAuthenticationFailed,
     UaTab,
     DaServersList,
     FoundServers,
@@ -1662,6 +1670,18 @@ fn ru(key: Tr) -> &'static str {
         // ---- Connect dialog ----
         ConnectToServer => "Подключение к OPC-серверу",
         DaTab => "OPC DA (COM)",
+        DaWindowsAccount => "Учётная запись Windows",
+        DaCurrentAccount => "Текущая",
+        DaOtherAccount => "Другая",
+        DaAccountHint => "SCADA-PC\\Operator",
+        DaRemoteHostRequired => "Укажите имя или IP-адрес удалённого компьютера.",
+        DaCredentialsRequired => {
+            "Введите имя в формате ПК\\пользователь, ДОМЕН\\пользователь или user@domain и пароль."
+        }
+        DaSessionPassword => "Пароль используется при переподключении и не сохраняется на диске.",
+        DaAuthenticationFailed => {
+            "Не удалось применить учётные данные Windows. Проверьте имя пользователя, пароль и разрешения DCOM."
+        }
         UaTab => "OPC UA",
         DaServersList => "Список OPC серверов:",
         FoundServers => "Найденные серверы",
@@ -2666,6 +2686,16 @@ fn en(key: Tr) -> &'static str {
         // ---- Connect dialog ----
         ConnectToServer => "Connect to OPC server",
         DaTab => "OPC DA (COM)",
+        DaWindowsAccount => "Windows account",
+        DaCurrentAccount => "Current",
+        DaOtherAccount => "Other",
+        DaAccountHint => "SCADA-PC\\Operator",
+        DaRemoteHostRequired => "Enter the remote computer name or IP address.",
+        DaCredentialsRequired => "Enter PC\\user, DOMAIN\\user or user@domain and a password.",
+        DaSessionPassword => "The password is used for reconnects and is never saved to disk.",
+        DaAuthenticationFailed => {
+            "Could not apply Windows credentials. Check the user name, password and DCOM permissions."
+        }
         UaTab => "OPC UA",
         DaServersList => "OPC servers list:",
         FoundServers => "Found servers",
@@ -3614,6 +3644,14 @@ fn zh(key: Tr) -> &'static str {
         // ---- Connect dialog ----
         ConnectToServer => "连接到 OPC 服务器",
         DaTab => "OPC DA (COM)",
+        DaWindowsAccount => "Windows 帐户",
+        DaCurrentAccount => "当前帐户",
+        DaOtherAccount => "其他帐户",
+        DaAccountHint => "SCADA-PC\\Operator",
+        DaRemoteHostRequired => "请输入远程计算机名称或 IP 地址。",
+        DaCredentialsRequired => "请输入计算机名\\用户名、域名\\用户名或 user@domain 及密码。",
+        DaSessionPassword => "密码用于重新连接，不会保存到磁盘。",
+        DaAuthenticationFailed => "无法使用 Windows 凭据。请检查用户名、密码和 DCOM 权限。",
         UaTab => "OPC UA",
         DaServersList => "OPC 服务器列表:",
         FoundServers => "找到的服务器",
@@ -4505,6 +4543,7 @@ pub fn backend_text(lang: Lang, msg: &BackendMsg) -> String {
             "未设置 DCOM 安全参数（进程已配置）：{detail}"
         ),
         // ---- DA connect / browse / test ----
+        M::DaAuthenticationFailed => tr(lang, Tr::DaAuthenticationFailed).to_owned(),
         M::DaProgIdMissing => l!(
             lang,
             "не указан программный идентификатор сервера",
@@ -5615,6 +5654,7 @@ mod tests {
                 },
                 vec!["§detail§"],
             ),
+            (BackendMsg::DaAuthenticationFailed, vec![]),
             (BackendMsg::DaProgIdMissing, vec![]),
             (
                 BackendMsg::DaNoOpcServer {

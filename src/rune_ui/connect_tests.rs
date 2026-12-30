@@ -4,6 +4,51 @@ use crate::bff::model::{CommandKind, EventKind, Owner, Protocol, ServerEntry};
 use crate::settings::{Settings, settings_path};
 
 #[test]
+fn da_explicit_identity_cancels_combined_search_and_never_retargets_a_password() {
+    let mut app = App::new_test();
+    app.record_dispatches_for_test();
+    app.open_connect_dialog();
+    app.select_connect_pane(ConnectPane::Da);
+    app.dialogs.connect.da_manual = "Plant.Server".into();
+    let lang = app.lang();
+    let mut rt = desktop(app, WINDOW);
+    assert!(rt.state.app.dialogs.connect.da_pending);
+    rt.click("da-identity-trigger");
+    rt.frame(0.);
+    rt.click_by_role("option", tr(lang, Tr::DaOtherAccount));
+    rt.frame(0.);
+    assert!(!rt.state.app.dialogs.connect.da_pending);
+    let disabled =
+        |rt: &Runtime<State>, label| rt.find_by_role("button", tr(lang, label)).unwrap().disabled;
+    for (field, value) in [
+        ("da-host", "station.invalid"),
+        ("da-account", "PLANT\\Operator"),
+        ("da-password", "transient-marker"),
+    ] {
+        assert!(disabled(&rt, Tr::SearchLan));
+        assert!(disabled(&rt, Tr::Connect));
+        rt.click(field);
+        rt.key(KeyEvent::from(Key::Text(value.into())));
+        rt.frame(0.);
+    }
+    assert!(!disabled(&rt, Tr::SearchLan));
+    assert!(!disabled(&rt, Tr::Connect));
+    assert!(!format!("{:?}", rt.accessibility_json()).contains("transient-marker"));
+    rt.click("da-host");
+    rt.key(KeyEvent::from(Key::Text("x".into())));
+    rt.frame(0.);
+    assert!(rt.state.app.dialogs.connect.da_password.is_empty());
+    assert!(disabled(&rt, Tr::Connect));
+    rt.click("da-password");
+    rt.key(KeyEvent::from(Key::Text("second-marker".into())));
+    rt.frame(0.);
+    rt.click_by_role("button", tr(lang, Tr::Cancel));
+    rt.frame(0.);
+    let d = &rt.state.app.dialogs.connect;
+    assert!(!d.open && !d.da_explicit && d.da_account.is_empty() && d.da_password.is_empty());
+}
+
+#[test]
 fn u35_da_reply_preserves_manual_and_recent_targets() {
     for history in [false, true] {
         let mut app = App::new_test();

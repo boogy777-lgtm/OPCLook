@@ -1,6 +1,6 @@
 [package]
 name = "opclook"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 autobins = false
 rust-version = "1.99"
@@ -61,6 +61,7 @@ chrono = "0.4"
 rfd = "0.15"
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "285d8f17119505255758223823419e1d17cfd238", default-features = false, features = ["net"] }
 semver = "1"
+zeroize = "1"
 tempfile = "3"
 
 [workspace.dependencies]

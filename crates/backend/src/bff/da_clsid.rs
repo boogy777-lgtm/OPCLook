@@ -57,29 +57,33 @@ pub fn resolve_clsid<L: ClsidLookup>(
     }
 }
 
-/// CLSIDs seen while enumerating servers, keyed by (host, ProgID). The model
+/// CLSIDs seen while enumerating servers, keyed by (host, ProgID, Windows account). The model
 /// carries no CLSID, so the connect step recovers it from here.
 #[derive(Default)]
 pub struct DiscoveredClsids {
-    map: HashMap<(String, String), u128>,
+    map: HashMap<(String, String, Option<String>), u128>,
 }
 
 impl DiscoveredClsids {
-    fn key(host: &str, prog_id: &str) -> (String, String) {
+    fn key(host: &str, prog_id: &str, account: Option<&str>) -> (String, String, Option<String>) {
         let host = if is_local_host(host) {
             String::new()
         } else {
             host.trim().to_lowercase()
         };
-        (host, prog_id.trim().to_lowercase())
+        (
+            host,
+            prog_id.trim().to_lowercase(),
+            account.map(str::to_lowercase),
+        )
     }
 
-    pub fn remember(&mut self, host: &str, prog_id: &str, clsid: u128) {
-        self.map.insert(Self::key(host, prog_id), clsid);
+    pub fn remember(&mut self, host: &str, prog_id: &str, account: Option<&str>, clsid: u128) {
+        self.map.insert(Self::key(host, prog_id, account), clsid);
     }
 
-    pub fn get(&self, host: &str, prog_id: &str) -> Option<u128> {
-        self.map.get(&Self::key(host, prog_id)).copied()
+    pub fn get(&self, host: &str, prog_id: &str, account: Option<&str>) -> Option<u128> {
+        self.map.get(&Self::key(host, prog_id, account)).copied()
     }
 }
 
@@ -187,10 +191,19 @@ mod tests {
     #[test]
     fn discovered_clsids_are_keyed_case_insensitively_and_local_hosts_merge() {
         let mut cache = DiscoveredClsids::default();
-        cache.remember("PLC-1", "Vendor.Server.1", 7);
-        assert_eq!(cache.get(" plc-1 ", "vendor.server.1"), Some(7));
-        assert_eq!(cache.get("plc-2", "vendor.server.1"), None);
-        cache.remember("localhost", "Local.Server", 9);
-        assert_eq!(cache.get("", "local.server"), Some(9));
+        cache.remember("PLC-1", "Vendor.Server.1", None, 7);
+        cache.remember("PLC-1", "Vendor.Server.1", Some(r"PLC-1\Reader"), 8);
+        assert_eq!(
+            cache.get("PLC-1", "Vendor.Server.1", Some(r"plc-1\reader")),
+            Some(8)
+        );
+        assert_eq!(
+            cache.get("PLC-1", "Vendor.Server.1", Some(r"plc-1\other")),
+            None
+        );
+        assert_eq!(cache.get(" plc-1 ", "vendor.server.1", None), Some(7));
+        assert_eq!(cache.get("plc-2", "vendor.server.1", None), None);
+        cache.remember("localhost", "Local.Server", None, 9);
+        assert_eq!(cache.get("", "local.server", None), Some(9));
     }
 }

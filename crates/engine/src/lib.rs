@@ -9,6 +9,8 @@
 //! ```compile_fail
 //! use opclook_engine::metadata::Gateway;
 //! ```
+#[cfg(windows)]
+pub use opclook_backend::bff::da::initialize_com_security;
 pub mod constants;
 mod lifecycle;
 mod ua_schedule;
@@ -747,13 +749,15 @@ impl<C> Engine<C> {
                 DaRouteError::HelperUnavailable(format!("invalid acquisition: {e:?}"))
             })?;
         }
-        let host = match (&kind, owner) {
+        let (host, remote_only) = match (&kind, owner) {
             (CommandKind::Connect { endpoint }, Owner::Session(_))
                 if endpoint.protocol == Protocol::OpcDa =>
             {
-                endpoint.host.clone()
+                (endpoint.host.clone(), endpoint.da_auth.is_some())
             }
-            (CommandKind::Discover { host }, Owner::Discovery) => host.clone(),
+            (CommandKind::Discover { host, da_auth }, Owner::Discovery) => {
+                (host.clone(), da_auth.is_some())
+            }
             _ => {
                 return Err(DaRouteError::HelperUnavailable(
                     "invalid DA route operation".into(),
@@ -774,6 +778,7 @@ impl<C> Engine<C> {
             host,
             options.adapter,
             options.local_addresses,
+            remote_only,
             options.deadline,
         )?;
         self.next = id.successor();
@@ -2453,6 +2458,18 @@ impl<C> Engine<C> {
                 }
                 _ => {}
             }
+            // On a Windows logon rejection wait for a manual retry. Replaying a
+            // stale password on a timer could lock out the account.
+            if schedule
+                && view.endpoint.protocol == Protocol::OpcDa
+                && view.endpoint.da_auth.is_some()
+                && let EventKind::Error { message, .. }
+                | EventKind::Disconnected { reason: message } = &event.kind
+                && message.da_auth_denied()
+            {
+                view.reconnect = ReconnectState::Stopped;
+                schedule = false;
+            }
         }
         if schedule {
             self.schedule_reconnect(session, Instant::now());
@@ -2938,6 +2955,7 @@ impl<C> Engine<C> {
             "127.0.0.1".into(),
             None,
             vec![],
+            false,
             Instant::now() + Duration::from_secs(2),
         )?;
         match owner.into() {
@@ -2961,6 +2979,14 @@ impl<C> Engine<C> {
     #[cfg(feature = "test-support")]
     pub fn limit_dispatch_for_test(&self, accepted: usize) {
         self.test_dispatch_limit.set(Some(accepted));
+    }
+    #[cfg(feature = "test-support")]
+    pub fn queued_da_for_test(&self, owner: impl Into<Owner>) -> Option<&CommandKind> {
+        let owner = owner.into();
+        self.deferred_routes
+            .iter()
+            .find(|job| job.owner == owner)
+            .map(|job| &job.kind)
     }
     #[cfg(feature = "test-support")]
     pub fn dispatched_for_test(&self) -> Vec<Command> {
@@ -5866,6 +5892,7 @@ mod tests {
         let result = engine.prepare_da(
             Owner::Discovery,
             CommandKind::Discover {
+                da_auth: None,
                 host: String::new(),
             },
             (),
@@ -5896,6 +5923,53 @@ mod tests {
         assert!(result.is_err());
         assert!(engine.session(sid(1)).is_none());
     }
+    #[test]
+    fn explicit_credentials_reject_local_nic_for_discovery_and_connect_before_dispatch() {
+        let mut engine = Engine::<()>::default();
+        let host = "192.0.2.7";
+        let local: IpAddr = host.parse().unwrap();
+        let auth = opclook_contract::model::DaCredentials::new(r"PLANT\reader", "sample").unwrap();
+        let mut endpoint = EndpointSpec::da(host, "Vendor.Server");
+        endpoint.set_da_auth(Some(auth.clone()));
+        for (target, kind) in [
+            (
+                Owner::Discovery,
+                CommandKind::Discover {
+                    host: host.into(),
+                    da_auth: Some(auth),
+                },
+            ),
+            (owner(1), CommandKind::Connect { endpoint }),
+        ] {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let request = engine
+                .prepare_da(
+                    target,
+                    kind,
+                    (),
+                    RouteOptions {
+                        adapter: None,
+                        local_addresses: vec![local],
+                        deadline,
+                    },
+                )
+                .unwrap();
+            let event = loop {
+                if let Some(event) = engine.try_recv() {
+                    break event;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            };
+            assert_eq!(event.owner, target);
+            assert_eq!(event.origin, Origin::Reply(request));
+            assert!(matches!(&event.kind, EventKind::Error {
+                message: BackendMsg::DaRoute(DaRouteError::InvalidTarget(ip)), ..
+            } if *ip == local));
+            engine.accept(&event).unwrap();
+        }
+    }
+
     #[test]
     fn cancelled_route_preparation_never_dispatches_late_connect() {
         let mut engine = Engine::<()>::default();
@@ -7537,6 +7611,63 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn da_auth_rejection_stops_only_the_affected_explicit_session() {
+        let mut engine = Engine::<()>::default();
+        engine.set_auto_reconnect(true);
+        let now = Instant::now();
+        for (id, explicit, code) in [
+            (1, true, 0x8007_052Eu32), // bad password
+            (2, true, 0x8007_06BA),    // RPC unavailable
+            (3, false, 0x8007_0005),   // current Windows identity
+        ] {
+            let mut endpoint = EndpointSpec::da("plant", "Vendor.Server");
+            if explicit {
+                endpoint.set_da_auth(opclook_contract::model::DaCredentials::new(
+                    r"PLANT\reader",
+                    "sample",
+                ));
+            }
+            let mut view = SessionRuntime::new(endpoint, now);
+            view.reconnect = ReconnectState::Waiting {
+                at: now,
+                attempt: 1,
+            };
+            view.connection_id = Some(rid(id));
+            engine.sessions.insert(sid(id), view);
+            engine.requests.insert(
+                (owner(id), rid(id)),
+                PendingRequest::new(Operation::Connect, now, ()),
+            );
+            engine
+                .accept(&Event {
+                    origin: Origin::Reply(rid(id)),
+                    owner: owner(id),
+                    kind: EventKind::Error {
+                        operation: Operation::Connect,
+                        message: BackendMsg::DaHresult {
+                            code: code as i32,
+                            detail: String::new(),
+                            server: None,
+                        },
+                    },
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            engine.session(sid(1)).unwrap().reconnect,
+            ReconnectState::Stopped
+        );
+        for id in [2, 3] {
+            assert_eq!(engine.session(sid(id)).unwrap().reconnect.attempt(), 2);
+        }
+        engine.resume_reconnect(sid(1));
+        assert_eq!(
+            engine.session(sid(1)).unwrap().reconnect,
+            ReconnectState::Idle
+        );
+    }
+
     #[test]
     fn duplicate_disconnect_does_not_advance_retry_but_failed_attempt_does() {
         let mut engine = Engine::<()>::default();

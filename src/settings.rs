@@ -423,9 +423,13 @@ impl Settings {
         self.recent_endpoints.retain(|e| {
             !(e.protocol == endpoint.protocol
                 && e.address == endpoint.address
-                && e.host == endpoint.host)
+                && e.host == endpoint.host
+                && (e.protocol != crate::bff::model::Protocol::OpcDa
+                    || e.user.to_lowercase() == endpoint.user.to_lowercase()))
         });
-        self.recent_endpoints.insert(0, endpoint.clone());
+        let mut recent = endpoint.clone();
+        recent.da_auth = None;
+        self.recent_endpoints.insert(0, recent);
         self.recent_endpoints
             .truncate(crate::constants::RECENT_ENDPOINTS_LIMIT);
         match endpoint.protocol {

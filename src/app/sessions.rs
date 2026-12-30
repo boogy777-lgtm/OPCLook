@@ -19,6 +19,7 @@ enum EndpointKey {
     Da {
         host: String,
         address: String,
+        account: String,
         acquisition: Option<crate::bff::model::AcquisitionConfig>,
     },
     Ua {
@@ -30,10 +31,8 @@ enum EndpointKey {
 }
 
 impl App {
-    /// Unique identity used for endpoint deduplication. Two sessions are the
-    /// same container iff they share the protocol and the address (ProgID for
-    /// DA, endpoint URL for UA); the DA `host` is just a computer-name filter,
-    /// not part of the server's identity.
+    /// DA sessions are specific to their host, ProgID, Windows identity and
+    /// acquisition profile. A new password for that identity reopens its own tab.
     ///
     /// V2: a UA endpoint is the URL together with its security policy and
     /// mode (as the server tree lists them), so two endpoints of one server
@@ -44,6 +43,7 @@ impl App {
             Protocol::OpcDa => EndpointKey::Da {
                 host: endpoint.host.trim().to_ascii_lowercase(),
                 address: endpoint.address.trim().to_ascii_lowercase(),
+                account: endpoint.user.to_lowercase(),
                 acquisition: endpoint.acquisition.clone(),
             },
             Protocol::OpcUa => {
@@ -70,6 +70,15 @@ impl App {
     /// Return false when the requested operation was rejected so the caller
     /// can keep its dialog open and show the error.
     pub fn open_tab_for_endpoint(&mut self, endpoint: EndpointSpec) -> bool {
+        if endpoint.protocol == Protocol::OpcDa && !endpoint.da_auth_valid() {
+            let message = tr(self.lang(), Tr::DaCredentialsRequired).to_owned();
+            self.status.clone_from(&message);
+            self.journal.error(message.clone());
+            if self.dialogs.connect.open {
+                self.dialogs.connect.error = Some(message);
+            }
+            return false;
+        }
         if self.settings.legacy_migration_failed && endpoint.acquisition.is_none() {
             let message = tr(self.lang(), Tr::SettingsAcquisitionMigrationBlocked).to_string();
             self.status.clone_from(&message);
@@ -127,6 +136,9 @@ impl App {
                         updated.ua_bind.clone_from(&view.endpoint().ua_bind);
                         view.update_endpoint(updated);
                     }
+                } else if view.endpoint().da_auth != endpoint.da_auth {
+                    view.update_endpoint(endpoint);
+                    reconfigure = true;
                 }
             }
             self.active_session = Some(id);

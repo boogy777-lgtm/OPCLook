@@ -100,7 +100,7 @@ impl Form<'_> {
             .child(self.note(format!(
                 "{} {} ({})",
                 tr(self.lang, Tr::ServerLabel),
-                view.endpoint().display_name(),
+                view.endpoint().session_label(),
                 view.protocol()
             )))
             .child(self.note(fmt(self.lang, Tr::WriteTargetCount, &[&total])));

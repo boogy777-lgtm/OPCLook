@@ -783,6 +783,18 @@ fn render_desktop_gallery() {
         crate::bff::model::UaSecurityPolicy::Basic256Sha256;
     connect.dialogs.connect.ua_security_mode = crate::bff::model::UaSecurityMode::SignAndEncrypt;
     render(connect, "OPCLook-Connect.png");
+    let mut da = App::new_test();
+    da.settings.set_lang(Lang::Ru);
+    da.settings.view.options.theme = Theme::Light;
+    da.open_connect_dialog();
+    let d = &mut da.dialogs.connect;
+    d.pane = ConnectPane::Da;
+    d.da_explicit = true;
+    d.da_host = "station.invalid".into();
+    d.da_account = "PLANT\\Operator".into();
+    d.da_password = "sample-only".into();
+    d.da_manual = "Plant.Server".into();
+    render(da, "OPCLook-DA-Windows.png");
     for (pane, file, theme) in [
         (ConnectPane::Ua, "OPCLook-Searching-LDS.png", Theme::Light),
         (ConnectPane::Da, "OPCLook-Searching-DA.png", Theme::Light),
