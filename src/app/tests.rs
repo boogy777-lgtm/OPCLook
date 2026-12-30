@@ -815,6 +815,21 @@ fn add_children_yields_to_periodic_poll_between_browse_requests() {
 }
 
 #[test]
+fn fresh_connection_uses_none_and_the_current_windows_account() {
+    use crate::bff::model::{UaSecurityMode, UaSecurityPolicy};
+
+    let mut app = App::new_test();
+    app.open_connect_dialog();
+    let d = &app.dialogs.connect;
+    assert_eq!(d.ua_security_policy, UaSecurityPolicy::None);
+    assert_eq!(d.ua_security_mode, UaSecurityMode::None);
+    assert_eq!(d.ua_identity, UaIdentity::Anonymous);
+    assert!(!d.ua_trust_server_cert);
+    assert!(!d.da_explicit);
+    assert!(d.da_credentials().unwrap().is_none());
+}
+
+#[test]
 fn da_search_preserves_host_for_duplicate_progid() {
     use crate::bff::model::ServerEntry;
     let mut app = App::new_test();
@@ -1137,7 +1152,9 @@ fn network_hits_are_selectable_while_host_reply_is_pending() {
         AdvertisedMode, AdvertisedPolicy, UaEndpointInfo, UaSecurityMode, UaSecurityPolicy,
         UaServerInfo,
     };
-    let mut app = App::new_test();
+    let saved: Settings =
+        serde_json::from_str(r#"{"ua_security_policy":"Auto","ua_security_mode":"Auto"}"#).unwrap();
+    let mut app = App::new_test_with_settings(saved);
     app.open_connect_dialog();
     let (host, network) = start_recorded_auto(&mut app);
     let first = "opc.tcp://10.1.0.5:4840/Plant";

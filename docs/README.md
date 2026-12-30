@@ -1,4 +1,4 @@
-# Документация OPCLook 0.6.0
+# Документация OPCLook 0.6.1
 
 | Задача | Раздел |
 |---|---|
@@ -12,10 +12,10 @@
 | Найти границу между Rune, движком и библиотеками OPC | [Архитектура](rune-rust-opc.md) |
 | Отследить доработки Watch и OPC DA | [План и трекер U26–U31](watch-opc-da-plan.md) |
 | Оценить результаты испытаний и ограничения | [Статус](status.md) и [матрица проверок](test-matrix.md) |
-| Посмотреть изменения в выпуске | [Примечания к версии](releases/0.6.0.md) и [журнал](devlog.md) |
+| Посмотреть изменения в выпуске | [Примечания к версии](releases/0.6.1.md) и [журнал](devlog.md) |
 
 ## Интерфейс Rune
 
-[Тёмная тема](screenshots/rune/OPCLook-Monitor.png) · [Светлая тема](screenshots/rune/OPCLook-Light.png) · [Подключение](screenshots/rune/OPCLook-Connect.png) · [Настройки](screenshots/rune/OPCLook-Settings.png)
+[Тёмная тема](screenshots/rune/OPCLook-Monitor.png) · [Светлая тема](screenshots/rune/OPCLook-Light.png) · [Подключение OPC UA](screenshots/rune/OPCLook-Connect.png) · [Подключение OPC DA](screenshots/rune/OPCLook-DA-Windows.png) · [Настройки](screenshots/rune/OPCLook-Settings.png)
 
 [Архив разработки](archive/README.md) сохраняет старые планы, отчёты и изображения. [Испытательные материалы](testing/README.md) содержат исходные данные проверок и инструменты для разработчиков.

@@ -693,8 +693,8 @@ fn desktop_ua_discovers_connects_browses_and_reads_a_live_variable() {
         .expect("sample server advertises None");
     d.ua_url = selected.url.as_str().to_owned();
     // Keep both defaults, as in the dialog before a user touches either selector.
-    assert_eq!(d.ua_security_policy, UaSecurityPolicy::Auto);
-    assert_eq!(d.ua_security_mode, UaSecurityMode::Auto);
+    assert_eq!(d.ua_security_policy, UaSecurityPolicy::None);
+    assert_eq!(d.ua_security_mode, UaSecurityMode::None);
     assert!(app.validate_ua_security());
     let d = &app.dialogs.connect;
     let mut endpoint = EndpointSpec::ua(&d.ua_url);

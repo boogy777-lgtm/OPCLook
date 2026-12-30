@@ -309,8 +309,10 @@ impl Default for UaPrefs {
         Self {
             ua_trust_server_cert: default_trust_server_cert(),
             ua_session_timeout_ms: default_session_timeout(),
-            ua_security_policy: UaSecurityPolicy::Auto,
-            ua_security_mode: UaSecurityMode::Auto,
+            // The new connection form starts with None/None. EndpointSpec keeps
+            // its own defaults for legacy sessions where Auto was omitted.
+            ua_security_policy: UaSecurityPolicy::None,
+            ua_security_mode: UaSecurityMode::None,
             ua_lds_host: String::new(),
         }
     }
@@ -951,10 +953,10 @@ mod tests {
     }
 
     #[test]
-    fn ua_security_selection_defaults_to_auto_and_roundtrips() {
+    fn ua_security_selection_defaults_to_none_and_roundtrips() {
         let d = Settings::default();
-        assert_eq!(d.ua.ua_security_policy, UaSecurityPolicy::Auto);
-        assert_eq!(d.ua.ua_security_mode, UaSecurityMode::Auto);
+        assert_eq!(d.ua.ua_security_policy, UaSecurityPolicy::None);
+        assert_eq!(d.ua.ua_security_mode, UaSecurityMode::None);
 
         let mut s = Settings::default();
         s.ua.ua_security_policy = UaSecurityPolicy::Basic256Sha256;
@@ -1006,14 +1008,21 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_missing_security_selection_loads_as_auto() {
+    fn missing_gui_security_selection_uses_none_without_changing_recent_auto_sessions() {
         let mut value = serde_json::to_value(Settings::default()).unwrap();
         let obj = value.as_object_mut().unwrap();
         obj.remove("ua_security_policy");
         obj.remove("ua_security_mode");
+        obj.insert(
+            "recent_endpoints".into(),
+            serde_json::json!([EndpointSpec::ua("opc.tcp://station:4840")]),
+        );
         let s: Settings = serde_json::from_value(value).unwrap();
-        assert_eq!(s.ua.ua_security_policy, UaSecurityPolicy::Auto);
-        assert_eq!(s.ua.ua_security_mode, UaSecurityMode::Auto);
+        assert_eq!(s.ua.ua_security_policy, UaSecurityPolicy::None);
+        assert_eq!(s.ua.ua_security_mode, UaSecurityMode::None);
+        let recent = s.recent_endpoints.first().unwrap();
+        assert_eq!(recent.ua_security_policy, UaSecurityPolicy::Auto);
+        assert_eq!(recent.ua_security_mode, UaSecurityMode::Auto);
     }
 
     #[test]
