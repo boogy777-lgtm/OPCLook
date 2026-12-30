@@ -1,4 +1,4 @@
-use super::present::{compose_server_name, localize_scan_error, operation_label};
+use super::present::{localize_scan_error, operation_label};
 use super::search::{merge_ua_scan_servers, merge_ua_servers};
 use super::tree::{insert_children, replace_roots, set_children};
 use super::*;
@@ -466,7 +466,7 @@ impl App {
                 if let Some(view) = self.session_mut(session) {
                     view.state = SessionState::Connected;
                     view.info.clone_from(&info);
-                    view.display_name = compose_server_name(&endpoint);
+                    view.refresh_connected_endpoint(&endpoint);
                     view.reconnect = ReconnectState::Idle;
                     view.root_loaded = false;
                     view.root_loading = true;

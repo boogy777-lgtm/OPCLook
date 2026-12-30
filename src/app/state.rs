@@ -307,6 +307,11 @@ impl SessionView {
         &self.endpoint
     }
 
+    pub(super) fn refresh_connected_endpoint(&mut self, endpoint: &EndpointSpec) {
+        self.display_name = compose_server_name(endpoint);
+        self.endpoint.ua_last_security = endpoint.ua_last_security;
+    }
+
     /// Keep UA selection on metadata changes; reset it when protocol changes.
     pub fn update_endpoint(&mut self, endpoint: EndpointSpec) {
         if self.protocol() != endpoint.protocol {

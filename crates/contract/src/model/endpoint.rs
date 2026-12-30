@@ -127,6 +127,10 @@ pub struct EndpointSpec {
         skip_serializing_if = "mode_is_auto"
     )]
     pub ua_security_mode: UaSecurityMode,
+    /// Last pair activated by Auto for this session. Keep the requested
+    /// selections intact so reconnect can still try the remaining pairs.
+    #[serde(skip)]
+    pub ua_last_security: Option<(UaSecurityPolicy, UaSecurityMode)>,
     /// UA: trust the server certificate without importing it into the PKI trust
     /// store (reuses `settings` trust flag on the connect dialog).
     #[serde(default)]
@@ -163,6 +167,7 @@ impl EndpointSpec {
             password: String::new(),
             ua_security_policy: UaSecurityPolicy::Auto,
             ua_security_mode: UaSecurityMode::Auto,
+            ua_last_security: None,
             ua_trust_server_cert: false,
             ua_use_certificate: false,
             ua_session_timeout: None,
@@ -182,6 +187,7 @@ impl EndpointSpec {
             password: String::new(),
             ua_security_policy: UaSecurityPolicy::Auto,
             ua_security_mode: UaSecurityMode::Auto,
+            ua_last_security: None,
             ua_trust_server_cert: false,
             ua_use_certificate: false,
             ua_session_timeout: None,

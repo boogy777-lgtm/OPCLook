@@ -4,9 +4,7 @@ mod recovery;
 
 use super::common::{send, timeout_drain};
 use super::discovery::build_discovery_client;
-use super::security::{
-    auto_chose_unprotected_over_secure, resolve_security, security_error, security_summary,
-};
+use super::security::{auto_chose_unprotected_over_secure, security_error, security_summary};
 use super::trust::{TrustLease, purge_stale, trust_for_session};
 use super::values::{
     data_change_filter, parse_node, ua_access_current_write, ua_data_value_typed, ua_type_name,
@@ -64,6 +62,7 @@ pub(super) struct UaSession {
     /// the node's DataType attribute when the attribute could be read.
     pub(super) node_types: HashMap<ItemKey, VariantScalarTypeId>,
     pub(super) info: BackendMsg,
+    pub(super) selected_security: Option<(UaSecurityPolicy, crate::bff::model::UaSecurityMode)>,
     /// The owning session id, used by the DataChange callback to tag pushes.
     pub(super) session_id: SessionId,
     pub(super) connection_id: Option<crate::bff::model::RequestId>,

@@ -69,7 +69,9 @@ impl App {
     /// settings changed, reconnect the existing session with the new contract.
     /// Return false when the requested operation was rejected so the caller
     /// can keep its dialog open and show the error.
-    pub fn open_tab_for_endpoint(&mut self, endpoint: EndpointSpec) -> bool {
+    pub fn open_tab_for_endpoint(&mut self, mut endpoint: EndpointSpec) -> bool {
+        // A new profile or a different login must not inherit another session's pair.
+        endpoint.ua_last_security = None;
         if endpoint.protocol == Protocol::OpcDa && !endpoint.da_auth_valid() {
             let message = tr(self.lang(), Tr::DaCredentialsRequired).to_owned();
             self.status.clone_from(&message);
@@ -170,7 +172,6 @@ impl App {
             return false;
         }
 
-        let mut endpoint = endpoint;
         if endpoint.protocol == Protocol::OpcUa && endpoint.ua_bind.is_none() {
             match self.ua_binding_for_endpoint(&endpoint.address) {
                 Ok(binding) => endpoint.ua_bind = Some(binding),

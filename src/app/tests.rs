@@ -3626,6 +3626,79 @@ fn profile_fixture() -> (App, EndpointSpec) {
 }
 
 #[test]
+fn u39_auto_security_follows_the_live_session_through_both_reconnect_paths() {
+    use crate::bff::model::{AcquisitionConfig, UaSecurityMode, UaSecurityPolicy};
+    let mut app = App::new_test();
+    app.settings.view.options.auto_reconnect = true;
+    app.record_dispatches_for_test();
+    let last_connect = |app: &App| {
+        app.dispatched_for_test()
+            .into_iter()
+            .rev()
+            .find_map(|cmd| match cmd.kind {
+                CommandKind::Connect { endpoint } => Some((cmd.request_id.unwrap(), endpoint)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert!(app.open_tab_for_endpoint(EndpointSpec::ua("opc.tcp://127.0.0.1:4840")));
+    let session = app.active_session.unwrap();
+    let (first, mut endpoint) = last_connect(&app);
+    assert_eq!(endpoint.ua_last_security, None);
+    let secure = Some((UaSecurityPolicy::Basic256Sha256, UaSecurityMode::Sign));
+    endpoint.ua_last_security = secure;
+    let connected = |id, endpoint| Event {
+        owner: session.into(),
+        origin: Origin::Reply(id),
+        kind: EventKind::Connected {
+            endpoint,
+            info: BackendMsg::raw("connected"),
+        },
+    };
+    app.on_event(connected(first, endpoint));
+    app.on_event(Event {
+        owner: session.into(),
+        origin: Origin::Session(first),
+        kind: EventKind::Disconnected {
+            reason: BackendMsg::NoConnection,
+        },
+    });
+    let ReconnectState::Waiting { at, .. } = app.session(session).unwrap().reconnect else {
+        panic!("no retry")
+    };
+    app.attempt_auto_reconnect(session, at);
+    let (retry, mut endpoint) = last_connect(&app);
+    assert_ne!(retry, first);
+    assert_eq!(endpoint.ua_last_security, secure);
+    let fallback = Some((UaSecurityPolicy::None, UaSecurityMode::None));
+    endpoint.ua_last_security = fallback;
+    app.on_event(connected(retry, endpoint));
+    app.reconnect_session(session);
+    let (manual, mut endpoint) = last_connect(&app);
+    assert_ne!(manual, retry);
+    assert_eq!(endpoint.ua_last_security, fallback);
+    assert_eq!(endpoint.ua_security_policy, UaSecurityPolicy::Auto);
+    assert_eq!(endpoint.ua_security_mode, UaSecurityMode::Auto);
+    assert!(
+        serde_json::to_value(&endpoint)
+            .unwrap()
+            .get("ua_last_security")
+            .is_none()
+    );
+    app.settings.remember(&endpoint);
+    assert_eq!(app.settings.recent_endpoints[0].ua_last_security, None);
+
+    endpoint.acquisition = Some(AcquisitionConfig::ua_default());
+    assert!(app.open_tab_for_endpoint(endpoint));
+    assert_ne!(app.active_session, Some(session));
+    assert_eq!(last_connect(&app).1.ua_last_security, None);
+    assert_eq!(
+        app.session(session).unwrap().endpoint().ua_last_security,
+        fallback
+    );
+}
+
+#[test]
 fn profile_save_auto_and_manual_reconnect_keep_distinct_snapshots() {
     use crate::bff::model::UpdateMode;
     let dir = std::env::temp_dir().join(format!("opclook-profile-{}-auto", std::process::id()));

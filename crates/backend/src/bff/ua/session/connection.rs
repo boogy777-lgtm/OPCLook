@@ -4,12 +4,14 @@ use super::{
     GRACEFUL_CLOSE_TIMEOUT, HashMap, HashSet, IdentityToken, JoinHandle, NetworkBinding, Password,
     PathBuf, Session, SessionId, StatusCode, UaEndpointInfo, UaSecurityPolicy, UaSession,
     UserTokenType, auto_chose_unprotected_over_secure, build_discovery_client, purge_stale,
-    resolve_security, security_error, security_summary, trust_for_session,
+    security_error, security_summary, trust_for_session,
 };
 use super::{Event, EventKind, READ_MAX_ITEMS_PER_CALL, Sender};
 use crate::bff::model::{AdvertisedPolicy, UaSecurityMode};
+use crate::bff::ua::security::{AdvertisedEndpoint, security_candidates};
 use futures_util::StreamExt;
 use opclook_contract::ua_url::UaUrl;
+use opcua::types::{MessageSecurityMode, UserTokenPolicy};
 
 pub(in crate::bff::ua) fn describe_connect_error(
     url: &str,
@@ -67,6 +69,11 @@ where
                     if std::env::var_os("OPCLOOK_UA_RECOVERY_TRACE").is_some() {
                         eprintln!("UA recovery SDK subscription activity: {activity:?}");
                     }
+                }
+                // Until activation there is no session to recover. Let the caller
+                // try the next pair instead of retrying the same rejected one.
+                Ok(SessionPollResult::ReconnectFailed(status)) | Err(status) if !established => {
+                    return status;
                 }
                 Ok(SessionPollResult::ConnectionLost(status)) => {
                     {
@@ -178,36 +185,41 @@ where
         }
         StatusCode::Good
     });
-    let connected = tokio::select! {
+    // wait_for_connection alone can hang after the SDK stream has ended.
+    let failure = tokio::select! {
         biased;
-        _ = cancel.cancelled() => None,
+        _ = cancel.cancelled() => BackendMsg::ConnectCancelled,
+        result = &mut event_loop => {
+            return Err(match result {
+                Ok(status) if status.is_bad() => describe_connect_error(
+                    url, &pki_dir(), opcua::types::Error::new(status, "ActivateSession"),
+                ),
+                _ => BackendMsg::UaSessionClosedOnConnect { url: url.to_string() },
+            });
+        }
         connected = tokio::time::timeout(CONNECT_TIMEOUT, session.wait_for_connection()) => {
-            Some(connected)
+            match connected {
+                Ok(true) => return Ok(event_loop),
+                Ok(false) => BackendMsg::UaSessionClosedOnConnect { url: url.to_string() },
+                Err(_) => BackendMsg::TimeoutActivateSession,
+            }
         }
     };
-    match connected {
-        Some(Ok(true)) => Ok(event_loop),
-        Some(Ok(false)) => {
-            let _ = tokio::time::timeout(GRACEFUL_CLOSE_TIMEOUT, session.disconnect()).await;
-            let _ = tokio::time::timeout(GRACEFUL_CLOSE_TIMEOUT, &mut event_loop).await;
-            Err(BackendMsg::UaSessionClosedOnConnect {
-                url: url.to_string(),
-            })
-        }
-        Some(Err(_)) => {
-            // Timeout activating the session: the transport is already connected
-            // so the server expects a CloseSession/CloseSecureChannel. Shut the
-            // channel down gracefully instead of aborting the loop mid-request.
-            let _ = tokio::time::timeout(GRACEFUL_CLOSE_TIMEOUT, session.disconnect()).await;
-            let _ = tokio::time::timeout(GRACEFUL_CLOSE_TIMEOUT, &mut event_loop).await;
-            Err(BackendMsg::TimeoutActivateSession)
-        }
-        None => {
-            let _ = tokio::time::timeout(GRACEFUL_CLOSE_TIMEOUT, session.disconnect()).await;
-            let _ = tokio::time::timeout(GRACEFUL_CLOSE_TIMEOUT, &mut event_loop).await;
-            Err(BackendMsg::ConnectCancelled)
-        }
+    let _ = tokio::time::timeout(GRACEFUL_CLOSE_TIMEOUT, session.disconnect()).await;
+    if tokio::time::timeout(GRACEFUL_CLOSE_TIMEOUT, &mut event_loop)
+        .await
+        .is_err()
+    {
+        event_loop.abort();
+        let _ = event_loop.await;
     }
+    Err(failure)
+}
+
+struct Candidate {
+    description: EndpointDescription,
+    pair: AdvertisedEndpoint,
+    secure_available: bool,
 }
 
 pub(in crate::bff::ua) async fn connect(
@@ -219,35 +231,9 @@ pub(in crate::bff::ua) async fn connect(
 ) -> Result<UaSession, BackendMsg> {
     let url = endpoint.address.trim();
     let target = url.parse::<UaUrl>().map_err(|_| BackendMsg::UaUrlScheme)?;
-    let binding = endpoint.ua_bind.clone();
-
-    // 1. Ask the chosen address for its actual endpoint descriptions.
-    let server_endpoints = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Err(BackendMsg::ConnectCancelled),
-        found = discover_endpoints(url, binding.as_ref()) => found?,
-    };
-
-    // 2. Resolve security before importing any certificates or using credentials.
-    let (description, secure_was_available) = endpoint_description_for(
-        server_endpoints,
-        &target,
-        endpoint.ua_security_policy,
-        endpoint.ua_security_mode,
-        |message| {
-            let _ = event_tx.send(Event {
-                origin: crate::bff::model::Origin::Unsolicited,
-                owner: session_id.into(),
-                kind: EventKind::Log { message },
-            });
-        },
-    )?;
-    let mode = description.security_mode;
-    let policy_short = UaSecurityPolicy::from_advertised(description.security_policy_uri.as_ref())
-        .map(|p| p.as_str().to_string())
-        .unwrap_or_else(|| description.security_policy_uri.to_string());
-
-    // 3. Build the client with the PKI store and the user's trust preference.
+    if cancel.is_cancelled() {
+        return Err(BackendMsg::ConnectCancelled);
+    }
     let pki = pki_dir();
     purge_stale(&pki);
     let mut builder = ClientBuilder::new()
@@ -266,7 +252,7 @@ pub(in crate::bff::ua) async fn connect(
         .pki_dir(pki.clone())
         .session_retry_limit(3);
 
-    // 4. Session timeout (optional; the crate accepts a requested value and the
+    // Session timeout (optional; the crate accepts a requested value and the
     //    server revises it, but the revised value is not exposed — see docs).
     if let Some(timeout_ms) = endpoint.ua_session_timeout {
         builder = builder.session_timeout(timeout_ms);
@@ -274,18 +260,170 @@ pub(in crate::bff::ua) async fn connect(
 
     let client = build_client(builder)?;
 
-    // 5. The lease is dropped on failure or when this session closes.
+    let policy = endpoint.ua_security_policy;
+    let mode = endpoint.ua_security_mode;
+    let plain = (UaSecurityPolicy::None, UaSecurityMode::None);
+    let direct = policy == UaSecurityPolicy::Auto
+        && mode == UaSecurityMode::Auto
+        && endpoint.ua_last_security.is_none_or(|last| last == plain)
+        && endpoint.user.trim().is_empty()
+        && !endpoint.ua_use_certificate;
+
+    let attempt = |candidate| {
+        open_candidate(
+            session_id,
+            connection_id,
+            &endpoint,
+            cancel,
+            event_tx,
+            &client,
+            &pki,
+            candidate,
+        )
+    };
+    let mut last_error = None;
+    // Anonymous None needs no server key. A password or certificate must
+    // use the actual token policy advertised by this server.
+    if direct {
+        let mut description = EndpointDescription::from(target.as_str());
+        description.user_identity_tokens = Some(vec![UserTokenPolicy::anonymous()]);
+        match attempt(Candidate {
+            description,
+            pair: AdvertisedEndpoint {
+                policy: plain.0,
+                mode: plain.1,
+            },
+            secure_available: false,
+        })
+        .await
+        {
+            Ok(mut session) => {
+                report_secure_alternative(&mut session, &target, cancel).await;
+                return Ok(session);
+            }
+            Err(BackendMsg::ConnectCancelled) => return Err(BackendMsg::ConnectCancelled),
+            Err(error) => last_error = Some(error),
+        }
+    }
+
+    let server_endpoints = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(BackendMsg::ConnectCancelled),
+        found = discover_endpoints(url, endpoint.ua_bind.as_ref()) => found?,
+    };
+    let candidates = endpoint_descriptions_for(
+        server_endpoints,
+        &target,
+        policy,
+        mode,
+        endpoint.ua_last_security,
+        |message| {
+            let _ = event_tx.send(Event {
+                origin: crate::bff::model::Origin::Unsolicited,
+                owner: session_id.into(),
+                kind: EventKind::Log { message },
+            });
+        },
+    )?;
+    for candidate in candidates {
+        if cancel.is_cancelled() {
+            return Err(BackendMsg::ConnectCancelled);
+        }
+        // Some servers (e.g. CODESYS) require a case-sensitive anonymous ID.
+        // Retry plain only if discovery supplied a different token policy.
+        if direct
+            && candidate.pair.policy == UaSecurityPolicy::None
+            && candidate
+                .description
+                .find_policy(UserTokenType::Anonymous)
+                .is_none_or(|token| token == &UserTokenPolicy::anonymous())
+        {
+            continue;
+        }
+        match attempt(candidate).await {
+            Ok(session) => return Ok(session),
+            Err(BackendMsg::ConnectCancelled) => return Err(BackendMsg::ConnectCancelled),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| security_error("no matching endpoint description")))
+}
+
+// The direct anonymous path needs no discovery to open a session. Preserve
+// the existing unencrypted-channel warning using only the already open
+// channel. A server may disable discovery without disabling normal reads.
+async fn report_secure_alternative(
+    session: &mut UaSession,
+    target: &UaUrl,
+    cancel: &CancellationToken,
+) {
+    use opcua::core::ResponseMessage;
+    use opcua::types::{DateTime, GetEndpointsRequest, NodeId, RequestHeader};
+    let timeout = std::time::Duration::from_secs(1);
+    let request = GetEndpointsRequest {
+        request_header: RequestHeader::new(
+            &NodeId::null(),
+            &DateTime::now(),
+            session.session.request_handle(),
+        ),
+        endpoint_url: target.as_str().into(),
+        ..Default::default()
+    };
+    let response = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return,
+        response = session.session.channel().send(request, timeout) => response,
+    };
+    if let Ok(ResponseMessage::GetEndpoints(reply)) = response
+        && reply.response_header.service_result.is_good()
+        && let Ok(candidates) = endpoint_descriptions_for(
+            reply.endpoints.unwrap_or_default(),
+            target,
+            UaSecurityPolicy::Auto,
+            UaSecurityMode::Auto,
+            None,
+            |_| {},
+        )
+        && let BackendMsg::UaConnected {
+            secure_available, ..
+        } = &mut session.info
+    {
+        *secure_available = candidates
+            .iter()
+            .any(|c| c.pair.mode != UaSecurityMode::None);
+    }
+}
+
+async fn open_candidate(
+    session_id: SessionId,
+    connection_id: Option<crate::bff::model::RequestId>,
+    endpoint: &EndpointSpec,
+    cancel: &CancellationToken,
+    event_tx: &Sender<Event>,
+    client: &opcua::client::Client,
+    pki: &std::path::Path,
+    candidate: Candidate,
+) -> Result<UaSession, BackendMsg> {
+    let url = endpoint.address.trim();
+    let binding = endpoint.ua_bind.clone();
+    let Candidate {
+        description,
+        pair,
+        secure_available,
+    } = candidate;
+    let mode = description.security_mode;
+    // The lease belongs to this attempt and moves into the live session only on success.
     let trust = if endpoint.ua_trust_server_cert {
-        trust_for_session(&pki, &description.server_certificate)?
+        trust_for_session(pki, &description.server_certificate)?
     } else {
         None
     };
 
-    // 6. Validate identity against the selected endpoint, not a guessed
+    // Validate identity against the selected endpoint, not a guessed
     //    correlation between message security and certificate support.
-    let identity = resolve_identity_token(&endpoint, &description)?;
+    let identity = resolve_identity_token(endpoint, &description)?;
 
-    // 7. Build the session (no network I/O), then start its event loop and wait
+    // Build the session (no network I/O), then start its event loop and wait
     //    for activation. The binding captured on the EndpointSpec is reused on
     //    every reconnect so a session never silently moves to another card.
     let callback_types = std::sync::Arc::new(std::sync::RwLock::new(None));
@@ -298,10 +436,10 @@ pub(in crate::bff::ua) async fn connect(
             .session_builder()
             .with_connector(BoundConnectionSource::new(binding))
             .connect_to_endpoint_directly(description)
-            .map_err(|error| describe_connect_error(url, &pki, error))?
+            .map_err(|error| describe_connect_error(url, pki, error))?
             .user_identity_token(identity)
             .build(client.certificate_store().clone())
-            .map_err(|error| describe_connect_error(url, &pki, error))?;
+            .map_err(|error| describe_connect_error(url, pki, error))?;
         let event_loop = activate_ua_session(
             &session,
             event_loop,
@@ -321,10 +459,10 @@ pub(in crate::bff::ua) async fn connect(
         let (session, event_loop) = client
             .session_builder()
             .connect_to_endpoint_directly(description)
-            .map_err(|error| describe_connect_error(url, &pki, error))?
+            .map_err(|error| describe_connect_error(url, pki, error))?
             .user_identity_token(identity)
             .build(client.certificate_store().clone())
-            .map_err(|error| describe_connect_error(url, &pki, error))?;
+            .map_err(|error| describe_connect_error(url, pki, error))?;
         let event_loop = activate_ua_session(
             &session,
             event_loop,
@@ -361,7 +499,10 @@ pub(in crate::bff::ua) async fn connect(
         identity_blocked: HashSet::new(),
         items: HashMap::new(),
         node_types: HashMap::new(),
-        info: security_summary(url, &policy_short, mode, secure_was_available),
+        info: security_summary(url, pair.policy.as_str(), mode, secure_available),
+        selected_security: (endpoint.ua_security_policy == UaSecurityPolicy::Auto
+            || endpoint.ua_security_mode == UaSecurityMode::Auto)
+            .then_some((pair.policy, pair.mode)),
         session_id,
         connection_id,
         subscriptions: Vec::new(),
@@ -389,13 +530,14 @@ pub(in crate::bff::ua) async fn connect(
 /// before resolving even Auto security, so a different URL cannot supply the
 /// policy, certificate or token IDs. Keep a single advertised alias usable for
 /// hosts reached by IP or through a port forward.
-pub(in crate::bff::ua) fn endpoint_description_for(
+fn endpoint_descriptions_for(
     server_endpoints: Vec<EndpointDescription>,
     target: &UaUrl,
     policy: UaSecurityPolicy,
     mode: UaSecurityMode,
+    last: Option<(UaSecurityPolicy, UaSecurityMode)>,
     mut report: impl FnMut(BackendMsg),
-) -> Result<(EndpointDescription, bool), BackendMsg> {
+) -> Result<Vec<Candidate>, BackendMsg> {
     let mut by_url: HashMap<_, Vec<_>> = HashMap::new();
     for description in server_endpoints {
         let Ok(url) = description.endpoint_url.as_ref().parse::<UaUrl>() else {
@@ -430,24 +572,44 @@ pub(in crate::bff::ua) fn endpoint_description_for(
         }
         None => by_url.into_values().next().unwrap_or_default(),
     };
-    let (descriptions, discovered): (Vec<_>, Vec<_>) = candidates.into_iter().unzip();
-    let (uri, resolved) = resolve_security(policy, mode, &discovered).map_err(security_error)?;
-    let secure_was_available =
-        auto_chose_unprotected_over_secure(policy, mode, resolved, &discovered);
+    let (mut descriptions, discovered): (Vec<_>, Vec<_>) = candidates.into_iter().unzip();
+    let order = security_candidates(policy, mode, &discovered, last).map_err(security_error)?;
+    let mut attempts = Vec::with_capacity(order.len());
+    for (index, pair) in order {
+        let (uri, resolved) = pair.resolve().map_err(security_error)?;
+        let mut description = descriptions
+            .get_mut(index)
+            .map(std::mem::take)
+            .ok_or_else(|| security_error("no matching endpoint description"))?;
+        description.security_policy_uri = uri.into();
+        description.endpoint_url = target.as_str().into();
+        attempts.push(Candidate {
+            description,
+            pair,
+            secure_available: auto_chose_unprotected_over_secure(
+                policy,
+                mode,
+                resolved,
+                &discovered,
+            ),
+        });
+    }
+    Ok(attempts)
+}
 
-    // Reuse the full SDK description. CODESYS, for example, requires its own
-    // case-sensitive anonymous policy ID during ActivateSession.
-    let mut selected = descriptions
+#[cfg(test)]
+pub(in crate::bff::ua) fn endpoint_description_for(
+    server_endpoints: Vec<EndpointDescription>,
+    target: &UaUrl,
+    policy: UaSecurityPolicy,
+    mode: UaSecurityMode,
+    report: impl FnMut(BackendMsg),
+) -> Result<(EndpointDescription, bool), BackendMsg> {
+    endpoint_descriptions_for(server_endpoints, target, policy, mode, None, report)?
         .into_iter()
-        .zip(discovered)
-        .find_map(|(description, info)| {
-            let advertised = info.security_policy.known()?.as_uri()?;
-            (advertised == uri && description.security_mode == resolved).then_some(description)
-        })
-        .ok_or_else(|| security_error("no matching endpoint description"))?;
-    selected.security_policy_uri = uri.into();
-    selected.endpoint_url = target.as_str().into();
-    Ok((selected, secure_was_available))
+        .next()
+        .map(|first| (first.description, first.secure_available))
+        .ok_or_else(|| security_error("no matching endpoint description"))
 }
 
 /// Determine the OPC UA user identity token for a connect. Supports Anonymous,
